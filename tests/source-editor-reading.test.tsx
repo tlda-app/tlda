@@ -262,3 +262,25 @@ test('an r-stack is one row: a thumbnail per fragment step in fragment order, on
     assert.equal(view.state.doc.toString(), source.replace('plot(2)', 'plot(2) # edited'), 'only the typed edit reached the file')
   } finally { view.destroy(); globalThis.fetch = realFetch }
 })
+
+test('each thumbnail is its own chunk\'s output: an asis HTML chunk is an "HTML figure", never its neighbour\'s image', async () => {
+  // As Quarto builds it: the asis chunk's SVG sits inline in the first fragment,
+  // and the NEXT fragment div is tagged with the asis chunk's lines.
+  const source = ['## Cornfield', '', '::: {.r-stack}', '::: {.fragment fragment-index="1"}', '```{r}', '#| label: hormone-x-sorts', '#| output: asis',
+    'cat("<svg></svg>")', '```', ':::', '::: {.fragment fragment-index="1"}', '```{r}', '#| label: cornfield-intervals', 'plot(1)', '```', ':::', ':::', ''].join('\n')
+  const built = '<div class="r-stack"><div class="fragment"><svg></svg></div><div class="fragment" data-source-line="5" data-source-end-line="9">'
+    + '<div class="cell" data-source-line="12"><img data-src="d_files/cornfield-intervals-1.svg"></div></div></div>'
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (url: string) => ({ ok: true, text: async () => String(url).includes('/source/') ? source : built })) as typeof fetch
+  const view = new EditorView({ parent: document.body, state: EditorState.create({ doc: source,
+    extensions: [markdown(), codeFolding(), outlineReading(options({ project: 'p' }))] }) })
+  try {
+    for (let i = 0; i < 20 && !view.contentDOM.querySelector('.cm-outline-stack'); i++) await new Promise(r => setTimeout(r, 10))
+    const strip = view.contentDOM.querySelector('.cm-outline-stack') as HTMLElement
+    assert.ok(strip)
+    assert.deepEqual([...strip.querySelectorAll('img')].map(i => [i.title, i.getAttribute('src')!.split('/').pop()]), [['cornfield-intervals', 'cornfield-intervals-1.svg']], 'the intervals image appears once, as its own chunk')
+    const html = strip.querySelector('.cm-outline-stack-html') as HTMLElement
+    assert.equal(html?.title, 'hormone-x-sorts')
+    assert.ok(html.compareDocumentPosition(strip.querySelector('img')!) & 4, 'in fragment order')
+  } finally { view.destroy(); globalThis.fetch = realFetch }
+})

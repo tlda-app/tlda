@@ -265,9 +265,9 @@ class OutlineImage extends WidgetType {
 
 /** A whole r-stack as one row: one thumbnail per fragment step, in fragment order, and one code toggle. */
 class StackStrip extends WidgetType {
-  readonly steps: { urls: string[]; label: string }[]
+  readonly steps: { urls: string[]; label: string; html: boolean }[]
   readonly toggle: () => void
-  constructor(steps: { urls: string[]; label: string }[], toggle: () => void) {
+  constructor(steps: { urls: string[]; label: string; html: boolean }[], toggle: () => void) {
     super(); this.steps = steps; this.toggle = toggle
   }
   override eq(other: StackStrip) {
@@ -285,13 +285,23 @@ class StackStrip extends WidgetType {
     button.title = 'Show the source of this block'
     button.addEventListener('mousedown', event => { event.preventDefault(); this.toggle() })
     host.appendChild(button)
-    for (const step of this.steps) for (const url of step.urls) {
-      const img = document.createElement('img')
-      img.src = url
-      img.alt = step.label
-      img.title = step.label
-      img.loading = 'lazy'
-      host.appendChild(img)
+    for (const step of this.steps) {
+      if (!step.urls.length && step.html) {
+        // An `output: asis` chunk writes HTML into the page, not an image file.
+        const box = document.createElement('div')
+        box.className = 'cm-outline-stack-html'
+        box.textContent = 'HTML figure'
+        box.title = step.label
+        host.appendChild(box)
+      }
+      for (const url of step.urls) {
+        const img = document.createElement('img')
+        img.src = url
+        img.alt = step.label
+        img.title = step.label
+        img.loading = 'lazy'
+        host.appendChild(img)
+      }
     }
     return host
   }
@@ -361,6 +371,17 @@ function chunkLabel(doc: Text, fenceLine: number) {
   return ''
 }
 
+/** Whether a chunk writes its output into the page as-is (HTML or SVG) rather than as an image file. */
+function chunkIsAsis(doc: Text, fenceLine: number) {
+  if (/results\s*=\s*['"]asis['"]/i.test(doc.line(fenceLine).text)) return true
+  for (let n = fenceLine + 1; n <= doc.lines; n++) {
+    const text = doc.line(n).text
+    if (!/^\s*#\|/.test(text)) break
+    if (/^\s*#\|\s*(?:output|results)\s*:\s*["']?asis/.test(text)) return true
+  }
+  return false
+}
+
 function fileDir(file: string) {
   const at = file.lastIndexOf('/')
   return at < 0 ? '' : file.slice(0, at + 1)
@@ -427,9 +448,9 @@ export function outlineReading(options: ReadingOptions): Extension {
       const steps = stack.chunks
         .map((ordinal, i) => ({ ordinal, i, fragment: chunkFragment[ordinal] }))
         .sort((a, b) => (a.fragment < 0 || b.fragment < 0 ? 0 : a.fragment - b.fragment) || a.i - b.i)
-        .map(({ ordinal }) => ({ urls: figures[ordinal] || [], label: chunkLabel(state.doc, rChunks[ordinal]) }))
-        .filter(step => step.urls.length)
-      if (!steps.length) return
+        .map(({ ordinal }) => ({ urls: figures[ordinal] || [], label: chunkLabel(state.doc, rChunks[ordinal]), html: chunkIsAsis(state.doc, rChunks[ordinal]) }))
+        .filter(step => step.urls.length || step.html)
+      if (!steps.some(step => step.urls.length)) return
       const open = state.doc.line(stack.open)
       if (stackCode.has(index)) {
         // The source was asked for: the opening line carries the way back.
@@ -528,7 +549,11 @@ export function outlineReading(options: ReadingOptions): Extension {
         source.split('\n').forEach((text, i) => { if (R_FENCE.test(text)) chunkLines.push(i + 1) })
         const pageDir = page.slice(0, page.lastIndexOf('/') + 1)
         const figures: string[][] = chunkLines.map(() => [])
-        for (const cell of built.querySelectorAll('[data-source-line]')) {
+        // A chunk's output is its own cell (or an image carrying the line).
+        // Other elements carry source lines too, and not always their own: a
+        // fragment div after an `output: asis` chunk is tagged with that
+        // chunk's lines while holding the next chunk's figure.
+        for (const cell of built.querySelectorAll('.cell[data-source-line], img[data-source-line]')) {
           const ordinal = chunkLines.indexOf(Number(cell.getAttribute('data-source-line')))
           if (ordinal < 0) continue
           const images = cell.tagName === 'IMG' ? [cell] : [...cell.querySelectorAll('img')]
@@ -563,6 +588,7 @@ export function outlineReading(options: ReadingOptions): Extension {
     '.cm-outline-stack': { display: 'flex', gap: '6px', alignItems: 'flex-start', overflowX: 'auto', margin: '4px 0 8px 3em' },
     '.cm-outline-stack img': { flex: 'none', width: '144px', height: '90px', objectFit: 'contain', background: 'white' },
     '.cm-outline-stack .cm-outline-image-toggle': { flex: 'none' },
+    '.cm-outline-stack-html': { flex: 'none', width: '144px', height: '90px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', opacity: '0.7', border: '1px dashed var(--border, #8886)' },
     '.cm-outline-image-toggle': { fontSize: '11px', opacity: '0.7', cursor: 'pointer' },
     '.cm-outline-reading-picture': { width: 'min(100%, 320px)', margin: '6px 0 12px 20px' },
   })]
