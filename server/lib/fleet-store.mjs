@@ -5996,6 +5996,12 @@ export class FleetStore {
   }
 
   upsertTask(task) {
+    this._writeTask(task);
+    this._queueTaskDocChange({ type: 'update', task, actor: task.agent });
+    this._queueTaskDelta({ type: 'upsert', task: this.getTask(task.id) });
+  }
+
+  _writeTask(task) {
     const existing = task.id ? this.getTask(task.id) : null;
     const updatedAt = existing
       ? (task.updated_at && task.updated_at !== existing.updated_at ? task.updated_at : new Date().toISOString())
@@ -6018,8 +6024,72 @@ export class FleetStore {
       task.synthetic ? 1 : 0,
       task.metadata ? JSON.stringify(task.metadata) : null
     );
-    this._queueTaskDocChange({ type: 'update', task, actor: task.agent });
-    this._queueTaskDelta({ type: 'upsert', task: this.getTask(task.id) });
+  }
+
+  // Native delivery already happened. Commit its addressed history and task
+  // together, then publish the ordinary store event to connected readers.
+  recordNativeSubagentEvent({ parent_agent_id: parentId, child_agent_id: childId, harness,
+    source_session_id: session, record_id: record, kind, direction, text, subject, timestamp }, daemonKey) {
+    const completionOnly = kind === 'return' && text == null;
+    if (!['claude', 'codex', 'agy'].includes(harness) || !session || !record ||
+        !['spawn', 'message', 'return'].includes(kind) || !['to_child', 'to_parent'].includes(direction) ||
+        (kind === 'spawn' && direction !== 'to_child') || (kind === 'return' && direction !== 'to_parent') ||
+        (!completionOnly && (typeof text !== 'string' || !text.trim())) || !Number.isFinite(Date.parse(timestamp))) {
+      throw new Error('invalid native subagent event');
+    }
+    const child = this.getAgent(childId);
+    if (!parentId || child?.parent_agent_id !== parentId || child.metadata?.native_subagent !== true) {
+      throw new Error('native subagent event has no matching observed parent and child');
+    }
+    let root = this.getAgent(parentId);
+    const ancestors = new Set();
+    while (root?.metadata?.native_subagent && root.parent_agent_id && !ancestors.has(root.id)) {
+      ancestors.add(root.id);
+      root = this.getAgent(root.parent_agent_id);
+    }
+    const owner = root?.metadata?.spawn_daemon_key || (root && this.getAgentDaemonRoute(root.id)?.daemon_key);
+    if (!daemonKey || owner !== daemonKey) throw new Error(`native subagent event for ${parentId} from ${daemonKey} has recorded daemon ${owner || '(none)'}`);
+    const taskId = `native:subagent:${childId}`;
+    const key = crypto.createHash('sha256').update(JSON.stringify([harness, session, record, kind, childId])).digest('hex');
+    const from = direction === 'to_child' ? parentId : childId;
+    const to = direction === 'to_child' ? childId : parentId;
+    const spawn = kind === 'spawn';
+    let task, event;
+    this.db.transaction(() => {
+      const existing = this.getTask(taskId);
+      if ((spawn && existing) || this.db.prepare(`SELECT 1 FROM events WHERE task_id = ?
+          AND json_extract(metadata, '$.client_operation_id') = ?`).get(taskId, key)) return;
+      let title;
+      if (spawn) {
+        title = subject || text.split('\n')[0].slice(0, 160);
+        const returned = this.db.prepare(`SELECT timestamp FROM events WHERE task_id = ?
+          AND json_extract(metadata, '$.native_kind') = 'return' ORDER BY timestamp LIMIT 1`).get(taskId);
+        task = { id: taskId, agent: childId, description: title, message: text,
+          delegated_by: parentId, delegated_at: timestamp, acknowledged: true,
+          status: returned ? 'done' : 'working', completed_at: returned?.timestamp,
+          metadata: { native: true, native_system: harness } };
+      } else if (kind === 'return' && existing?.status === 'working') {
+        task = { ...existing, completed_at: timestamp, status: 'done' };
+      }
+      if (task) this._writeTask(task);
+      const metadata = { via: 'native-subagent', native_kind: kind, native_system: harness,
+        client_operation_id: key, addressed_to: [to], ...(spawn ? { message: text } : {}) };
+      const type = spawn ? 'delegate' : completionOnly ? 'task_done' : 'chat';
+      const eventText = title || text || 'Native subagent completed its turn';
+      const agentId = completionOnly ? childId : null;
+      const result = this._insertEvent.run(type, timestamp, from, eventText, JSON.stringify(metadata), taskId, agentId);
+      const id = result.lastInsertRowid;
+      this._insertRecipient.run(id, to, timestamp, 1);
+      this._updateAgentLastActive.run(timestamp, timestamp, JSON.stringify([from]));
+      event = { id: Number(id), type, from_id: from, recipients: [to], metadata, timestamp,
+        text: eventText, task_id: taskId, agent_id: agentId, read: true };
+    })();
+    if (task) {
+      this._queueTaskDocChange({ type: 'update', task, actor: from });
+      this._queueTaskDelta({ type: 'upsert', task: this.getTask(taskId) });
+    }
+    if (event) this._notifyEvent(event);
+    return { taskChanged: Boolean(task), eventId: event?.id || null };
   }
 
   // Reverse a specific mistaken closure without replacing the task, changing

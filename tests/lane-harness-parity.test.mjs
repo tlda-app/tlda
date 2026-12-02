@@ -264,7 +264,8 @@ test('Agy prepareAgyFleetBundle + buildCmd mount lane AGENTS.md, .agents/skills,
     assert.ok(fs.existsSync(path.join(bundle.bundleDir, 'qualifications.json')))
 
     const hooksJson = JSON.parse(fs.readFileSync(path.join(bundle.bundleDir, '.agents', 'hooks.json'), 'utf8'))
-    assert.ok(hooksJson['tlda-interaction-mode']?.PreToolUse)
+    const spawnHook = hooksJson['tlda-interaction-mode'].PreToolUse.find(group => group.matcher === 'invoke_subagent')
+    assert.match(spawnHook.hooks[0].command, /education-hook\.mjs.* --native-spawn$/)
     assert.ok(hooksJson['tlda-lane-hooks']?.PreToolUse)
     assert.ok(hooksJson['tlda-lane-hooks']?.PostToolUse)
     assert.ok(hooksJson['tlda-lane-hooks']?.PostInvocation)

@@ -65,7 +65,7 @@ async function readFirstJsonlRecord(jsonlPath) {
 }
 
 function nativeSubagentDescriptorFromRecord(first, jsonlPath) {
-  if (first.type === 'session_meta' && first.payload?.thread_source === 'subagent') {
+  if (first.type === 'session_meta' && (first.payload?.thread_source === 'subagent' || first.payload?.source?.subagent?.thread_spawn)) {
     const payload = first.payload
     const source = payload.source?.subagent?.thread_spawn || {}
     const harnessChildId = payload.id || payload.session_id
@@ -76,16 +76,19 @@ function nativeSubagentDescriptorFromRecord(first, jsonlPath) {
       harnessChildId,
       parentSessionId,
       childName: payload.agent_nickname || source.agent_nickname || null,
+      ...(payload.agent_path || source.agent_path ? { agentPath: payload.agent_path || source.agent_path } : {}),
+      ...(Number.isInteger(payload.subagent_history_start_ordinal) ? { historyStart: payload.subagent_history_start_ordinal } : {}),
       cwd: payload.cwd ?? null,
     }
   }
-  if (first.isSidechain === true && first.agentId) {
-    const parentSessionId = first.sessionId || path.basename(path.dirname(path.dirname(jsonlPath)))
+  if ((first.isSidechain === true || first.type === 'fork-context-ref') && first.agentId) {
+    const parentSessionId = first.parentSessionId || first.sessionId || path.basename(path.dirname(path.dirname(jsonlPath)))
     if (!parentSessionId) return null
     return {
       harnessKind: 'claude',
       harnessChildId: first.agentId,
       parentSessionId,
+      ...(first.type === 'fork-context-ref' ? { fork: true } : {}),
       childName: null,
       cwd: first.cwd ?? null,
     }
@@ -103,6 +106,18 @@ const NATIVE_SUBAGENT_LIVE_WINDOW_MS = 10 * 60 * 1000
 export function nativeSubagentOperationId({ daemonKey, parentAgentId, harnessKind, harnessChildId }) {
   const key = [daemonKey, parentAgentId, harnessKind, harnessChildId].join('\0')
   return `subagent-observed:${createHash('sha256').update(key).digest('hex')}`
+}
+
+export async function observeNativeSubagent(sendMsgWithReply, daemonKey, parentAgentId, descriptor) {
+  const { harnessKind, harnessChildId, childName } = descriptor
+  const result = await sendMsgWithReply({
+    type: 'subagent-observed',
+    operation_id: nativeSubagentOperationId({ daemonKey, parentAgentId, harnessKind, harnessChildId }),
+    parent_agent_id: parentAgentId,
+    child_name: childName || harnessChildId.slice(0, 8),
+  })
+  if (!result?.agent?.id) throw new Error('subagent-observed returned no child agent')
+  return result.agent.id
 }
 
 export function nativeSubagentRoutesFromWatchers(watchers, parentAgentId, childAgentIds = []) {
@@ -277,7 +292,7 @@ export function createJsonlIngesterMessageHandler({
   scheduleJsonlTailIdle,
   onWatcherCaughtUp = null,
 }) {
-  return function handleJsonlIngesterMessage(msg) {
+  return async function handleJsonlIngesterMessage(msg) {
     if (msg?.type === 'ready') {
       log.info('JSONL ingester child ready')
       return
@@ -334,7 +349,15 @@ export function createJsonlIngesterMessageHandler({
     }
     if (msg.type === 'batch') {
       pw.pendingDeliveries += 1
-      const delivered = processJsonlChildOutputs(pw, msg.outputs || [])
+      const result = processJsonlChildOutputs(pw, msg.outputs || [])
+      let delivered = result
+      if (result instanceof Promise) {
+        try { delivered = await result } catch (error) {
+          log.warn(`native subagent delivery for ${pw.sessionId} failed: ${error.message}`)
+          delivered = false
+        }
+        if (pw.stopped) return
+      }
       pw.pendingDeliveries -= 1
       pw.lastDeliveryOk = delivered
       try {
@@ -1242,35 +1265,22 @@ export function createJsonlIngestor({
     if (nowMs() - writtenAtMs > NATIVE_SUBAGENT_LIVE_WINDOW_MS) return { ...descriptor, finished: true }
     const parentAgentId = parentAgentIdForNativeSubagent(descriptor)
     if (!parentAgentId) return { ...descriptor, pendingParent: true }
-    const operationId = nativeSubagentOperationId({
-      daemonKey,
-      parentAgentId,
-      harnessKind: descriptor.harnessKind,
-      harnessChildId: descriptor.harnessChildId,
-    })
-    const result = await sendMsgWithReply({
-      type: 'subagent-observed',
-      operation_id: operationId,
-      parent_agent_id: parentAgentId,
-      child_name: descriptor.childName || descriptor.harnessChildId.slice(0, 8),
-    })
+    const childId = await observeNativeSubagent(sendMsgWithReply, daemonKey, parentAgentId, descriptor)
     if (!isCurrent()) return null
-    const child = result?.agent
-    if (!child?.id) throw new Error('subagent-observed returned no child agent')
-    reportedNativeSubagents.add(child.id)
+    reportedNativeSubagents.add(childId)
     entry.nativeSubagent = {
-      agent_id: child.id,
+      agent_id: childId,
       parent_agent_id: parentAgentId,
     }
     entry.owner = {
       state: 'mine',
       daemon_key: daemonKey,
-      fleet_id: child.id,
+      fleet_id: childId,
       decided_at: new Date().toISOString(),
     }
     indexCursorOwnership(sessionId, entry)
     scheduleCursorSave()
-    return { ...descriptor, agentId: child.id, parentAgentId }
+    return { ...descriptor, agentId: childId, parentAgentId }
   }
 
   async function syncSessionWatchersOnce(input, generation) {
@@ -1706,6 +1716,14 @@ export function createJsonlIngestor({
     }
     childWatchers.set(watchId, pw)
     try {
+      let forkBrief
+      if (nativeSubagent?.fork && !startOffset) {
+        const parentDir = path.dirname(path.dirname(jsonlPath))
+        const meta = jsonlPath.replace(/\.jsonl$/, '.meta.json')
+        const parent = parentDir + '.jsonl'
+        if (path.basename(parentDir) === nativeSubagent.parentSessionId &&
+            transcriptPathAllowed(parent) && transcriptPathAllowed(meta)) forkBrief = { meta, parent }
+      }
       sendJsonlIngesterMessage({
         type: 'watch',
         watchId,
@@ -1715,6 +1733,8 @@ export function createJsonlIngestor({
         harnessKind: harness.kind,
         startOffset,
         primeStatus: desiredLive && !nativeSubagent,
+        nativeSubagent,
+        forkBrief,
         terminalChat: terminalChatForTail(harness, nativeSubagent),
         backfillSearch: !!harness.backfillSearch,
       })
@@ -1868,15 +1888,46 @@ export function createJsonlIngestor({
     refreshIngestionCaughtUp()
   }
 
+  async function deliverNativeSubagentEvents(pw, agentId, outputs) {
+    for (const { event: { peer, observedChild, ...fact } } of outputs) {
+      let childId, parentId = agentId
+      if (peer === 'parent' && pw.nativeSubagent) {
+        childId = agentId
+        parentId = pw.nativeSubagent.parentAgentId
+      } else {
+        for (const [file, descriptor] of nativeSubagentDescriptors) {
+          if (!descriptor || (descriptor.harnessChildId !== peer &&
+              !(descriptor.agentPath === peer && pw.sessionId.endsWith(descriptor.parentSessionId)))) continue
+          const native = cursors[sessionIdForJsonlPath(file)]?.nativeSubagent
+          if (native?.parent_agent_id === parentId) { childId = native.agent_id; break }
+        }
+        childId ||= pw.observedChildIds?.get(peer)
+        if (!childId && observedChild && nowMs() - Date.parse(fact.timestamp) <= NATIVE_SUBAGENT_LIVE_WINDOW_MS) {
+          // A successful native spawn can precede filesystem discovery.
+          // Both observations use the same server mint operation.
+          childId = await observeNativeSubagent(sendMsgWithReply, daemonKey, parentId,
+            { harnessKind: pw.harnessKind, harnessChildId: peer })
+          if (pw.stopped || pw.primaryAgentId !== agentId) return false
+          pw.observedChildIds ??= new Map()
+          pw.observedChildIds.set(peer, childId)
+        }
+      }
+      if (childId && !sendMsg({ type: 'native-subagent-event', parent_agent_id: parentId, child_agent_id: childId,
+        harness: pw.harnessKind, source_session_id: pw.sessionId, ...fact })) return false
+    }
+    return true
+  }
+
   function processJsonlChildOutputs(pw, outputs) {
     const connected = isConnected()
     let delivered = true
+    const nativeOutputs = []
     for (const output of outputs) {
       if (!pw.nativeSubagent && output.type === 'identity' && output.identity?.marker) {
         applyLoginMarkerOwnership(pw, output.identity.marker)
       }
       const agentId = pw.primaryAgentId
-      if (!connected) continue
+      if (!connected && output.type !== 'nativeSubagent') continue
       if (pw.ownershipState !== 'mine') continue
       if (!agentId) continue
       if (pw.catchupUntilOffset != null && shouldSuppressCatchupOutput(output)) {
@@ -1927,6 +1978,8 @@ export function createJsonlIngestor({
         })) delivered = false
       } else if (output.type === 'searchIndex') {
         if (!sendMsg({ type: 'jsonl-index', entries: output.entries || [] })) delivered = false
+      } else if (output.type === 'nativeSubagent') {
+        nativeOutputs.push(output)
       } else if (output.type === 'nativeTask') {
         if (!sendMsg({
           type: 'native-task-event',
@@ -1946,6 +1999,7 @@ export function createJsonlIngestor({
         }))
       }
     }
+    if (delivered && nativeOutputs.length) return deliverNativeSubagentEvents(pw, pw.primaryAgentId, nativeOutputs)
     return delivered
   }
 
@@ -2035,6 +2089,21 @@ export function createJsonlIngestor({
 
   function nativeSubagentRoutes(parentAgentId, childAgentIds = []) {
     return nativeSubagentRoutesFromWatchers(pathWatchers.values(), parentAgentId, childAgentIds)
+  }
+
+  async function observeAgyChild(parentId, convId, childName, dbPath, historical, timestamp) {
+    const key = `agy:${convId}`
+    const cached = cursors[key]?.nativeSubagent
+    if (cached) return cached.parent_agent_id === parentId ? cached.agent_id : null
+    if (historical && nowMs() - Date.parse(timestamp) > NATIVE_SUBAGENT_LIVE_WINDOW_MS) {
+      const stats = await Promise.all([dbPath, dbPath + '-wal'].map(file => fs.promises.stat(file).catch(() => null)))
+      if (!stats.some(stat => stat && nowMs() - stat.mtimeMs <= NATIVE_SUBAGENT_LIVE_WINDOW_MS)) return null
+    }
+    const id = await observeNativeSubagent(sendMsgWithReply, daemonKey, parentId,
+      { harnessKind: 'agy', harnessChildId: convId, childName })
+    cursors[key] = { nativeSubagent: { parent_agent_id: parentId, agent_id: id } }
+    scheduleCursorSave()
+    return id
   }
 
   function nativeSubagentCwd(agentId) {
@@ -2254,6 +2323,7 @@ export function createJsonlIngestor({
     resumeAfterServerReady: resumeJsonlIngesterAfterServerReady,
     retryPendingNativeSubagents,
     nativeSubagentRoutes,
+    observeAgyChild,
     nativeSubagentCwd,
     nativeSubagentRouteForToolUse,
     resolveEditor,

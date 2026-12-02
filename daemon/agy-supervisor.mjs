@@ -8,6 +8,8 @@ export function createAgySupervisor({
   indexEntries,
   submitStatus,
   recordCommand,
+  observeChild,
+  sendNativeEvent,
   isNoise,
   activityMs = 3000,
   home,
@@ -15,6 +17,7 @@ export function createAgySupervisor({
   yieldControl,
 }) {
   const activityLastSeen = new Map()
+  const nativeChildren = new Map()
   let activityInterval = null
   let inFlight = null
   let stopping = null
@@ -87,6 +90,7 @@ export function createAgySupervisor({
         try {
           await agyActivityTick(agents, {
             bufferActivity, indexEntries, submitStatus, recordCommand, log,
+            nativeChildren, observeChild, sendNativeEvent,
             lastSeen: activityLastSeen, isNoise, home, transcriptPathAllowed,
             yieldControl,
             signal: shutdownRead.signal,

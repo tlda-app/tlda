@@ -1637,6 +1637,8 @@ gooseSupervisor = createGooseSupervisor({
   sendText: gooseKickSend,
 })
 agySupervisor = createAgySupervisor({
+  observeChild: jsonlIngestor.observeAgyChild,
+  sendNativeEvent: event => sendMsg({ type: 'native-subagent-event', ...event }),
   transcriptPathAllowed: jsonlIngestor.transcriptPathAllowed,
   log,
   getAgents: currentJsonlBindingAgents,

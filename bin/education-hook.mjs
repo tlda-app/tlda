@@ -63,6 +63,13 @@ export function extractHookCall(hookInput = {}) {
   return { toolName, toolInput, cwd: typeof hookInput?.cwd === 'string' ? hookInput.cwd : '' }
 }
 
+export function nativeSpawnNeedsStaffing(harness, input) {
+  const { toolName, toolInput } = extractHookCall(input)
+  if (harness === 'claude') return ['Agent', 'Task'].includes(toolName) && toolInput.subagent_type !== 'Explore'
+  if (harness === 'codex') return /^(?:(?:functions|collaboration)[.\/])?spawn_agent$/.test(toolName) && toolInput.agent_type !== 'explorer'
+  return harness === 'agy' && toolName === 'invoke_subagent'
+}
+
 // Extract touched file paths from Codex `apply_patch` (`*** Update File:` /
 // `*** Add File:` / `*** Delete File:` / `*** Move to:`, matching
 // `dot-claude/bin/hook-lib.mjs`) as well as unified diff `+++ b/...` headers.
@@ -144,7 +151,7 @@ function httpGet(url, { timeoutMs = 1000 } = {}) {
 
 // The gate's verdict for one hook call: the object it prints, or null. Called in
 // process by tlda's policy-hook runner, and by the command line below.
-export async function evaluate(hookInput = {}) {
+export async function evaluate(hookInput = {}, qualificationTool = null) {
   const FLEET_ID = process.env.FLEET_ID
   if (!FLEET_ID) return null
   const harnessKind = String(process.env.FLEET_HARNESS || '').trim().toLowerCase()
@@ -256,7 +263,7 @@ export async function evaluate(hookInput = {}) {
   } else {
     const filePath = toolInput.file_path || toolInput.path || ''
     const params = {}
-    if (toolName) params.tool = toolName
+    if (toolName) params.tool = qualificationTool || toolName
     if (filePath) params.file = filePath
     if (skillReads.length) params.skill_reads = JSON.stringify(skillReads)
     if (toolName === 'mcp__tlda__chat' && toolInput.message) {
@@ -368,6 +375,17 @@ async function runEducationHook() {
     hookInput = JSON.parse(Buffer.concat(chunks).toString())
   } catch {
     process.exit(0)
+  }
+  if (process.argv[2] === '--native-spawn') {
+    const harness = process.env.FLEET_HARNESS
+    const verdict = nativeSpawnNeedsStaffing(harness, hookInput)
+      ? await evaluate(hookInput, 'tlda/delegate') : null
+    const reason = verdict?.reason
+    const output = harness === 'agy'
+      ? (reason ? { decision: 'deny', reason } : { decision: 'allow' })
+      : (reason ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } } : {})
+    process.stdout.write(JSON.stringify(output))
+    return
   }
   const verdict = await evaluate(hookInput)
   if (verdict) process.stdout.write(JSON.stringify(verdict))

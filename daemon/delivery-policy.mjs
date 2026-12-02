@@ -18,6 +18,7 @@ const DURABLE_TYPES = new Set([
   'daemon-warning',
   'jsonl-index',
   'native-task-event',
+  'native-subagent-event',
   'plan-mode-prompt',
   'prompt-auto-accepted',
   'spawn-startup-failed',

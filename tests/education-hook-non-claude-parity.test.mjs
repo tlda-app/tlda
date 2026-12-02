@@ -127,7 +127,7 @@ test('TLDA_AGENT_CONFIG_DIR/skills resolves first in skillCandidatePaths and cre
   }
 })
 
-test('education-hook blocks unread *.qmd edits on Codex/Agy/Muse and lifts once SKILL.md under TLDA_AGENT_CONFIG_DIR/skills is read', async t => {
+test('education-hook gates native spawns and class edits until their respective skills are read', async t => {
   const root = mkdtempSync(join(tmpdir(), 'edu-hook-parity-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const emptyHome = join(root, 'home')
@@ -174,6 +174,9 @@ test('education-hook blocks unread *.qmd edits on Codex/Agy/Muse and lifts once 
     }
 
     res.setHeader('content-type', 'application/json')
+    if (q.tool === 'tlda/delegate' && !reads.has('skill:staffing')) {
+      return res.end(JSON.stringify({ skills: ['staffing'] }))
+    }
     if (
       (q.tool === 'Edit' || q.tool === 'Write')
       && q.surface === 'class'
@@ -191,8 +194,8 @@ test('education-hook blocks unread *.qmd edits on Codex/Agy/Muse and lifts once 
   const base = `http://127.0.0.1:${server.address().port}`
   writeFileSync(join(root, 'daemon.yaml'), `environments:\n  default: parity\n  values:\n    parity:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n`)
 
-  const runHook = ({ agentId, harness, payload }) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(import.meta.dirname, '../bin/education-hook.mjs')], {
+  const runHook = ({ agentId, harness, payload, nativeSpawn = false }) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, '../bin/education-hook.mjs'), ...(nativeSpawn ? ['--native-spawn'] : [])], {
       cwd: root,
       env: {
         ...process.env,
@@ -201,6 +204,7 @@ test('education-hook blocks unread *.qmd edits on Codex/Agy/Muse and lifts once 
         FLEET_DAEMON_KEY: 'mini:parity',
         FLEET_HARNESS: harness,
         TLDA_ENV: 'parity',
+        TLDA_FLEET_API: base,
         TLDA_CONFIG_DIR: root,
         TLDA_AGENT_CONFIG_DIR: agentCfg,
         CLAUDE_CONFIG_DIR: '',
@@ -215,6 +219,26 @@ test('education-hook blocks unread *.qmd edits on Codex/Agy/Muse and lifts once 
     child.on('exit', code => resolve({ code, stdout, stderr }))
     child.stdin.end(JSON.stringify(payload))
   })
+
+  const staffing = join(agentCfg, 'skills', 'staffing', 'SKILL.md')
+  mkdirSync(join(staffing, '..'), { recursive: true })
+  writeFileSync(staffing, '---\nname: staffing\ndescription: Staffing rules\n---\nRead before delegating.')
+  for (const [harness, payload, exempt] of [
+    ['claude', { tool_name: 'Agent', tool_input: { subagent_type: 'critic' } }, { tool_name: 'Task', tool_input: { subagent_type: 'Explore' } }],
+    ['codex', { tool_name: 'spawn_agent', tool_input: { agent_type: 'worker' } }, { tool_name: 'spawn_agent', tool_input: { agent_type: 'explorer' } }],
+    ['agy', { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Role: 'critic' } } }, { toolCall: { name: 'send_message', args: {} } }],
+  ]) {
+    const agentId = `fleet:spawn-${harness}`
+    const gate = async payload => JSON.parse((await runHook({ agentId, harness, payload, nativeSpawn: true })).stdout)
+    const blocked = await gate(payload)
+    assert.equal(blocked.decision || blocked.hookSpecificOutput.permissionDecision, 'deny')
+    assert.ok((blocked.reason || blocked.hookSpecificOutput.permissionDecisionReason).includes(staffing))
+    const requestCount = requests.length
+    assert.deepEqual(await gate(exempt), harness === 'agy' ? { decision: 'allow' } : {})
+    assert.equal(requests.length, requestCount)
+    await runHook({ agentId, harness, payload: { tool_name: 'Read', tool_input: { file_path: staffing } } })
+    assert.deepEqual(await gate(payload), harness === 'agy' ? { decision: 'allow' } : {})
+  }
 
   // 1. Negative control (Codex apply_patch on unread *.qmd -> BLOCKED, resolves TLDA_AGENT_CONFIG_DIR/skills)
   const codexBlocked = await runHook({
@@ -348,6 +372,7 @@ test('education-hook never double-gates GATED_MCP_TOOLS on codex/agy/muse, while
         FLEET_DAEMON_KEY: 'mini:dg',
         FLEET_HARNESS: harness,
         TLDA_ENV: 'dg',
+        TLDA_FLEET_API: base,
         TLDA_CONFIG_DIR: root,
         TLDA_AGENT_CONFIG_DIR: agentCfg,
       },

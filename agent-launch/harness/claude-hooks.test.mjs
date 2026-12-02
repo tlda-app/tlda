@@ -27,18 +27,19 @@ test('prompt hooks wait at most 3 s, because the person waits on them; the rest 
         assert.equal(hook.timeout, 5, `${event}: ${hook.command}`)
         continue
       }
-      const expected = event === 'UserPromptSubmit' ? 3 : 30
+      const expected = hook.command.endsWith('--native-spawn') ? 15 : event === 'UserPromptSubmit' ? 3 : 30
       assert.equal(hook.timeout, expected, `${event}: ${hook.command}`)
     }
   }
 })
 
-test('every hook event is one curl to the agent-hook endpoint, with no node process besides the PreToolUse mode gate', () => {
+test('status hooks stay separate from the mode and spawn gates', () => {
   const hooks = hooksOf(buildCmd(LAUNCH))
   assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop', 'StopFailure', 'UserPromptSubmit'])
   for (const [event, groups] of Object.entries(hooks)) {
-    const commands = groups.flatMap(group => group.hooks).map(h => h.command)
+    const commands = groups.filter(group => group.matcher !== '^(Agent|Task)$').flatMap(group => group.hooks).map(h => h.command)
     if (event === 'PreToolUse') {
+      assert.match(groups.find(group => group.matcher === '^(Agent|Task)$').hooks[0].command, /education-hook\.mjs.* --native-spawn$/)
       assert.equal(commands.length, 2, event)
       assert.match(commands[0], /agent-mode-hook\.mjs$/, event)
       assert.match(commands[1], /^curl -sfk --max-time 2 .*'https:\/\/tlda\.example\.ts\.net\/api\/fleet\/agent-hook\?agent=fleet%3Atest' 2>\/dev\/null \|\| true$/, event)

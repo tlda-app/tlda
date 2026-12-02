@@ -10,7 +10,7 @@ import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
 import { assertManagedMcpEntry, managedMcpCommand } from '../../shared/managed-mcp.mjs'
-import { agentModeHookCommand, laneHookBridgeCommand, resolveLaneArtifacts } from './lane-hooks.mjs'
+import { agentModeHookCommand, laneHookBridgeCommand, nativeSpawnHookCommand, resolveLaneArtifacts } from './lane-hooks.mjs'
 import {
   inspectAgyConversationOwner,
   probeAgyOpenConversations,
@@ -308,6 +308,7 @@ export function prepareAgyFleetBundle({
             { type: 'command', command: agentModeHookCommand(), timeout: 5 },
           ],
         },
+        { matcher: 'invoke_subagent', hooks: [{ type: 'command', command: nativeSpawnHookCommand(), timeout: 15 }] },
       ],
     },
     ...(effectiveConfigDir ? {

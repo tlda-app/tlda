@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { claudeForkBrief } from '../bin/fleet-jsonl-ingester.mjs'
 
 import {
   nativeSubagentDescriptor,
@@ -70,6 +71,20 @@ test('native subagent observation operation id is stable and ownership-scoped', 
     nativeSubagentOperationId(input),
     nativeSubagentOperationId({ ...input, parentAgentId: 'fleet:other' }),
   )
+})
+
+test('a Claude fork gets the prompt from the matching parent tool-use id', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-claude-fork-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const parent = join(dir, 'parent.jsonl'), meta = join(dir, 'agent-child.meta.json')
+  const file = join(dir, 'agent-child.jsonl')
+  writeFileSync(file, JSON.stringify({ type: 'fork-context-ref', parentSessionId: 'parent', agentId: 'child' }))
+  writeFileSync(meta, JSON.stringify({ toolUseId: 'second' }))
+  writeFileSync(parent, JSON.stringify({ type: 'assistant', sessionId: 'parent', timestamp: '2026-10-01T12:00:00Z',
+    message: { content: ['first', 'second'].map(id => ({ type: 'tool_use', name: 'Agent', id, input: { prompt: id } })) } }))
+  assert.equal((await nativeSubagentDescriptor(file)).fork, true)
+  assert.equal((await claudeForkBrief({ parent, meta }, 'parent')).text, 'second')
+  assert.equal(await claudeForkBrief({ parent, meta }, 'other'), null)
 })
 
 test('descriptor discovery lets other event-loop work run before completing', async t => {

@@ -5,6 +5,42 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { FleetStore } from './fleet-store.mjs'
+import { convertChatEvent } from '../../src/fleet/convert-chat-event.mjs'
+import { daemonRoute } from '../../daemon/delivery-policy.mjs'
+
+test('native exchanges commit ordinary chat and task events once, including return before spawn, without mail', async t => {
+  const store = new FleetStore(':memory:', { taskDoc: false })
+  t.after(() => store.close())
+  const timestamp = '2026-10-01T12:00:00Z'
+  const parent = 'fleet:parent', child = 'fleet:child', daemon = 'test:testing'
+  await store.upsertAgent({ id: parent, friendly_name: 'parent', registered_at: timestamp, metadata: { spawn_daemon_key: daemon } })
+  await store.upsertAgent({ id: child, friendly_name: 'child', registered_at: timestamp, parent_agent_id: parent, metadata: { native_subagent: true } })
+  const wire = { type: 'native-subagent-event', parent_agent_id: parent, child_agent_id: child,
+    harness: 'claude', source_session_id: 'session', timestamp, record_id: 'first', direction: 'to_child' }
+  assert.equal(daemonRoute(wire).kind, 'durable')
+  const live = []
+  store.onEvent(e => live.push(convertChatEvent(e)))
+  const write = (kind, fields) => store.recordNativeSubagentEvent({ ...wire, kind, ...fields }, daemon)
+  const reply = { direction: 'to_parent', text: 'Child returned this full reply.', record_id: 'last' }
+  const spawn = { subject: 'Organize', text: 'Organize the introduction.\nPreserve each sentence.' }
+  assert.throws(() => store.recordNativeSubagentEvent({ ...wire, kind: 'spawn', ...spawn }, 'other:testing'), /recorded daemon/)
+  write('return', reply)
+  write('spawn', spawn)
+  write('message', { record_id: 'send', text: 'Start at paragraph two.' })
+  write('return', reply)
+  write('spawn', spawn)
+  const task = store.getTask(`native:subagent:${child}`)
+  assert.deepEqual([task.agent, task.delegated_by, task.status, task.message], [child, parent, 'done', spawn.text])
+  assert.deepEqual(live.map(e => [e.type, e.from, e.recipients]), [
+    ['chat', child, [parent]], ['delegate', parent, [child]], ['chat', parent, [child]],
+  ])
+  assert.equal(live[1]._message, spawn.text)
+  assert.equal(live[0].text, reply.text)
+  for (const e of live) assert.equal(store.isUnreadPending(e._dbId, e.recipients[0]), false)
+  assert.deepEqual(store.getPendingNativeSubagentNotifications(parent), [])
+  const actualMail = await store.chat(parent, child, 'A new fleet message')
+  assert.equal(store.isUnreadPending(actualMail.id, child), true)
+})
 
 test('agent parent relationship is stored and returned as ordinary roster data', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-fleet-subagent-'))

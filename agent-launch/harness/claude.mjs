@@ -16,7 +16,7 @@ import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 import { agentHookCommand, writeHookAuthHeader } from './agent-hook-command.mjs'
-import { agentModeHookPath, hookNodePath } from './lane-hooks.mjs'
+import { agentModeHookPath, hookNodePath, nativeSpawnHookCommand } from './lane-hooks.mjs'
 import { stableRuntimePath } from '../stable-runtime-path.mjs'
 
 // Marked as a system message: the daemon types this into the terminal at spawn,
@@ -230,6 +230,7 @@ export function buildCmd({
   // nor a fleet identity installs no hooks at all.
   const preToolEntries = [
     ...(fleet ? [modeHookEntry] : []),
+    ...(fleet ? [{ matcher: '^(Agent|Task)$', hooks: [{ type: 'command', command: nativeSpawnHookCommand(), timeout: 15 }] }] : []),
     ...(hookCommand ? [hookEntry({ async: true })] : []),
   ]
   if (hookCommand || preToolEntries.length > 0) {

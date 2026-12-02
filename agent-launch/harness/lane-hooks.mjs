@@ -38,6 +38,10 @@ export function agentModeHookCommand(execPath = hookNodePath()) {
   return `${sq(execPath)} ${sq(agentModeHookPath())}`
 }
 
+export function nativeSpawnHookCommand() {
+  return `${sq(hookNodePath())} ${sq(stableRuntimePath(path.join(REPO_ROOT, 'bin', 'education-hook.mjs')))} --native-spawn`
+}
+
 export function laneHookBridgeCommand({
   event,
   harness,

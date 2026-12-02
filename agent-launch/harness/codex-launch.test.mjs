@@ -118,6 +118,10 @@ test('codex launches fetch the presence line at session start, turn start and be
   const modeGate = `command="[^"]*agent-mode-hook\\.mjs[^"]*",timeout=5`
   assert.match(cmd, new RegExp(`hooks\\.SessionStart=\\[\\{hooks=\\[\\{type="command",${hook},timeout=30\\}\\]\\}\\]`))
   assert.match(cmd, new RegExp(`hooks\\.UserPromptSubmit=\\[\\{hooks=\\[\\{type="command",${hook},timeout=3\\}\\]\\}\\]`))
-  assert.match(cmd, new RegExp(`hooks\\.PreToolUse=\\[\\{hooks=\\[\\{type="command",${modeGate}\\}\\]\\},\\{hooks=\\[\\{type="command",${hook},timeout=30,async=true\\}\\]\\}\\]`))
+  const pre = extractConfigArgs(cmd).find(arg => arg.startsWith('hooks.PreToolUse='))
+  assert.match(pre, new RegExp(modeGate))
+  assert.ok(pre.includes('matcher="^((functions|collaboration)[./])?spawn_agent$"'))
+  assert.ok(pre.includes('--native-spawn'))
+  assert.match(pre, new RegExp(`${hook},timeout=30,async=true`))
   assert.doesNotMatch(cmd, /notification-hook|status-hook/)
 })

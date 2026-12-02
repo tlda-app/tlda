@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -68,6 +68,7 @@ function createHarness({ kind = 'codex', permissionLedger = null, resolveMintFac
   }
 
   const sentToChild = []
+  const childRequests = new EventEmitter()
   const sentToServer = []
   const children = []
   const dirWatchers = []
@@ -79,7 +80,11 @@ function createHarness({ kind = 'codex', permissionLedger = null, resolveMintFac
   function forkProcess(script, args = []) {
     assert.ok(script.endsWith('fleet-jsonl-ingester.mjs'))
     const child = new EventEmitter()
-    child.send = message => sentToChild.push(message)
+    child.send = message => {
+      sentToChild.push(message)
+      childRequests.emit(message.type, message)
+      return true
+    }
     child.kill = () => child.emit('exit', 0, null)
     children.push({ child, script, args })
     return child
@@ -91,7 +96,7 @@ function createHarness({ kind = 'codex', permissionLedger = null, resolveMintFac
     projectsDir,
     daemonDir: here,
     log: { info() {}, warn() {}, error() {} },
-    sendMsg(message) { sentToServer.push(message) },
+    sendMsg(message) { sentToServer.push(message); return true },
     sendMsgWithReply,
     isConnected: () => true,
     isServerReady: () => ready,
@@ -156,6 +161,7 @@ function createHarness({ kind = 'codex', permissionLedger = null, resolveMintFac
     dir,
     jsonlPath,
     sentToChild,
+    childRequests,
     sentToServer,
     bufferedActivity,
     children,
@@ -281,6 +287,15 @@ function assertTailCount(harness, expected) {
     assert.match(observed[0].operation_id, /^subagent-observed:[a-f0-9]{64}$/)
     const watch = harness.sentToChild.find(message => message.type === 'watch')
     assert.equal(watch.agentId, 'fleet:native-child')
+    const ack = once(harness.childRequests, 'ack', { signal: AbortSignal.timeout(5000) })
+    harness.children[0].child.emit('message', { type: 'batch', watchId: watch.watchId, seq: 1, outputs: [{
+      type: 'nativeSubagent', event: { kind: 'spawn', peer: 'parent', direction: 'to_child', record_id: 'brief',
+        text: 'Find the declaration', timestamp: '2026-07-28T15:00:00Z' },
+    }] })
+    assert.equal((await ack)[0].ok, true)
+    const projected = harness.sentToServer.find(msg => msg.type === 'native-subagent-event')
+    assert.deepEqual([projected.parent_agent_id, projected.child_agent_id, projected.kind, projected.text],
+      ['fleet:jsonl-owner', 'fleet:native-child', 'spawn', 'Find the declaration'])
 
     await harness.sync('native-subagent-rediscovery')
     assert.equal(observed.length, 1)
@@ -961,8 +976,9 @@ function assertTailCount(harness, expected) {
     child.emit('exit', 1, null)
     assertWatcher(harness, false)
     harness.setReady(true)
+    const reattached = once(harness.childRequests, 'watch', { signal: AbortSignal.timeout(5000) })
     assert.equal(harness.ingestor.resumeAfterServerReady(), true)
-    await new Promise(resolve => setImmediate(resolve))
+    await reattached
     assertTailCount(harness, 2)
     assertWatcher(harness, false)
   } finally {

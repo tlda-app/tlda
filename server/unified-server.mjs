@@ -13484,6 +13484,12 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     return
   }
 
+  if (type === 'native-subagent-event') {
+    const { taskChanged } = await fleetStore.recordNativeSubagentEvent(msg, ws._daemonKey)
+    if (taskChanged) broadcastState()
+    return
+  }
+
   if (type === 'jsonl-index') {
     if (!fleetStore) return
     const entries = msg.entries || []

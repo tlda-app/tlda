@@ -468,6 +468,38 @@ function agyStepTimestamp(payload) {
   return new Date(Number(seconds.value) * 1000 + Math.floor(Number(nanos?.value ?? 0n) / 1e6)).toISOString()
 }
 
+// The structured notice (114.4) contains message id, recipient, sender, and
+// original body. The successful send_message call and its rendered notice
+// are other copies of this same exchange.
+export function agyNativeSubagentStep(row, { child = false } = {}) {
+  if (row.status !== AGY_STEP_DONE || !row.step_payload) return null
+  if (row.step_type !== AGY_STEP_TOOL && row.step_type !== AGY_STEP_NOTICE && !(child && agyStepCompletesTurn(row))) return null
+  const payload = row.step_payload
+  const timestamp = agyStepTimestamp(payload)
+  if (!timestamp) return null
+  // A settled final response closes the child turn. Its prose is private;
+  // AGY records what was sent to the parent separately as an addressed notice.
+  if (row.step_type === AGY_STEP_ASSISTANT) return { kind: 'return', record_id: String(row.idx), timestamp }
+  if (row.step_type === AGY_STEP_NOTICE) {
+    const notice = nested(payload, 114)
+    if (textField(notice, 3) !== 'agent_message') return null
+    const delivery = nested(notice, 4)
+    return { kind: 'message', record_id: textField(delivery, 1), recipient: textField(delivery, 2),
+      sender: textField(delivery, 3), text: textField(delivery, 4), timestamp }
+  }
+  if (row.step_type !== AGY_STEP_TOOL) return null
+  const call = nested(payload, 5, 4)
+  if (textField(call, 2) !== 'invoke_subagent') return null
+  const result = textField(nested(payload, 140, 2), 1) || ''
+  const id = /Created the following subagent:\s*\{\s*"conversationId"\s*:\s*"([\da-f-]{36})"/i.exec(result)?.[1]
+  if (!id) return null
+  let input
+  try { input = JSON.parse(textField(call, 3)) } catch { return null }
+  if (typeof input?.Prompt !== 'string' || !input.Prompt.trim()) return null
+  return { kind: 'spawn', child: id, subject: input.Role || input.TypeName,
+    text: input.Prompt, record_id: String(row.idx), timestamp }
+}
+
 // One session-search entry for a user or assistant step, in the shape the
 // existing `jsonl-index` message carries (the same one every other harness
 // sends): { agent_id, session_id, role, timestamp, text }. User text is 19.2,
@@ -756,6 +788,9 @@ export async function agyActivityTick(agents, deps) {
     pidConversationsByTmuxSession = null,
     isCurrent = () => true,
     isAgentCurrent = null,
+    nativeChildren,
+    observeChild,
+    sendNativeEvent,
     yieldControl = yieldToLoop,
     signal,
   } = deps
@@ -808,7 +843,8 @@ export async function agyActivityTick(agents, deps) {
       return !indexEntries || indexEntries(chunk) !== false
     }
     for (const row of rows) {
-      visit(row)
+      const pending = visit(row)
+      if (pending) await pending
       const entry = indexEntries && agyStepSearchEntry(row, { agentId: agent.id, sessionId: convId })
       if (entry) {
         const size = Buffer.byteLength(JSON.stringify(entry)) + 1
@@ -894,14 +930,22 @@ export async function agyActivityTick(agents, deps) {
     resolvedByAgentId.set(agent.id, convId)
   }
 
-  for (const agent of observableAgyAgents) {
-    activeAgent = agent
-    if (typeof isAgentCurrent === 'function' && !isAgentCurrent(agent)) continue
+  const targets = observableAgyAgents.map(agent => ({ agent, root: agent, convId: resolvedByAgentId.get(agent.id) }))
+  const seen = new Set()
+  for (const target of targets) {
+    const { agent, root, convId, parent } = target
+    activeAgent = root
+    if (typeof isAgentCurrent === 'function' && !isAgentCurrent(root)) continue
     const pause = checkpoint()
     if (pause) await pause
-    const convId = resolvedByAgentId.get(agent.id)
-    if (!convId) continue
+    if (!convId || seen.has(convId)) continue
+    seen.add(convId)
     const binding = activityBinding(agent, convId)
+    const children = nativeChildren?.get(binding) || new Map()
+    const enqueueChild = child => {
+      targets.push({ agent: { id: child.id, cwd: agent.cwd }, root, convId: child.convId, parent: target })
+    }
+    for (const child of children.values()) enqueueChild(child)
     if (bindings.has(agent.id) && bindings.get(agent.id) !== binding) {
       lastSeen.delete(agent.id)
       sigMap.delete(agent.id)
@@ -915,19 +959,66 @@ export async function agyActivityTick(agents, deps) {
     let db = null
     try {
       db = new Database(dbPath, { readonly: true })
+      const visitNative = async (row, historical) => {
+        const fact = agyNativeSubagentStep(row, { child: Boolean(parent) })
+        if (!fact) return
+        let childId, parentId = agent.id, direction = 'to_child'
+        if (fact.kind === 'spawn') {
+          if (fact.child === convId || claimOwnersByConv.has(fact.child)) return
+          let child = children.get(fact.child)
+          if (!child) {
+            const childPath = path.join(agyConversationsDir(home), `${fact.child}.db`)
+            if (!allowPath(childPath)) return
+            const id = await observeChild(agent.id, fact.child, fact.subject, childPath, historical, fact.timestamp)
+            checkCurrent()
+            if (!id) return
+            child = { id, convId: fact.child }
+            children.set(fact.child, child)
+            nativeChildren.set(binding, children)
+            if (!historical && !lastSeen.has(id)) lastSeen.set(id, -1)
+            enqueueChild(child)
+          }
+          childId = child.id
+        } else if (fact.kind === 'message' && fact.recipient === convId && fact.record_id && fact.text) {
+          if (parent && fact.sender === parent.convId) {
+            if (row.idx === 0) return // invoke_subagent delivered its brief here
+            parentId = parent.agent.id
+            childId = agent.id
+          } else {
+            childId = children.get(fact.sender)?.id
+            direction = 'to_parent'
+          }
+        } else if (fact.kind === 'return') {
+          parentId = parent.agent.id
+          childId = agent.id
+          direction = 'to_parent'
+        }
+        if (childId && !sendNativeEvent({ parent_agent_id: parentId, child_agent_id: childId,
+          harness: 'agy', source_session_id: convId, record_id: fact.record_id, kind: fact.kind,
+          direction, text: fact.text, timestamp: fact.timestamp, subject: fact.subject })) {
+          throw new Error(`native ${fact.kind} ${convId}#${row.idx} from ${fact.timestamp} was refused by the daemon outbox`)
+        }
+      }
       if (!lastSeen.has(agent.id)) {
         // First sight indexes prose but emits no historical activity. Keep all
-        // row positions/statuses without loading tool and notice payloads that
-        // the search index discards. One query keeps the snapshot consistent.
+        // row positions without loading ordinary tool results into JS. Recover
+        // native exchanges in this same cooperative snapshot.
+        const nativeRows = observeChild ? ` OR
+          (step_type = ${AGY_STEP_TOOL} AND instr(step_payload, CAST('invoke_subagent' AS BLOB)) > 0) OR
+          (step_type = ${AGY_STEP_NOTICE} AND instr(step_payload, CAST('agent_message' AS BLOB)) > 0)` : ''
         const all = db.prepare(`
           SELECT idx, step_type, status,
-            CASE WHEN step_type IN (?, ?) THEN step_payload END AS step_payload
+            CASE WHEN step_type IN (?, ?)${nativeRows} THEN step_payload END AS step_payload
           FROM steps ORDER BY idx ASC
         `).iterate(AGY_STEP_USER, AGY_STEP_ASSISTANT)
         let lastIdx = -1, settledAll = true
         if (!await indexRows(all, agent, convId, row => {
-          lastIdx = row.idx
           settledAll &&= agyStepIsSettled(row)
+          if (settledAll || !observeChild) lastIdx = row.idx
+          if (observeChild && settledAll && row.step_payload &&
+              (row.step_type === AGY_STEP_TOOL || row.step_type === AGY_STEP_NOTICE || (parent && row.step_type === AGY_STEP_ASSISTANT))) {
+            return visitNative(row, true)
+          }
         })) continue
         checkCurrent()
         lastSeen.set(agent.id, lastIdx)
@@ -958,12 +1049,13 @@ export async function agyActivityTick(agents, deps) {
       if (!await indexRows(rows, agent, convId)) continue
       const events = []
       for (const r of rows) {
+        if (observeChild) await visitNative(r, false)
         events.push(...agyStepEvents(r, isNoise, undefined, convId))
         const pause = checkpoint(r.step_payload?.length || 0)
         if (pause) await pause
       }
       const envelopes = []
-      if (submitStatus) {
+      if (submitStatus && !parent) {
         // A turn is named by the step that opened it -- a user step or a
         // system notice -- which may sit in an earlier batch, so recover it
         // from the store rather than carrying more cursor state across ticks.

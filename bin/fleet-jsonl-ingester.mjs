@@ -25,6 +25,7 @@ import {
   defaultActivityExtractor,
   parseSessionRecord,
 } from '../agent-runtime/jsonl-event-extract.mjs'
+import { nativeSubagentEvents } from '../agent-runtime/native-subagent-events.mjs'
 import {
   createNativeTaskState,
   extractNativeTaskEvents,
@@ -373,6 +374,9 @@ export function extractRecordOutputsWithState(opts, record, nativeTaskState) {
     state: nativeTaskState,
   })
   if (nativeTasks.length > 0) outputs.push({ type: 'nativeTask', events: nativeTasks })
+  for (const event of nativeSubagentEvents(opts.harnessKind, record, nativeTaskState, opts.nativeSubagent)) {
+    outputs.push({ type: 'nativeSubagent', event })
+  }
   return outputs
 }
 
@@ -915,6 +919,30 @@ function enqueueRecord(w, record, recordKey) {
   sendNext(w)
 }
 
+// A Claude fork starts in inherited context and has no initial user brief.
+// Its sidecar names the exact parent Agent call. Read in the IO worker so a
+// foreground subagent is visible while it is still running.
+export async function claudeForkBrief({ meta, parent }, parentSessionId) {
+  let toolUseId
+  try { ({ toolUseId } = JSON.parse(await fs.promises.readFile(meta, 'utf8'))) } catch { return null }
+  if (typeof toolUseId !== 'string' || !toolUseId) return null
+  const input = fs.createReadStream(parent, { encoding: 'utf8' })
+  try {
+    for await (const line of jsonlTextLines(input)) {
+      if (!line.includes(toolUseId)) continue
+      let record
+      try { record = JSON.parse(line) } catch { continue }
+      if (record.type !== 'assistant' || record.sessionId !== parentSessionId || !Array.isArray(record.message?.content)) continue
+      const call = record.message.content.find(b => b.type === 'tool_use' && b.id === toolUseId && ['Agent', 'Task'].includes(b.name))
+      if (call?.input?.prompt && record.timestamp) return { kind: 'spawn', peer: 'parent', direction: 'to_child',
+        record_id: toolUseId, text: call.input.prompt, subject: call.input.description, timestamp: record.timestamp }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  } finally { input.destroy() }
+  return null
+}
+
 function startWatch(msg) {
   stopWatch(msg.watchId, 'replace')
   const invalidRecord = Symbol('invalid JSONL record')
@@ -937,6 +965,7 @@ function startWatch(msg) {
     inFlightSeq: null,
     pendingFlushOffset: null,
     nativeTaskState: createNativeTaskState(),
+    nativeSubagent: msg.nativeSubagent || null,
     claudeStatusState: createClaudeStatusState(),
     reportedRecordTypes: new Set(),
     museStatusState: createMuseStatusState(),
@@ -973,7 +1002,15 @@ function startWatch(msg) {
   // Only a live, independently owned session needs cold completion evidence.
   // Read the skipped prefix once in this IO worker, without emitting history.
   // The existing parser then continues from exactly that offset.
-  primeTranscriptStatus(w, msg.primeStatus ? msg.startOffset : 0)
+  primeTranscriptStatus(w, msg.primeStatus || msg.nativeSubagent ? msg.startOffset : 0)
+    .then(async () => {
+      if (!msg.forkBrief || w.stopped) return
+      const event = await claudeForkBrief(msg.forkBrief, msg.nativeSubagent.parentSessionId)
+      if (event && !w.stopped) {
+        w.queue.push({ seq: ++w.nextSeq, outputs: [{ type: 'nativeSubagent', event }] })
+        sendNext(w)
+      }
+    })
     .then(() => w.stopped ? undefined : tail.start())
     .then(() => send({ type: 'started', watchId: w.watchId, sessionId: w.sessionId, jsonlPath: w.jsonlPath }))
     .catch(e => {
@@ -993,6 +1030,7 @@ export async function primeTranscriptStatus(w, end) {
       if (w.stopped) return
       if (!line.trim()) continue
       const record = JSON.parse(line)
+      if (w.nativeTaskState) nativeSubagentEvents(w.harnessKind, record, w.nativeTaskState, w.nativeSubagent)
       const facts = w.harnessKind === 'codex' ? extractCodexStatusFacts(record)
         : w.harnessKind === 'claude' ? extractClaudeStatusFacts(record, w.claudeStatusState, w.sessionId)
           : extractMuseStatusFacts(record, w.museStatusState)

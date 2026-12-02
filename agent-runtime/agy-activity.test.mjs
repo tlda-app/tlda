@@ -215,6 +215,53 @@ test('a bound session never falls back to the cwd pointer, and its database path
 
 const stamp = (seconds, nanos = 0) => lenField(5, lenField(1, Buffer.concat([intField(1, seconds), intField(2, nanos)])))
 const userStep = (seconds, text) => Buffer.concat([intField(1, 14), stamp(seconds, 250_000_000), lenField(19, lenField(2, text))])
+
+test('a confirmed AGY invocation binds just its child DB and records received messages once', async t => {
+  const parent = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', child = '12345678-1234-4321-abcd-123456789012'
+  const seconds = 1793309908
+  const tool = (name, args, result) => Buffer.concat([
+    lenField(5, Buffer.concat([lenField(1, intField(1, seconds)),
+      lenField(4, Buffer.concat([lenField(2, name), lenField(3, JSON.stringify(args))]))])),
+    lenField(140, lenField(2, lenField(1, result))),
+  ])
+  const notice = (id, sender, recipient, text) => Buffer.concat([stamp(seconds), lenField(114, Buffer.concat([
+    lenField(3, 'agent_message'), lenField(4, Buffer.concat([
+      lenField(1, id), lenField(2, recipient), lenField(3, sender), lenField(4, text),
+    ])),
+  ]))])
+  const { home, append } = indexHome(t, parent, [])
+  const dir = path.join(home, '.gemini/antigravity-cli/conversations')
+  const db = new Database(path.join(dir, child + '.db'))
+  t.after(() => db.close())
+  db.exec('CREATE TABLE steps (idx integer, step_type integer, status integer, step_payload blob)')
+  const write = db.prepare('INSERT INTO steps VALUES (?, ?, 3, ?)')
+  write.run(0, 101, notice('initial', parent, child, 'Full brief'))
+  write.run(1, 132, tool('send_message', { Recipient: parent, Message: 'An interim reply' }, 'Message sent'))
+  const parentAgent = { id: 'fleet:parent', session_id: parent, tmux_session: 'test', metadata: { kind: 'agy' } }
+  const links = [], events = [], cards = []
+  const deps = { home, lastSeen: new Map(), nativeChildren: new Map(), log: { warn: assert.fail },
+    observeChild: async (id, conv) => { links.push([id, conv]); return 'fleet:child' },
+    sendNativeEvent: e => { events.push(e); return true }, bufferActivity: id => cards.push(id) }
+  const tick = () => agyActivityTick([parentAgent], deps)
+  await tick()
+  append(0, 132, tool('invoke_subagent', { Prompt: 'Full brief', TypeName: 'research', Role: 'Critic' },
+    `Created the following subagent:\n{"conversationId": "${child}"}`))
+  append(1, 101, notice('reply', child, parent, 'An interim reply'))
+  append(2, 101, notice('stranger', 'other', parent, 'unrelated'))
+  await tick()
+  assert.deepEqual(links, [['fleet:parent', child]])
+  assert.deepEqual(events.map(e => [e.kind, e.direction, e.text]), [
+    ['spawn', 'to_child', 'Full brief'], ['message', 'to_parent', 'An interim reply'],
+  ])
+  assert.ok(cards.includes('fleet:child'))
+  write.run(2, 101, notice('followup', parent, child, 'Next detail'))
+  write.run(3, 15, assistantStep(seconds + 4, 'Private final prose'))
+  await tick()
+  await tick()
+  assert.deepEqual(events.slice(2).map(e => [e.kind, e.direction, e.text]), [
+    ['message', 'to_child', 'Next detail'], ['return', 'to_parent', undefined],
+  ])
+})
 const assistantStep = (seconds, text) => Buffer.concat([intField(1, 15), stamp(seconds, 500_000_000), lenField(20, lenField(1, text))])
 
 test('user and assistant steps become jsonl-index entries; tool calls and ids do not', () => {
