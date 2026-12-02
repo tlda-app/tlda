@@ -1498,14 +1498,18 @@ export function renderActivityGroup(group, ctx) {
       drawnTexts++
       const allLines = fullText.split('\n')
       const body = ctx.renderMarkdown ? ctx.renderMarkdown(esc(fullText)) : esc(fullText)
-      if (!foldsPastText(fullText, { lines: 3, chars: 240 })) {
+      // Folded like every other kind, at the reader's limit (Preferences, Tool
+      // output & cards; 0 = never). The character limit keeps the 80 characters
+      // a line the default of 3 lines / 240 characters always meant.
+      const reasoningLines = ctx?.foldHeights?.reasoning ?? 3
+      if (!foldsPastText(fullText, { lines: reasoningLines, chars: reasoningLines * 80 })) {
         return `<div class="activity-reasoning-block"><div class="reasoning-body">${body}</div></div>`
       }
-      const previewText = allLines.length > 3 ? allLines.slice(0, 3).join('\n') : `${fullText.slice(0, 240)}…`
+      const previewText = allLines.length > reasoningLines ? allLines.slice(0, reasoningLines).join('\n') : `${fullText.slice(0, reasoningLines * 80)}…`
       const previewBody = ctx.renderMarkdown ? ctx.renderMarkdown(esc(previewText)) : esc(previewText)
       const first = seg.items[0]
       const foldId = first._dbId ?? first._tempId ?? (first.timestamp && `${first.from}:${first.timestamp}`)
-      return `<div class="activity-reasoning-block activity-reasoning-folded fold-collapsible" data-fold-id="${esc(String(foldId ?? ''))}" style="--fold-lines:3">`
+      return `<div class="activity-reasoning-block activity-reasoning-folded fold-collapsible" data-fold-id="${esc(String(foldId ?? ''))}" style="--fold-lines:${reasoningLines}">`
         + foldCollapseShell('reasoning')
         + `<div class="reasoning-body reasoning-short">${previewBody}</div>`
         + `<div class="reasoning-body reasoning-full" style="display:none">${body}</div>`

@@ -262,6 +262,7 @@ function readAll() {
     foldWrite: getPref('fold-write-lines'),
     foldMd: getPref('fold-md-lines'),
     foldDiff: getPref('fold-diff-lines'),
+    foldReasoning: getPref('fold-reasoning-lines'),
     threadFront: getPref('thread-front-messages'),
     threadTail: getPref('thread-tail-messages'),
     semanticOperationPageSize: getPref('semantic-operation-page-size'),
@@ -811,13 +812,14 @@ export function PrefsTab({
 
         <PrefSubsection title="Tool output & cards">
           <div className="prefs-hint">
-            Collapse long tool output past N lines. Use 0 to show full output.
+            Collapse long tool output and agent reasoning past N lines. Use 0 to show it in full.
           </div>
           {([
             ['Bash', 'fold-bash-lines', prefs.foldBash],
             ['File writes', 'fold-write-lines', prefs.foldWrite],
             ['Markdown writes', 'fold-md-lines', prefs.foldMd],
             ['Edit diffs', 'fold-diff-lines', prefs.foldDiff],
+            ['Agent reasoning', 'fold-reasoning-lines', prefs.foldReasoning],
           ] as const).map(([label, key, val]) => (
             <div className="prefs-num-row" key={key}>
               <span className="prefs-num-label">{label}</span>

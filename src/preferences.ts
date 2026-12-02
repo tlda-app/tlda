@@ -109,6 +109,9 @@ const DEFAULTS = {
   'fold-write-lines': 10 as number,
   'fold-md-lines': 0 as number,
   'fold-diff-lines': 0 as number,
+  // Agents' thinking rows, folded like everything else that folds (Skip,
+  // chat#11044877: "just add a fold limit for it like everything else").
+  'fold-reasoning-lines': 3 as number,
   // The thread card's range view, in messages. Skip: "it can't be five
   // messages, it's gotta be like three, two", and on the unit: "not the message
   // scale, like, the thing scale" -- a row, whether it's a message or an

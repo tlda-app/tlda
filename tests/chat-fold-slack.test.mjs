@@ -48,3 +48,21 @@ test('a fold measured in characters gets the same slack in lines of characters',
   assert.equal(foldsPastText('x'.repeat(900), { lines: 12, chars: 800 }), false)
   assert.equal(foldsPastText('x'.repeat(961), { lines: 12, chars: 800 }), true)
 })
+
+// Skip, chat#11044877: "just add a fold limit for it like everything else". Thinking
+// rows fold at the reader's `fold-reasoning-lines`, with the same slack, 0 = never.
+const thinkingAt = (text, reasoning) => {
+  const html = renderActivityGroup([{ from: 'fleet:gemini', timestamp: '2026-12-02T10:00:00Z', _isReasoning: true, _reasoning: text }],
+    { ...CTX, foldHeights: { reasoning } })
+  return Boolean(new JSDOM(`<body>${html}</body>`).window.document.querySelector('.activity-reasoning-folded'))
+}
+const numbered = n => Array.from({ length: n }, (_, i) => `Thought ${i + 1}`).join('\n')
+
+test('thinking rows fold at the reader\'s reasoning fold limit', () => {
+  assert.equal(thinkingAt(numbered(200), 0), false, '0 never folds')
+  assert.equal(thinkingAt('x'.repeat(5000), 0), false, '0 never folds a long paragraph either')
+  assert.equal(thinkingAt(numbered(8), 6), false, '6 lines plus 2 of slack')
+  assert.equal(thinkingAt(numbered(9), 6), true)
+  assert.equal(thinkingAt(numbered(6), undefined), true, 'unset keeps the default of 3')
+  assert.equal(thinkingAt(numbered(5), undefined), false)
+})
