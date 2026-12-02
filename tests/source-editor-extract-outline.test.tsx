@@ -92,7 +92,7 @@ test('a selection in the source editor extracts exactly that passage to an outli
   // The editor shape offers this action for its own selection.
   const shapeSource = readFileSync(new URL('../src/shapes/FleetSourceEditorShape.tsx', import.meta.url), 'utf8')
   for (const [what, needle] of [
-    ['tracks the editor selection as an outline span', 'setOutlineSelection(selectionOutlineSpan(update.state, fileRef.current))'],
+    ['tracks the editor selection as an outline span', 'setOutlineSelection(selectionOutlineSpan(view.state, fileRef.current))'],
     ['extracts the selection through the card\'s action', 'extractToOutline(editor, doc.projectName, fileRef.current, outlineSpanLines(outlineSelection), bounds, status)'],
     ['shows an "Extract to outline" button', '>Extract to outline</button>'],
   ]) assert.ok(shapeSource.includes(needle), `the source editor shape ${what} (looked for ${JSON.stringify(needle)})`)

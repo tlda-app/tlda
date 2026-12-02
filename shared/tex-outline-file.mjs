@@ -19,7 +19,7 @@ export function readTexOutlineFile(text) {
   validateTexPath(meta.file)
   if (typeof meta.expectedRevision !== 'string' || !/^[a-f0-9]{40}$/i.test(meta.expectedRevision)) throw new Error('Expected the 40-character source revision from outline open')
   if (meta.section !== null && typeof meta.section !== 'string') throw new Error('Expected a section selector or null')
-  if (!Number.isInteger(meta.depth) || meta.depth < 1 || meta.depth > 4) throw new Error('Expected depth 1 through 4')
+  if (!Number.isInteger(meta.depth) || meta.depth < 1 || meta.depth > 5) throw new Error('Expected depth 1 through 5')
   if (!['none', 'moves'].includes(meta.lock)) throw new Error('Expected lock moves or none')
   return { meta, markdown: text.slice(header[0].length) }
 }

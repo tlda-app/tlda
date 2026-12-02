@@ -7,7 +7,7 @@ const headingCommands = ['section', 'subsection', 'subsubsection', 'paragraph']
 const normalized = text => text.replace(/\r\n/g, '\n')
 
 function options({ section = null, depth = section ? 4 : 3, lock = 'moves' } = {}) {
-  if (!Number.isInteger(depth) || depth < 1 || depth > 4) throw new Error('TeX outline depth must be 1 through 4')
+  if (!Number.isInteger(depth) || depth < 1 || depth > 5) throw new Error('TeX outline depth must be 1 through 5')
   if (!['moves', 'none'].includes(lock)) throw new Error('TeX outline lock must be moves or none')
   return { section, depth, lock }
 }
@@ -26,8 +26,9 @@ function sentenceView(source, unit) {
 }
 
 // Build both the editable rows and their original owners from the same walk.
-function projection(source, opts) {
-  const root = parseTexOutline(source, opts)
+function projection(source, opts, preparedRoot) {
+  if (opts.depth === 5 && !preparedRoot) throw new Error('Depth 5 requires a clause analysis of the pinned source')
+  const root = preparedRoot ?? parseTexOutline(source, opts)
   const rows = []
   function row(node, type, text, owner, rank = 0, parentId = owner.id) {
     rows.push({ id: node.id, node, type, text, owner, rank, parentId })
@@ -46,7 +47,10 @@ function projection(source, opts) {
         const lead = !node.handle && i === 0
         if (!lead && opts.depth < 4) break
         row(unit, lead ? 'lead' : 'child', sentenceView(source, unit), node, 0, lead ? parent.id : node.id)
-        if (opts.depth === 4) {
+        if (opts.depth === 5) {
+          for (const clause of unit.clauses ?? []) row(clause, 'clause', sentenceView(source, clause), unit)
+        }
+        if (opts.depth >= 4) {
           for (const note of unit.notes) row(note, 'note', source.slice(note.start, note.end), unit)
         }
       }
@@ -56,19 +60,31 @@ function projection(source, opts) {
   return { root, rows }
 }
 
-export function formatEditableTexOutline(source, settings = {}) {
-  const opts = options(settings)
-  const { rows } = projection(source, opts)
+function formatRows(rows, opts) {
   const lines = []
   for (const r of rows) {
     if (r.type === 'close') { lines.push('<!-- end #' + r.id + ' -->'); continue }
-    const indent = r.type === 'note' ? '    ' : r.type === 'child' ? '  ' : ''
+    const indent = ['note', 'clause'].includes(r.type) ? '    ' : r.type === 'child' ? '  ' : ''
     const marker = r.rank ? '#'.repeat(r.rank) : '-'
     const [first, ...more] = normalized(r.text).split('\n')
     lines.push(indent + marker + ' ' + first + ' {#' + r.id + (r.type === 'lead' ? ' .lead' : '') + (opts.lock === 'moves' ? ' .locked}' : '}'))
     for (const line of more) lines.push(indent + '  | ' + line)
   }
   return lines.length ? lines.join('\n') + '\n' : ''
+}
+
+export function formatEditableTexOutline(source, settings = {}, root) {
+  const opts = options(settings)
+  return formatRows(projection(source, opts, root).rows, opts)
+}
+
+export function texOutlineEditorData(source, settings, root) {
+  const opts = options(settings)
+  const { rows } = projection(source, opts, root)
+  const spans = Object.fromEntries(rows.filter(r => r.node).map(({ id, node, owner, type }) => [
+    id, [node.start - root.start, (type === 'lead' ? owner.end : node.end) - root.start],
+  ]))
+  return { body: formatRows(rows, opts), spans, source: source.slice(root.start, root.end) }
 }
 
 function readRows(markdown) {
@@ -88,7 +104,7 @@ function readRows(markdown) {
     const rank = m[2] === '-' ? 0 : m[2].length
     const indent = m[1].length
     const classes = token?.[2] || token?.[3] || ''
-    const type = rank ? 'heading' : indent === 4 ? 'note' : indent === 2 ? 'child' : classes.includes('.lead') ? 'lead' : 'top'
+    const type = rank ? 'heading' : indent === 4 ? 'detail' : indent === 2 ? 'child' : classes.includes('.lead') ? 'lead' : 'top'
     rows.push({ id: token?.[1], locked: classes.includes('.locked'), type, indent, rank, text, line: i + 1 })
   }
   return rows
@@ -149,6 +165,9 @@ function bindRows(rows, edited, opts, source, eol, { structural, textEdits, lock
     if (r.id && used.has(r.id)) throw new Error('Duplicate outline id #' + r.id + ' on line ' + r.line)
     if (r.id) used.add(r.id)
     const old = r.original
+    if (r.type === 'detail') {
+      r.type = old?.type === 'clause' || (!old && opts.depth === 5 && !noteText(r.text)) ? 'clause' : 'note'
+    }
     if (r.type === 'top') {
       // A promoted child is still its sentence. An untagged new parent
       // above indented sentences introduces an explicit outline handle.
@@ -185,7 +204,8 @@ function bindRows(rows, edited, opts, source, eol, { structural, textEdits, lock
 function editedTree(root, edited, used, source) {
   const tree = { base: root, children: [] }
   const stack = [tree]
-  const notes = new Map()
+  const noteRows = []
+  const clauseNoteHosts = new Map()
   const editedById = new Map(edited.map(r => [r.id, r]))
   let para, host, lastBlock
   function startParagraph(container, row, base) {
@@ -206,13 +226,15 @@ function editedTree(root, edited, used, source) {
       const block = { row: r, base: r.base, children: [] }
       parent.children.push(block)
       stack.push(block)
+    } else if (r.type === 'clause') {
+      if (!host || host.base?.kind === 'display' || host.base?.opaque) throw new Error('Clause without a prose sentence on line ' + r.line)
+      host.clauses ??= []
+      host.clauses.push(r)
+      for (const note of r.base?.notes ?? []) clauseNoteHosts.set(note.id, host)
+      continue
     } else if (r.type === 'note') {
       // Existing notes follow their host even when only its line was moved.
-      const key = r.original?.owner.id ?? host?.id ?? host
-      if (!key) throw new Error('Footnote without a host on line ' + r.line)
-      if (r.original && !used.has(key)) throw new Error('Footnote #' + r.id + ' has no surviving host #' + key)
-      if (!notes.has(key)) notes.set(key, [])
-      notes.get(key).push(r)
+      noteRows.push({ row: r, host })
       continue
     } else {
       const originalPara = r.type === 'handle' ? r.base : r.original?.owner
@@ -241,21 +263,48 @@ function editedTree(root, edited, used, source) {
     para = host = lastBlock = null
   }
   if (stack.some(n => n.base?.kind === 'environment')) throw new Error('Missing environment end marker')
-  return { tree, notes }
+  // A footnote anchored inside a transferred clause travels to that clause's
+  // destination, even when the editor left its definition next to the old host.
+  const notes = new Map()
+  for (const { row, host } of noteRows) {
+    const owner = clauseNoteHosts.get(row.id) ?? row.original?.owner ?? host
+    if (!owner) throw new Error('Footnote without a host on line ' + row.line)
+    if (row.original && owner.id && !used.has(owner.id)) throw new Error('Footnote #' + row.id + ' has no surviving host #' + owner.id)
+    const key = owner.id ?? owner
+    if (!notes.has(key)) notes.set(key, [])
+    notes.get(key).push(row)
+  }
+  return { tree, notes, clauseNoteHosts }
 }
 
-function renderTree(source, tree, notes, opts, used, eol) {
+function renderTree(source, tree, notes, clauseNoteHosts, opts, used, eol) {
   function afterHandleLine(n) {
     const end = n.handle.end
     return end + (source.startsWith('\r\n', end) ? 2 : 1)
   }
 
   function sentence(r) {
+    let body = r.text
+    if (opts.depth === 5) {
+      const edits = r.clauses ?? []
+      const originals = r.base?.clauses ?? []
+      const changed = edits.length !== originals.length || edits.some((c, i) => c.base !== originals[i] || c.text !== c.original?.text)
+      if (changed) {
+        if (r.original && r.text !== r.original.text) throw new Error('Edit the sentence or its clauses in one preview on line ' + r.line)
+        const from = r.base?.start ?? 0, to = r.base?.end ?? from
+        // A sentence with no diagram yet retains its own text when clauses are appended.
+        body = originals.length ? joinChildren(source, from, to, originals, edits, c => c.text, ' ')
+          : [r.text, ...edits.map(c => c.text)].join(' ')
+      }
+    }
     const children = notes.get(r.id ?? r) ?? []
-    const original = r.base?.notes ?? []
+    const original = (r.base?.notes ?? []).filter(n => !clauseNoteHosts.has(n.id) || clauseNoteHosts.get(n.id) === r)
+    for (const clause of r.clauses ?? []) {
+      for (const n of clause.base?.notes ?? []) if (!original.includes(n)) original.push(n)
+    }
     const anchors = new Map(original.map(n => [n.id, n]))
     const found = new Set()
-    const text = r.text.replace(/\[\^(f\d+)\]/g, (marker, id) => {
+    const text = body.replace(/\[\^(f\d+)\]/g, (marker, id) => {
       const anchor = anchors.get(id)
       if (!anchor) return marker
       if (found.has(id)) throw new Error('Duplicate footnote reference ' + marker + ' on line ' + r.line)
@@ -344,7 +393,10 @@ function summarizeMoves(tree, rows, structural) {
     if (b.kind === 'paragraph') {
       const group = b.row.id ?? 'line-' + b.row.line
       record(b.row.id, parent)
-      for (const r of b.children) if (r !== b.row) record(r.id, group)
+      for (const r of b.children) {
+        if (r !== b.row) record(r.id, group)
+        for (const c of r.clauses ?? []) record(c.id, r.id ?? 'line-' + r.line)
+      }
     } else {
       if (b.row) record(b.row.id, parent)
       for (const child of b.children) order(child, b.row?.id ?? (b.row ? 'line-' + b.row.line : tree.base.id))
@@ -365,17 +417,17 @@ function summarizeMoves(tree, rows, structural) {
   }
 }
 
-export function previewTexOutlineEdits({ baseSource: source, editedOutlineMarkdown, allowLockedEdit = false, ...settings }) {
+export function previewTexOutlineEdits({ baseSource: source, editedOutlineMarkdown, allowLockedEdit = false, ...settings }, preparedRoot) {
   const result = { ok: false, nextSource: null, structural: { moved: [], deleted: [], inserted: [] }, textEdits: [], lockViolations: [], errors: [] }
   try {
     const opts = options(settings)
-    const { root, rows } = projection(source, opts)
+    const { root, rows } = projection(source, opts, preparedRoot)
     const edited = readRows(editedOutlineMarkdown)
     const eol = source.includes('\r\n') ? '\r\n' : '\n'
     const used = bindRows(rows, edited, opts, source, eol, result)
-    const { tree, notes } = editedTree(root, edited, used, source)
+    const { tree, notes, clauseNoteHosts } = editedTree(root, edited, used, source)
     summarizeMoves(tree, rows, result.structural)
-    const next = renderTree(source, tree, notes, opts, used, eol)
+    const next = renderTree(source, tree, notes, clauseNoteHosts, opts, used, eol)
     result.ok = !result.lockViolations.length || allowLockedEdit === true
     if (result.ok) {
       const suffix = source.slice(root.end)
@@ -388,8 +440,8 @@ export function previewTexOutlineEdits({ baseSource: source, editedOutlineMarkdo
   return result
 }
 
-export function applyTexOutlineEdits(settings) {
-  const result = previewTexOutlineEdits(settings)
+export function applyTexOutlineEdits(settings, preparedRoot) {
+  const result = previewTexOutlineEdits(settings, preparedRoot)
   if (!result.ok) throw new Error([...result.errors, ...result.lockViolations.map(v => 'Locked text changed on #' + v.id)].join('\n'))
   return result.nextSource
 }

@@ -63,7 +63,9 @@ import { normalizeBuildTimings } from '../lib/build-timings.mjs'
 import { outlineForRegion, regionFromSpan, regionOffsetsFromSpan, structuralLeaves, displayParts, summandSpans, proseParts } from '../lib/outline/outline.mjs'
 import { buildModel, assertRoundTrip, emitModelMarkdown, parseEditedOutline, check as checkOutlineEdit, render as renderOutline, openedEdit, checkOpenedEdit } from '../lib/outline/model.mjs'
 import { checkLabelInsert } from '../lib/outline/label-insert.mjs'
-import { formatEditableTexOutline, previewTexOutlineEdits } from '../../shared/tex-outline.mjs'
+import { formatEditableTexOutline, previewTexOutlineEdits, texOutlineEditorData } from '../../shared/tex-outline.mjs'
+import { outlineHeadings, parseTexOutline, selectTexOutline } from '../../shared/tex-outline-parser.mjs'
+import { addTexOutlineClauses } from '../lib/outline/tex-outline-clauses.mjs'
 import { formatTexOutlineFile, readTexOutlineFile, validateTexPath } from '../../shared/tex-outline-file.mjs'
 import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
@@ -2578,11 +2580,25 @@ router.get('/:name/tex-outline', requireRead, async (req, res) => {
     validateTexPath(file)
     if (section !== null && typeof section !== 'string') throw new Error('Expected a single section selector')
     const git = await (await sourceLifecycleStore(project)).gitRepository()
-    const expectedRevision = await git.head(project)
+    const expectedRevision = req.query.revision ?? await git.head(project)
     if (!expectedRevision) return res.status(404).json({ error: project + ' has no accepted source revision' })
+    if (typeof expectedRevision !== 'string' || !/^[a-f0-9]{40}$/i.test(expectedRevision)) throw new Error('Expected a 40-character source revision')
     const text = await readAcceptedText(project, expectedRevision, file)
     const meta = { project, file, expectedRevision, section, depth, lock }
-    const markdown = formatTexOutlineFile(meta, formatEditableTexOutline(text, meta))
+    const fileRoot = parseTexOutline(text)
+    const root = selectTexOutline(fileRoot, section)
+    if (depth === 5) await addTexOutlineClauses(text, root)
+    if (req.query.editor === '1') {
+      const headings = outlineHeadings(fileRoot)
+      const names = new Set(headings.flatMap(n => [n.title.text, n.label]))
+      const sections = headings.filter(n => n.rank <= 2).map(n => {
+        let value = '@' + n.id
+        while (names.has(value)) value = '@' + value
+        return { value, title: n.title.text, rank: n.rank }
+      })
+      return res.set('Cache-Control', 'no-store').json({ ...texOutlineEditorData(text, meta, root), meta, sections })
+    }
+    const markdown = formatTexOutlineFile(meta, formatEditableTexOutline(text, meta, root))
     return res.set('Cache-Control', 'no-store').json({ markdown, expectedRevision })
   } catch (error) {
     return res.status(error.status || 400).json({ error: error.message })
@@ -2598,7 +2614,8 @@ function texOutlineEdit(commit) {
       const { meta, markdown } = readTexOutlineFile(draft)
       if (meta.project !== name) throw new Error('Draft belongs to project ' + meta.project + ', request names ' + name)
       const source = await readAcceptedText(name, meta.expectedRevision, meta.file)
-      const { nextSource, ...preview } = previewTexOutlineEdits({ ...meta, baseSource: source, editedOutlineMarkdown: markdown, allowLockedEdit })
+      const root = meta.depth === 5 ? await addTexOutlineClauses(source, parseTexOutline(source, meta)) : undefined
+      const { nextSource, ...preview } = previewTexOutlineEdits({ ...meta, baseSource: source, editedOutlineMarkdown: markdown, allowLockedEdit }, root)
       const answer = { ...preview, expectedRevision: meta.expectedRevision }
       if (!preview.ok) return res.status(422).json({ ...answer, written: false, error: [...preview.errors, ...preview.lockViolations.map(c => 'Locked text changed on #' + c.id)].join('\n') })
       if (!commit) return res.json({ ...answer, written: false })

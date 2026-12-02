@@ -124,9 +124,7 @@ def vpos_to_opos(vpos, segs):
 _CLAUSE_DEPS = {"advcl", "relcl", "parataxis", "csubj", "acl"}
 
 
-def split(text: str):
-    vtext, segs = build_verbalized(text)
-    doc = nlp()(vtext)
+def clause_spans(text, doc, segs):
     vstarts = set()
     for sent in doc.sents:
         vstarts.add(sent.start_char)
@@ -195,12 +193,22 @@ def split(text: str):
 
 
 def main():
+    if sys.argv[1:] == ["--batch"]:
+        texts = json.load(sys.stdin)
+        if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+            raise ValueError("expected a JSON array of paragraphs")
+        mapped = [build_verbalized(text) for text in texts]
+        docs = nlp().pipe(vtext for vtext, _ in mapped)
+        json.dump([clause_spans(text, doc, segs)
+                   for text, doc, (_, segs) in zip(texts, docs, mapped)], sys.stdout)
+        return
     # newline="": read the text exactly as written. The default translates
     # \r\n to \n, and every offset after a CRLF would come back one short.
     with open(sys.argv[1], "r", encoding="utf-8", newline="") as f:
         text = f.read()
     # Output: list of sentences, each a list of [start,end] clause spans.
-    json.dump(split(text), sys.stdout)
+    vtext, segs = build_verbalized(text)
+    json.dump(clause_spans(text, nlp()(vtext), segs), sys.stdout)
 
 
 if __name__ == "__main__":

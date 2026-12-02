@@ -1,6 +1,6 @@
 export interface TexOutlineOptions {
   section?: string | number | null
-  depth?: 1 | 2 | 3 | 4
+  depth?: 1 | 2 | 3 | 4 | 5
   lock?: 'moves' | 'none'
 }
 
@@ -9,6 +9,8 @@ interface IdentifiedSpan extends Span { id: string }
 export interface TexOutlineSentence extends IdentifiedSpan {
   kind: 'sentence' | 'display'
   notes: Array<IdentifiedSpan & { kind: 'note' }>
+  opaque?: boolean
+  clauses?: Array<IdentifiedSpan & { notes: TexOutlineSentence['notes'] }>
 }
 export interface TexOutlineParagraph extends IdentifiedSpan {
   kind: 'paragraph'
@@ -48,6 +50,9 @@ export interface TexOutlinePreview {
   errors: string[]
 }
 export function parseTexOutline(source: string, options?: Pick<TexOutlineOptions, 'section'>): TexOutlineRoot
-export function formatEditableTexOutline(source: string, options?: TexOutlineOptions): string
-export function previewTexOutlineEdits(options: TexOutlineEdit): TexOutlinePreview
-export function applyTexOutlineEdits(options: TexOutlineEdit): string
+export function formatEditableTexOutline(source: string, options?: TexOutlineOptions, preparedRoot?: TexOutlineRoot): string
+export function previewTexOutlineEdits(options: TexOutlineEdit, preparedRoot?: TexOutlineRoot): TexOutlinePreview
+export function applyTexOutlineEdits(options: TexOutlineEdit, preparedRoot?: TexOutlineRoot): string
+export function texOutlineEditorData(source: string, options: TexOutlineOptions, root: TexOutlineRoot): {
+  source: string; spans: Record<string, [number, number]>; body: string
+}

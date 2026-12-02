@@ -72,6 +72,13 @@ test('depth 1 hides named blocks; depth 2 moves an intact environment independen
   assert.match(next, /\\begin\{lemma\}\[One\]\\label\{a\}\nProof text\.\n\\end\{lemma\}/)
 })
 
+test('the scope picker can select two subsections with the same title without shadowing a literal title', () => {
+  const src = '\\section{A}\n\\subsection{Methods}\nFirst.\n\\subsection{Methods}\nSecond.\n\\section{@h2}\nLiteral.'
+  assert.match(md(src, { section: '@h2' }), /Literal\./)
+  assert.match(md(src, { section: '@@h2' }), /First\./)
+  assert.match(md(src, { section: '@h3' }), /Second\./)
+})
+
 test('paragraph move, sentence hoist, deletion, insertion and lead promotion', () => {
   const src = 'One.  Two.\n\nThree. Four.'
   const [one, two, three, four] = lines(src)

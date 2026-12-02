@@ -1,0 +1,35 @@
+.tex-outline-dialog {
+  width: min(68rem, 92vw);
+  max-height: 90vh;
+  height: min(54rem, 86vh);
+  padding: 0;
+  border: 1px solid var(--glass-15, #8888);
+  border-radius: 8px;
+  background: var(--surface, Canvas);
+  color: var(--text, CanvasText);
+  font: 14px/1.45 system-ui, sans-serif;
+}
+.tex-outline-dialog[open] { display: flex; flex-direction: column; }
+.tex-outline-dialog::backdrop { background: #1118; }
+.tex-outline-dialog header, .tex-outline-dialog footer, .tex-outline-controls {
+  display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; padding: .55rem .9rem;
+}
+.tex-outline-dialog header span { overflow-wrap: anywhere; }
+.tex-outline-dialog header button { margin-left: auto; }
+.tex-outline-dialog footer { justify-content: flex-end; }
+.tex-outline-controls select { max-width: min(30rem, 50vw); }
+.tex-outline-dialog button, .tex-outline-dialog select { font: inherit; }
+.tex-outline-editor {
+  flex: 1; min-height: 4rem; overflow: hidden; border-block: 1px solid var(--glass-15, #8886);
+}
+.tex-outline-editor .cm-outline-id { font-size: .85em; opacity: .53; }
+.tex-outline-editor .tex-outline-heading { font-weight: 700; }
+.tex-outline-editor .tex-outline-handle { font-weight: 600; }
+.tex-outline-editor .tex-outline-lead { font-style: italic; }
+.tex-outline-editor .cm-foldGutter { cursor: pointer; }
+.tex-outline-raw { max-width: min(48rem, 75vw); max-height: 35vh; overflow: auto; white-space: pre-wrap; margin: 0; padding: .6rem; }
+.tex-outline-dialog p { margin: .5rem .9rem; overflow-wrap: anywhere; }
+.tex-outline-changes { max-height: 28vh; overflow: auto; padding: .6rem .9rem; white-space: pre-wrap; }
+.tex-outline-changes ul { margin: .3rem 0 .6rem; }
+.tex-outline-changes del { background: #dd555530; }
+.tex-outline-changes ins { background: #33bb7730; }

@@ -11,7 +11,7 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from '@codemirror/view'
-import { EditorState, Prec, RangeSetBuilder } from '@codemirror/state'
+import { EditorState, Prec, RangeSetBuilder, type Extension } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { MergeView } from '@codemirror/merge'
 import { vim, getCM, Vim } from '@replit/codemirror-vim'
@@ -93,6 +93,7 @@ export interface OutlineEditorOptions {
   /** Hovering a line's eye: show what the line stands for. */
   onPeek?: (lineText: string, anchor: HTMLElement) => void
   onPeekEnd?: (event: MouseEvent) => void
+  extensions?: Extension[]
 }
 
 function leaveVimModeWithEscape(view: EditorView): boolean {
@@ -121,7 +122,8 @@ export function createOutlineEditor(parent: HTMLElement, options: OutlineEditorO
     outlineTheme,
     idTokenPlugin,
     linePlugin,
-    gutter({
+    ...(options.extensions ?? []),
+    ...(options.onPeek ? [gutter({
       class: 'cm-outline-eye-gutter',
       lineMarker: (view, block) => (lineClasses(view.state.doc.lineAt(block.from).text) ? eyeMarker : null),
       domEventHandlers: {
@@ -135,7 +137,7 @@ export function createOutlineEditor(parent: HTMLElement, options: OutlineEditorO
           return false
         },
       },
-    }),
+    })] : []),
     // Every key typed in the outline is the outline's: none reaches the
     // canvas as a shortcut, and Escape does not take focus away (tldraw's
     // container answers Escape by focusing itself).

@@ -157,11 +157,48 @@ export function endsInTexComment(text) {
   return false
 }
 
-// The tree exposes sentence spans for the finer server-side view.
+// Only whitespace between TeX tokens can separate editable prose clauses.
+// Whitespace before a command argument still belongs to the command.
+export function clauseBreaks(text) {
+  const breaks = new Set()
+  let protectedEnd = 0
+  for (const t of tokens(text)) {
+    if (t.start < protectedEnd) continue
+    if (t.kind === 'text' && /^\\[a-zA-Z@]+\*?$/.test(text.slice(t.start, t.end))) {
+      let end = t.end + Number(text[t.end] === '*')
+      for (;;) {
+        const arg = argument(text, end, '[', ']') ?? argument(text, end, '{', '}')
+        if (!arg) break
+        end = arg.end
+      }
+      protectedEnd = end
+    }
+    if (t.kind === 'space') breaks.add(t.end)
+  }
+  return breaks
+}
+
+export function outlineHeadings(root) {
+  return root.children.flatMap(node => node.kind === 'paragraph' ? []
+    : [...(node.kind === 'heading' ? [node] : []), ...outlineHeadings(node)])
+}
+
+export function selectTexOutline(root, section) {
+  if (section == null || section === '') return root
+  const headings = outlineHeadings(root)
+  const selector = String(section)
+  let matches = /^\d+$/.test(selector)
+    ? headings.filter(n => n.rank === 1).slice(Number(selector) - 1, Number(selector))
+    : headings.filter(n => n.label === selector || n.title.text === selector)
+  if (!matches.length && /^@+h\d+$/.test(selector)) matches = headings.filter(n => n.id === selector.replace(/^@+/, ''))
+  if (matches.length !== 1) throw new Error('Section ' + JSON.stringify(selector) + ' matched ' + matches.length + ' headings')
+  const selected = matches[0]
+  return { kind: 'root', id: 'root', start: selected.start, end: selected.end, children: [selected] }
+}
+
 export function parseTexOutline(source, { section = null } = {}) {
   const root = { kind: 'root', id: 'root', start: 0, end: source.length, children: [] }
   const stack = [root]
-  const headings = []
   const counts = { h: 0, p: 0, s: 0, f: 0 }
   const id = prefix => prefix + ++counts[prefix]
   const literalNoteIds = new Set(Array.from(source.matchAll(/\[\^(f\d+)\]/g), match => match[1]))
@@ -186,6 +223,7 @@ export function parseTexOutline(source, { section = null } = {}) {
     if (!sentence) {
       const first = !paragraph.handle && !paragraph.children.length
       sentence = { kind: t.kind === 'display' ? 'display' : 'sentence', id: first ? paragraph.id : id('s'), start: t.start, end: t.end, notes: [] }
+      if (t.kind === 'opaque') sentence.opaque = true
       paragraph.children.push(sentence)
     }
     sentence.end = t.end
@@ -204,7 +242,6 @@ export function parseTexOutline(source, { section = null } = {}) {
       if (t.kind === 'end') { root.end = t.start; break }
       root.start = t.end
       root.children = []
-      headings.length = 0
       stack.length = 1
       for (const key of Object.keys(counts)) counts[key] = 0
       pendingHandle = null
@@ -221,7 +258,6 @@ export function parseTexOutline(source, { section = null } = {}) {
           while (parent().kind === 'heading' && parent().rank >= t.rank) stack.pop()
         }
         const node = add({ ...t, kind: t.env ? 'environment' : 'heading', rank: t.rank || 4, id: id('h'), children: [], openEnd: t.end })
-        if (t.kind === 'heading') headings.push(node)
         stack.push(node)
       }
     } else if (t.kind === 'space') {
@@ -253,12 +289,5 @@ export function parseTexOutline(source, { section = null } = {}) {
     if (node.openEnd) node.end = node.close?.end ?? node.children.at(-1)?.end ?? node.openEnd
   }
   finish(root)
-  if (section == null || section === '') return root
-  const selector = String(section)
-  const matches = /^\d+$/.test(selector)
-    ? headings.filter(n => n.rank === 1).slice(Number(selector) - 1, Number(selector))
-    : headings.filter(n => n.label === selector || n.title.text === selector)
-  if (matches.length !== 1) throw new Error('Section ' + JSON.stringify(selector) + ' matched ' + matches.length + ' headings')
-  const selected = matches[0]
-  return { kind: 'root', id: 'root', start: selected.start, end: selected.end, children: [selected] }
+  return selectTexOutline(root, section)
 }

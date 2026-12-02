@@ -258,6 +258,7 @@ function foldChunksOnOpen(view: EditorView, file: string | null | undefined) {
 }
 import { ProjectContext } from '../PanelContext'
 import { STORE_HTTP } from '../activeConfig'
+import { openTexOutline } from '../TexOutlineView'
 import { appendToken } from '../authToken'
 import { clearChromeCondition, setChromeCondition } from '../chrome/conditions'
 import { htmlIframeElements } from '../htmlIframeRegistry'
@@ -3158,6 +3159,12 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       onScrollCapture={handleSourceScroll}
     >
       <FleetPanelButtonGroup editor={editor} shape={shape}>
+        {/\.tex$/i.test(file) && doc?.projectName && !activeDocumentVersion && <button
+          type="button" className="fleet-layout-btn" title="Edit the accepted TeX source as an outline"
+          aria-label="Open TeX outline" disabled={status === 'dirty' || status === 'syncing' || currentFileConflicted}
+          onClick={() => openTexOutline({ endpoint: projectApiPath(doc.projectName, '/tex-outline'), file,
+            editedBy: browserEditedBy(shape.props.userId || shape.props.deviceId || 'fleet-source-editor') })}
+        >¶</button>}
         <button
           type="button"
           className={`fleet-layout-btn${following ? ' active' : ''}`}

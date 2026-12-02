@@ -3,12 +3,13 @@ import { parseArgs } from 'node:util'
 import { readTexOutlineFile } from '../../shared/tex-outline-file.mjs'
 
 export const outlineUsage = [
-  'tlda outline open PROJECT --file PATH.tex [--section LABEL|TITLE|INDEX] [--depth 1..4] [--lock moves|none] [--out DRAFT.md]',
+  'tlda outline open PROJECT --file PATH.tex [--section LABEL|TITLE|INDEX] [--depth 1..5] [--lock moves|none] [--out DRAFT.md]',
   'tlda outline preview DRAFT.md [--allow-locked-edit]',
   'tlda outline commit DRAFT.md [--allow-locked-edit]',
   'Open prints Markdown unless --out names a new file. Preview and commit print the structural changes and exact text edits.',
   'Move tagged lines with their children. Remove .locked to change a line. A .lead bullet is the first sentence; add a plain parent above it and indent it to give the paragraph a % outline: handle.',
   'A [^fN] reference keeps a footnote at its place in a sentence. Indented | lines continue multiline TeX.',
+  'At depth 5, split sentences show their clauses as nested bullets. Edit the full sentence or the clauses in a single draft.',
 ].join('\n')
 
 // Both local clients use the same materialized file and server transaction.

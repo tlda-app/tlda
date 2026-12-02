@@ -30,7 +30,7 @@ export const TEX_OUTLINE_TOOL = {
     project: { type: 'string', description: 'Project to open; recorded in the draft.' },
     file: { type: 'string', description: 'Project-relative .tex source to open.' },
     section: { type: 'string', description: 'Exact heading title, label, or 1-based section index. Omit for the whole file.' },
-    depth: { type: 'integer', minimum: 1, maximum: 4, description: '1 headings, 2 named blocks, 3 paragraph leads, 4 sentences, displays and footnotes. Defaults to 4 for a section, 3 for a file.' },
+    depth: { type: 'integer', minimum: 1, maximum: 5, description: '1 headings, 2 named blocks, 3 paragraph leads, 4 sentences, displays and footnotes, 5 nested prose clauses. Defaults to 4 for a section, 3 for a file.' },
     lock: { type: 'string', enum: ['moves', 'none'], description: 'Existing lines default to moves-only.' },
     draft: { type: 'string', description: 'Local outline file to preview or commit.' },
     markdown: { type: 'string', description: 'Complete draft including frontmatter, as an alternative to a file path.' },
