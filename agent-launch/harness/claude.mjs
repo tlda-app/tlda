@@ -168,6 +168,9 @@ export function buildCmd({
   const configName = activeEnvName(config, env)
   if (configName) parts.push(`TLDA_ENV=${sq(configName)}`)
   if (env.TLDA_MACHINE_ID && configName) parts.push(`FLEET_DAEMON_KEY=${sq(`${env.TLDA_MACHINE_ID}:${configName}`)}`)
+  // The server's address, so a hook need not load the config (and its yaml
+  // parser) to find it: bin/education-hook.mjs runs on every edit.
+  if (api) parts.push(`TLDA_FLEET_API=${sq(api)}`)
   for (const [key, value] of passthroughConfigEnv(env)) parts.push(`${key}=${sq(value)}`)
   // A center-selected token (Team account) must override the login shell's
   // default fleet token; routed launches above already unset this variable

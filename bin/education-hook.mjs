@@ -21,15 +21,13 @@ import { homedir } from 'os'
 import http from 'http'
 import https from 'https'
 import { pathToFileURL } from 'url'
-import { getFleetServerUrl } from '../shared/config.mjs'
-import {
-  extractShellCommandText,
-  isFileReadTool,
-  isShellReadTool,
-  skillReadRanges,
-} from '../shared/partial-skill-reads.mjs'
 import { resolveAgentSurface } from '../shared/agent-surface.mjs'
-import { isMcpEducationGatedTool } from '../mcp-server/lib/education-gate.mjs'
+
+// The hook runs on every edit, so its imports are paid per edit. The config
+// loader and the read-tracking helpers both pull in the yaml parser (~200 ms
+// of CPU each on the Mini, 2026-12-02); each is imported only on the path that
+// needs it, and the launcher hands the server's address over as TLDA_FLEET_API.
+const loadReadTracking = () => import('../shared/partial-skill-reads.mjs')
 
 // Harnesses whose `mcp-server` process enforces `GATED_MCP_TOOLS` + `dismiss`
 // (`HARNESS[kind].educationGate === true` in `shared/harness.ts`).
@@ -152,11 +150,14 @@ async function runEducationHook() {
   // Education state is GLOBAL — it follows the agent onto the fleet (todd/eliza
   // watch fleet chat, set owed skills; the agent reads/dismisses). Check the fleet
   // server (config.fleetServer -> Fly), the same place tlda's dismiss tool writes.
-  let SERVER = ''
-  try {
-    SERVER = getFleetServerUrl(envFromDaemonKey(process.env.FLEET_DAEMON_KEY))
-  } catch {
-    process.exit(0)
+  let SERVER = String(process.env.TLDA_FLEET_API || '').replace(/\/+$/, '')
+  if (!SERVER) {
+    try {
+      const { getFleetServerUrl } = await import('../shared/config.mjs')
+      SERVER = getFleetServerUrl(envFromDaemonKey(process.env.FLEET_DAEMON_KEY))
+    } catch {
+      process.exit(0)
+    }
   }
 
   setTimeout(() => process.exit(0), 12000).unref()
@@ -175,8 +176,9 @@ async function runEducationHook() {
 
   // Never double-gate `GATED_MCP_TOOLS` (`report`, `chat`, `delegate`) or `dismiss`
   // on harnesses where `mcp-server/lib/education-gate.mjs` already enforces them.
-  if (MCP_EDUCATION_GATED_HARNESSES.has(harnessKind) && isMcpEducationGatedTool(toolName, combinedInput)) {
-    process.exit(0)
+  if (MCP_EDUCATION_GATED_HARNESSES.has(harnessKind)) {
+    const { isMcpEducationGatedTool } = await import('../mcp-server/lib/education-gate.mjs')
+    if (isMcpEducationGatedTool(toolName, combinedInput)) process.exit(0)
   }
 
   const surface = resolveAgentSurface(process.env)
@@ -188,11 +190,16 @@ async function runEducationHook() {
     return `${checkBase}${qs ? '?' + qs : ''}`
   }
 
-  const skillReads = skillReadRanges(toolName, combinedInput, { cwd })
+  // Edit and write calls carry no skill reads; only the other paths load the
+  // read-tracking helpers.
+  const editedTargets = extractEditedTargets(hookInput)
+  const readTracking = editedTargets.length ? null : await loadReadTracking()
+  const { extractShellCommandText, isFileReadTool, isShellReadTool } = readTracking || {}
+  const skillReads = readTracking ? readTracking.skillReadRanges(toolName, combinedInput, { cwd }) : []
 
   // Shell read tools (`Bash`, Codex `exec_command`/`shell`, Agy `run_command`):
   // tracking-only. Ordinary shell commands make no gate request.
-  if (isShellReadTool(toolName)) {
+  if (readTracking && isShellReadTool(toolName)) {
     if (!skillReads.length) process.exit(0)
     const cmdText = extractShellCommandText(toolInput.command ?? toolInput.cmd ?? toolInput.CommandLine)
     const params = { tool: 'Bash', skill_reads: JSON.stringify(skillReads) }
@@ -202,7 +209,7 @@ async function runEducationHook() {
   }
 
   // Native file-read tools (`Read`, `read_file`, `view_file`): tracking-only, never block.
-  if (isFileReadTool(toolName)) {
+  if (readTracking && isFileReadTool(toolName)) {
     const rawReadPath = toolInput.file_path
       ?? toolInput.path
       ?? toolInput.AbsolutePath
@@ -235,7 +242,6 @@ async function runEducationHook() {
 
   // Edit/write tools (including multi-file `apply_patch` and Agy/Muse edit tools)
   // normalize to `Edit` / `Write` per touched file for the server's edit rules.
-  const editedTargets = extractEditedTargets(hookInput)
   const owedSkills = []
   const owedSet = new Set()
   const partialBySkill = new Map()
