@@ -1,4 +1,4 @@
-import type { Editor, TLShape, TLShapeId } from 'tldraw'
+import type { Editor, IndexKey, TLLineShape, TLRecord, TLShape, TLShapeId, TLShapePartial } from 'tldraw'
 
 // The handle a column beside the paper is moved by: a faint, very tall line
 // near the column's left edge. Dragging it moves the column up or down; a
@@ -40,15 +40,15 @@ export class ColumnHandle {
 
   get id() { return this.options.id }
 
-  private shape(x: number, y: number) {
+  private shape(x: number, y: number): TLShapePartial<TLLineShape> {
     return {
       id: this.options.id,
-      type: 'line' as any,
+      type: 'line',
       x, y, isLocked: false, opacity: 0.05,
       props: {
         points: {
-          a1: { id: 'a1', index: 'a1', x: 0, y: 0 },
-          a2: { id: 'a2', index: 'a2', x: 0, y: COLUMN_HANDLE_HEIGHT },
+          a1: { id: 'a1', index: 'a1' as IndexKey, x: 0, y: 0 },
+          a2: { id: 'a2', index: 'a2' as IndexKey, x: 0, y: COLUMN_HANDLE_HEIGHT },
         },
         color: 'grey', dash: 'solid', size: 's', spline: 'line', scale: 1,
       },
@@ -59,18 +59,16 @@ export class ColumnHandle {
   /** Place the handle with its middle at `middleY`, and start following drags. */
   create(x: number, middleY: number) {
     const y = middleY - COLUMN_HANDLE_HEIGHT / 2
-    this.editor.createShape(this.shape(x, y) as any)
+    this.editor.createShape(this.shape(x, y))
     this.pos = { x, y }
     this.unsub = this.editor.store.listen(({ changes }) => {
       if (this.destroyed) return
-      for (const rec of Object.values(changes.removed)) {
-        const r = rec as any
+      for (const r of Object.values(changes.removed) as TLRecord[]) {
         if (r.typeName !== 'shape' || r.id !== this.options.id) continue
         const at = this.pos || { x: r.x, y: r.y }
-        setTimeout(() => { if (!this.destroyed) this.editor.createShape(this.shape(at.x, at.y) as any) }, 50)
+        setTimeout(() => { if (!this.destroyed) this.editor.createShape(this.shape(at.x, at.y)) }, 50)
       }
-      for (const [, to] of Object.values(changes.updated)) {
-        const rec = to as any
+      for (const [, rec] of Object.values(changes.updated) as [TLRecord, TLRecord][]) {
         if (rec.typeName !== 'shape' || rec.id !== this.options.id) continue
         const prev = this.pos
         if (!prev) { this.pos = { x: rec.x, y: rec.y }; return }
