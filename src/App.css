@@ -317,6 +317,15 @@ body.tlda-pan-mode iframe {
   position: relative;
 }
 
+/* Double-tap zoom off on the index page and its chat; pinch stays. Skip's phone
+   got stuck zoomed on the index (2026-12-02) after dragging pills. Stricter
+   values below these (rows' pan-y, the chat log's pan-y, drag handles' none)
+   still win, since a touch's action is the intersection along its ancestors. */
+.PickerScreen,
+.index-top-chat {
+  touch-action: manipulation;
+}
+
 /* The box the chat sits in: a size and a centre, and nothing else. The panel
    draws its own border and background, so the ones that used to be here were the
    old chat's box left standing around the new one. Skip, 2026-08-25: "the old

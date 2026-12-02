@@ -14,6 +14,7 @@ import { WorkshopEffectsContext } from './workshopEffects'
 import { buildFailureReason, emptyDocumentNotice } from './documentBuildNotice'
 import ClearCacheButton from './ClearCacheButton'
 import { log } from './logger'
+import { watchViewportScale } from './index-viewport-scale'
 import { SHAPE_RENDER_ERROR_EVENT, dispatchBuildFailureReport, errorFromShapeRenderEvent, isBuildFailureReport } from './shape-error-surface'
 import { BookViewer } from './BookViewer'
 import { DocumentWithLayers } from './classroom/DocumentWithLayers'
@@ -1135,6 +1136,8 @@ function DocumentPicker({
   const [settingsQuery, setSettingsQuery] = useState('')
   const settingsDrawerRef = useRef<HTMLDivElement>(null)
   const settingsButtonRef = useRef<HTMLButtonElement>(null)
+  // Whether the page itself is zoomed: see src/index-viewport-scale.ts.
+  useEffect(() => watchViewportScale(window.visualViewport, (msg, reading) => log.metric('index-viewport', msg, reading)), [])
   useEffect(() => {
     if (!settingsOpen) return
     const onPointerDown = (e: PointerEvent) => {

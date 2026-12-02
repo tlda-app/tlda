@@ -22,6 +22,7 @@
 // on a steady state; a healthy panel is silent.
 
 import { log } from '../logger.ts'
+import { readViewportScale } from '../index-viewport-scale.ts'
 
 const NS = 'chat-freeze'
 
@@ -160,6 +161,8 @@ export function notePanelPaint(panelId, s) {
     modelTop: Math.round(s.modelTop),
     lastEventId: s.lastEventId,
     filterKey: s.filterKey ?? null,
+    // Page zoom changes what is on screen without changing these heights.
+    viewportScale: readViewportScale(globalThis.visualViewport),
   }
   if (blank) log.metric(NS, 'PANEL NOT PAINTED — the panel holds rows that are not on screen', detail)
   else log.metric(NS, 'panel repainted — content is back inside the panel', detail)
