@@ -40,3 +40,14 @@ test("relative module imports in a page script carry the token; packages and abs
   assert.match(out, /from "pkg"/)
   assert.match(out, /import "https:\/\/cdn\.example\/z\.js"/)
 })
+
+test("a stylesheet's relative fonts and imports carry the token; data URIs and absolute URLs do not", async () => {
+  const { carryClassroomTokenInStylesheet } = await import('../server/lib/classroom-token-links.mjs')
+  const css = '@font-face{src:url("./fonts/bootstrap-icons.woff2?dd67") format("woff2"),url(fonts/b.woff)}\n@import "more.css";\n.a{background:url(data:image/png;base64,AA)}\n.b{background:url(https://cdn.example/x.png)}'
+  const out = carryClassroomTokenInStylesheet(css, T)
+  assert.match(out, /url\("\.\/fonts\/bootstrap-icons\.woff2\?dd67&classroomToken=abc123"\)/)
+  assert.match(out, /url\(fonts\/b\.woff\?classroomToken=abc123\)/)
+  assert.match(out, /@import "more\.css\?classroomToken=abc123"/)
+  assert.match(out, /url\(data:image\/png;base64,AA\)/)
+  assert.match(out, /url\(https:\/\/cdn\.example\/x\.png\)/)
+})

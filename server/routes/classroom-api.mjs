@@ -2,7 +2,7 @@ import { Router, urlencoded } from 'express'
 import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
 import { classroomReaderUrls, approvedReaderOrigins, requestOrigin, embeddedClassroomToken, installClassroomReaderSessionRoutes, sendClassroomReaderRefusal, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
 import { injectBridge } from '../lib/html-injector.mjs'
-import { carryClassroomTokenOnRelativeImports, carryClassroomTokenOnRelativeLinks } from '../lib/classroom-token-links.mjs'
+import { carryClassroomTokenInStylesheet, carryClassroomTokenOnRelativeImports, carryClassroomTokenOnRelativeLinks } from '../lib/classroom-token-links.mjs'
 import { privatePageCapturePolicy, privatePageIdentityHeaders } from '../lib/private-page-policy.mjs'
 import { join, extname } from 'node:path'
 import { zipSync, unzipSync, strFromU8 } from 'fflate'
@@ -309,6 +309,9 @@ export async function serveReceivedClassroomSubmission(req, res, next) {
       ? carryClassroomTokenOnRelativeLinks(bytes.toString('utf8'), String(req.query.classroomToken))
       : bytes.toString('utf8')
     return res.type('html').send(injectBridge(html, `/docs/${encodeURIComponent(name)}/`, '', { privatePageCapture: capturePolicy }))
+  }
+  if (/\.css$/i.test(entryPath) && classroomTokenCarrier(req) === 'query') {
+    return res.type('css').send(carryClassroomTokenInStylesheet(strFromU8(files[entryPath]), String(req.query.classroomToken)))
   }
   if (/\.m?js$/i.test(entryPath) && classroomTokenCarrier(req) === 'query') {
     return res.type(extname(entryPath)).send(carryClassroomTokenOnRelativeImports(strFromU8(files[entryPath]), String(req.query.classroomToken)))

@@ -34,3 +34,15 @@ export function carryClassroomTokenOnRelativeImports(js, token) {
   return String(js).replace(/(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.\.?\/[^"']*)\2/g,
     (whole, keyword, quote, link) => `${keyword}${quote}${withToken(link, token)}${quote}`)
 }
+
+/**
+ * `css` with every relative `url(...)` and `@import` carrying `token`: a
+ * stylesheet's fonts and images are fetched relative to it, without the token
+ * its own address carried.
+ */
+export function carryClassroomTokenInStylesheet(css, token) {
+  if (!token) return css
+  return String(css)
+    .replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/g, (whole, quote, link) => `url(${quote}${withToken(link.trim(), token)}${quote})`)
+    .replace(/(@import\s+)(["'])([^"']+)\2/g, (whole, keyword, quote, link) => `${keyword}${quote}${withToken(link, token)}${quote}`)
+}
