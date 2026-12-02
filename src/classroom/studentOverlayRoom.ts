@@ -5,4 +5,4 @@
 // the room at all. Two encodings that agree today are two that disagree after a
 // rename, and the disagreement would show up as a student locked out of their
 // own layer.
-export { studentOverlayRoomId } from '../../shared/classroom-rooms.mjs'
+export { pageRoomId, studentOverlayRoomId } from '../../shared/classroom-rooms.mjs'

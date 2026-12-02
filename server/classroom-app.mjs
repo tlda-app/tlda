@@ -18,7 +18,7 @@ import { privateExercisePreparationPolicy, privatePageIdentityHeaders } from './
 import { injectBridge, injectSlidesBridge } from './lib/html-injector.mjs'
 import { createRecordingRouter, recordingDecidesByRoom } from './routes/recordings.mjs'
 import { roomAccessFor } from './lib/room-access.mjs'
-import { studentOverlayRoomOwner } from '../shared/classroom-rooms.mjs'
+import { bookRoomOf, studentOverlayRoomOwner } from '../shared/classroom-rooms.mjs'
 import { initSyncRooms, getOrCreateRoom, getRoomRecords, getShapesAt, listActiveRooms, assertTypedRoomRecord, flushAllRooms, closeAllRooms } from './lib/sync-rooms.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
 import { readDocumentManifest } from './lib/document-manifest.mjs'
@@ -57,7 +57,7 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, clientL
   const principalFor = req => (app.locals.resolveClassroomPrincipal || classroomPrincipal)(req, store)
   const roomAccess = (req, roomId) => {
     const overlay = studentOverlayRoomOwner(roomId)
-    const document = (overlay?.bookRoomId || roomId).replace(/^doc-/, '')
+    const document = bookRoomOf(overlay?.bookRoomId || roomId).replace(/^doc-/, '')
     const principal = principalFor(req)
     const resolution = overlay
       ? { courseId: classroomRecordingCourse(store, document, { room: roomId }), reason: 'No stored private-room course owner' }

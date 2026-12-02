@@ -13,7 +13,7 @@ import { CLASSROOM_SESSION_READY } from './privateTransport'
 import { ClassroomReaderConnection } from './ClassroomReaderConnection'
 import { CLASSROOM_BINDING_UTILS, CLASSROOM_SHAPE_UTILS, CLASSROOM_TOOLS } from './classroomShapeUtils'
 import { AnnotationLayerCanvas } from './AnnotationLayerCanvas'
-import { studentOverlayRoomId } from './studentOverlayRoom'
+import { pageRoomId, studentOverlayRoomId } from './studentOverlayRoom'
 import { StickyBar } from '../sticky/StickyBar'
 import { setMarkingLayerEditor } from './markingSelection'
 import { ClassroomMarking } from './ClassroomMarking'
@@ -269,7 +269,12 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
   const classAccess = currentClassRoom?.capability?.roomId === roomId ? currentClassRoom.capability.access : null
   const commonActive = !!identity && !!classAccess && commonEnabled
   const writeTarget = commonActive && classAccess === 'write' && target === 'common' ? 'common' : 'mine'
-  const mineRoom = owner ? studentOverlayRoomId(roomId, owner) : null
+  // A static site is one document, and each page opens alone at the canvas
+  // origin, so its layers are the page's own: without the page part, ink drawn
+  // on one deck shows on every other. A posted solution keeps the book's
+  // layers, where marking pairs it with the reader's hand-in.
+  const layerRoomId = page.sourceUrl && page.variant !== 'solutions' ? pageRoomId(roomId, page.file) : roomId
+  const mineRoom = owner ? studentOverlayRoomId(layerRoomId, owner) : null
   const shapeId = useMemo(() => createShapeId(`classroom-${encodeURIComponent(page.file)}`), [page.file])
   const besideShapeId = useMemo(() => createShapeId(`classroom-beside-${encodeURIComponent(page.file)}`), [page.file])
   const besideUrl = beside && !media ? appendToken(documentUrl(beside)) : ''
@@ -389,14 +394,14 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
     {mediaError && <div className="classroom-message" role="alert">{mediaError}{media && <button type="button" onClick={() => retryMedia(value => value + 1)}>Retry document</button>}</div>}
     {media && !mediaReady && !mediaError && <div className="classroom-media-progress" role="status">{mediaProgress}</div>}
     {identity && mineRoom && <SyncedLayer roomId={mineRoom} documentEditor={editor} target={writeTarget === 'mine'} onEditor={setMine} />}
-    {commonActive && <SyncedLayer roomId={roomId} documentEditor={editor} target={writeTarget === 'common'} onEditor={setCommon} />}
+    {commonActive && <SyncedLayer roomId={layerRoomId} documentEditor={editor} target={writeTarget === 'common'} onEditor={setCommon} />}
     {identity && <div className="classroom-layer-controls"><label title={!classAccess ? currentClassRoom?.error || 'Checking Class room access…' : undefined}><input type="checkbox" checked={commonActive} disabled={!classAccess} onChange={event => { setCommonEnabled(event.target.checked); if (!event.target.checked) setTarget('mine') }} />Class layer</label>
       <select aria-label="Write layer" value={writeTarget} onChange={event => setTarget(event.target.value as 'mine' | 'common')}><option value="mine">Mine</option>{commonActive && classAccess === 'write' && <option value="common">Class</option>}</select>
     </div>}
     {editor && !media && identity?.role === 'instructor' && assignment && status && mine && <ClassroomMarking editor={editor} pageShapeId={shapeId} page={page} assignment={assignment}
       submission={submission} status={status} onStudent={onStudent} onOpenSolution={onOpenSolution} />}
-    {editor && identity && (!media || mediaReady) && <ClassroomLecture doc={page.documentKey} documentEditor={editor} mine={writeTarget === 'common' && common ? common : mine} mineRoom={writeTarget === 'common' && common ? roomId : mineRoom} instructor={identity.role === 'instructor'} />}
+    {editor && identity && (!media || mediaReady) && <ClassroomLecture doc={page.documentKey} documentEditor={editor} mine={writeTarget === 'common' && common ? common : mine} mineRoom={writeTarget === 'common' && common ? layerRoomId : mineRoom} instructor={identity.role === 'instructor'} />}
     <StickyBar roomId={roomId} documentEditor={editor} targetEditor={writeTarget === 'mine' ? mine : common}
-      targetRoomId={writeTarget === 'mine' ? mineRoom : roomId} mineEditor={mine} mineRoomId={mineRoom} targetMine={targetMine} readerRole={identity?.role || null} />
+      targetRoomId={writeTarget === 'mine' ? mineRoom : layerRoomId} mineEditor={mine} mineRoomId={mineRoom} targetMine={targetMine} readerRole={identity?.role || null} />
   </section></ClassroomNavigation.Provider>
 }

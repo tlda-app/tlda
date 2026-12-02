@@ -12,6 +12,32 @@ const STUDENT_ROOM_MARKER = '::student::'
 // over, and their names are still refused to everyone, because the rules below
 // would otherwise read them as a book's open common layer.
 const DROPPED_MARKING_ROOM_MARKER = '::problem::'
+// One page of a published site. Every page of a static course site is the same
+// document, and the reader opens each page alone at the canvas origin, so a
+// layer keyed by the document alone shows ink drawn on one page over every
+// other page. The page part keeps a layer on the page it was drawn on.
+const PAGE_ROOM_MARKER = '::page::'
+
+/**
+ * A page's own layers within a book's: `<book room>::page::<file>`.
+ *
+ * The file is written URL- and path-safe without encoding the whole room
+ * name, so a room name stays what it was everywhere it travels: every
+ * character outside [A-Za-z0-9._-] becomes `~` and its two hex digits (`/` is
+ * `~2f`, `~` itself `~7e`), which is reversible and has no `/` for the
+ * server's room-directory check to refuse.
+ */
+export function pageRoomId(bookRoomId, file) {
+  const safe = String(file).replace(/[^A-Za-z0-9._-]/g, c => `~${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
+  return `${bookRoomId}${PAGE_ROOM_MARKER}${safe}`
+}
+
+/** The book a room belongs to: its name without any page part. */
+export function bookRoomOf(roomId) {
+  const room = String(roomId)
+  const at = room.indexOf(PAGE_ROOM_MARKER)
+  return at < 0 ? room : room.slice(0, at)
+}
 
 /** A student's own layer over a book: a coordinate on a book you already named. */
 export function studentOverlayRoomId(bookRoomId, studentId) {
@@ -24,12 +50,15 @@ export function studentOverlayRoomId(bookRoomId, studentId) {
  * `lastIndexOf`, not `indexOf`: a student id cannot contain the marker but a
  * book's own room name is not ours to constrain, so the last occurrence is the
  * one that separates the two.
+ *
+ * `bookRoomId` is the book, without a page part: what owns the room and which
+ * course it belongs to are facts about the book, not the page.
  */
 export function studentOverlayRoomOwner(roomId) {
   const at = String(roomId).lastIndexOf(STUDENT_ROOM_MARKER)
   if (at < 0) return null
   const studentId = roomId.slice(at + STUDENT_ROOM_MARKER.length)
-  return studentId ? { bookRoomId: roomId.slice(0, at), studentId } : null
+  return studentId ? { bookRoomId: bookRoomOf(roomId.slice(0, at)), studentId } : null
 }
 
 /** Whether this room is one of the old marking overlay's, whose marks were dropped. */

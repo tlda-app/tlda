@@ -1,4 +1,4 @@
-import { studentOverlayRoomOwner } from '../../shared/classroom-rooms.mjs'
+import { bookRoomOf, studentOverlayRoomOwner } from '../../shared/classroom-rooms.mjs'
 import { roomAccessFor } from './room-access.mjs'
 
 /** Resolve only existing stored owners/assignments; an arbitrary room has no course. */
@@ -6,7 +6,7 @@ export function classroomRecordingCourse(store, documentKey, recording) {
   if (!store || typeof documentKey !== 'string' || !documentKey || /[/\\\0]/.test(documentKey)) return null
   const room = recording?.room || recording?.answer?.submissionRoomId
   const overlay = studentOverlayRoomOwner(room || '')
-  if (room && (overlay?.bookRoomId || room) !== `doc-${documentKey}`) return null
+  if (room && bookRoomOf(overlay?.bookRoomId || room) !== `doc-${documentKey}`) return null
   const owner = overlay && (store.getStudent(overlay.studentId) || store.getInstructor(overlay.studentId))
   if (overlay && (!owner || !owner.active)) return null
   const submission = store.submissionDocumentOwner(documentKey)
