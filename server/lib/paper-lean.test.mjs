@@ -30,3 +30,11 @@ test('what only a proof uses is folded under the result whose proof uses it', ()
   assert.ok(!text.includes('Theorem U'))
   assert.match(text, /2 items used only in proofs are folded/)
 })
+
+test("a section's height before it renders counts what shows, and not what is folded", async () => {
+  const { estimateSectionHeight } = await import('./paper-lean.mjs')
+  const shown = estimateSectionHeight('## p. 1\n\n### Theorem 1\n\n```lean\na\nb\n```\n')
+  const withFold = estimateSectionHeight('## p. 1\n\n### Theorem 1\n\n```lean\na\nb\n```\n<details>\n<summary>Used in the proof</summary>\n\n' + '### Lemma\n\ntext\n'.repeat(50) + '</details>\n')
+  assert.ok(shown < 400)
+  assert.equal(withFold, shown + 30)
+})

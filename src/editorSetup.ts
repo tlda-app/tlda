@@ -20,6 +20,7 @@ import { anchorShape } from './anchorCluster'
 import { snapHighlighterToText, restoreHighlightsFromShapes, showSourceContextCardForShape } from './highlighterSnap'
 import { snapHtmlHighlightToText } from './htmlSelection'
 import { placeBesidePaper } from './loaders/besidePaper'
+import { watchBesidePaper } from './besidePaperRestack'
 import { yankHighlightSource } from './highlightYank'
 import { log } from './logger'
 import { processHighlightFeedback } from './highlightFeedback'
@@ -650,6 +651,7 @@ async function refreshSvgProjectParts(editor: Editor, document: SvgDocument) {
     partsDoc.pages = placeBesidePaper(partsDoc.pages, document.pages, paperShape ? String(paperShape.parentId) : null)
     document.partPages = partsDoc.pages
     createHtmlShapes(editor, { ...document, name: partsName, pages: partsDoc.pages, format: 'html' }, { reuseDefaultPage: false })
+    watchBesidePaper(editor, partsDoc.pages, document.pages)
   } catch (e) {
     console.warn('[Parts] refresh failed:', (e as Error).message)
   }

@@ -3,7 +3,7 @@
 // output. The TeX is the render input the build just compiled; the Lean
 // companions and their check records are read only from the accepted tree,
 // as the paper's Lean readings are.
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
 import { paperLeanCorrespondence } from '../../shared/paper-lean-correspondence.mjs'
 import { isCompanionPath } from '../../shared/tex-deps.mjs'
@@ -43,7 +43,7 @@ export async function writePaperLean({ name, srcDir, outDir, mainFiles, sourceRe
   const paths = companionPaths(srcDir)
   if (!paths.length || !readAcceptedReadings || !/^[a-f0-9]{40}$/.test(sourceRevision || '') || !/^[a-f0-9]{40}$/.test(readingInput || '')) {
     rmSync(file, { force: true })
-    rmSync(join(outDir, paperLeanMarkdownFile(mainFiles[0])), { force: true })
+    writePaperLeanSections(outDir, mainFiles[0], [])
     return null
   }
   const admitted = await readAcceptedReadings([...paths, ...paths.map(leanCheckRecordPath)])
@@ -66,15 +66,52 @@ export async function writePaperLean({ name, srcDir, outDir, mainFiles, sourceRe
   const tmp = file + '.tmp'
   writeFileSync(tmp, JSON.stringify(record))
   renameSync(tmp, file)
-  // The same record as the document read beside the paper.
-  const markdown = join(outDir, paperLeanMarkdownFile(mainFiles[0]))
-  writeFileSync(markdown + '.tmp', paperLeanMarkdown(record))
-  renameSync(markdown + '.tmp', markdown)
+  // The same record as the document read beside the paper: one section per
+  // paper page that has items, each to sit level with its page.
+  writePaperLeanSections(outDir, mainFiles[0], paperLeanSections(record))
   log(`Paper ⇄ Lean: ${reached} rows from the body results, ${rows.length - reached} not reached`)
   return record
 }
 
-export const paperLeanMarkdownFile = primary => `${basename(primary, '.tex')}-paper-lean.md`
+// The sections live in one folder beside the paper's outputs, listed by an
+// index the parts listing reads: `<primary>-paper-lean/<target>-p<page>.md`.
+export const paperLeanSectionsDir = primary => `${basename(primary, '.tex')}-paper-lean`
+export const paperLeanIndexFile = primary => `${basename(primary, '.tex')}-paper-lean-sections.json`
+
+// A section's height on the canvas before it has rendered, in the Markdown
+// column's pixels, from its text. It errs short: a rendered section grows to
+// its content and the sections below move down (src/besidePaperRestack.ts),
+// but one drawn too tall leaves the next section below its page.
+export function estimateSectionHeight(markdown) {
+  let height = 60, code = false, folded = false
+  for (const line of String(markdown).split('\n')) {
+    if (/^<details>/.test(line)) { folded = true; height += 30; continue }
+    if (/^<\/details>/.test(line)) { folded = false; continue }
+    if (folded) continue
+    if (/^`{3,}/.test(line)) { code = !code; if (code) height += 24; continue }
+    if (code) { height += 19 * Math.max(1, Math.ceil(line.length / 95)); continue }
+    if (!line.trim()) continue
+    if (/^## /.test(line)) { height += 50; continue }
+    if (/^### /.test(line)) { height += 40; continue }
+    height += 25 * Math.max(1, Math.ceil(line.length / 95))
+  }
+  return Math.round(height)
+}
+
+function writePaperLeanSections(outDir, primary, sections) {
+  const dir = join(outDir, paperLeanSectionsDir(primary))
+  rmSync(dir, { recursive: true, force: true })
+  const index = join(outDir, paperLeanIndexFile(primary))
+  if (!sections.length) { rmSync(index, { force: true }); return }
+  mkdirSync(dir, { recursive: true })
+  const entries = sections.map(({ target, page, markdown }) => {
+    const file = `${paperLeanSectionsDir(primary)}/${target}-p${page ?? 'none'}.md`
+    writeFileSync(join(outDir, file), markdown)
+    return { file, target, page, height: estimateSectionHeight(markdown) }
+  })
+  writeFileSync(index + '.tmp', JSON.stringify(entries))
+  renameSync(index + '.tmp', index)
+}
 
 const fence = text => {
   const longest = Math.max(2, ...[...String(text).matchAll(/`+/g)].map(m => m[0].length))
@@ -135,7 +172,7 @@ function itemMarkdown(row, note = '') {
  * on, in the order they appear there. What a proof needs beyond that is
  * listed, folded, under the item whose proof needs it.
  */
-export function paperLeanMarkdown(record) {
+export function paperLeanSections(record) {
   const reached = record.rows.slice(0, record.reached).filter(row => !row.repeat)
   const byKey = new Map(reached.map(row => [row.key, row]))
   // The item a proof-only row is folded under: the nearest ancestor reached
@@ -166,11 +203,13 @@ export function paperLeanMarkdown(record) {
     return ia - ib || (Number(pa) || Infinity) - (Number(pb) || Infinity)
   })
   const proofCount = [...folded.values()].reduce((n, rows) => n + rows.length, 0)
-  const out = [`# Paper ⇄ Lean`, '', `What the body results use, by the page it is printed on. Build ${record.revision.slice(0, 7)}.${proofCount ? ` ${proofCount} items used only in proofs are folded under the result whose proof uses them.` : ''}`, '']
   const primary = record.targets[0]?.target
-  for (const key of order) {
-    const [target, page] = key.split('\u0000')
-    out.push(`## ${page ? `p. ${page}` : 'No printed position'}${target !== primary ? ` · ${target}` : ''}`, '')
+  return order.map((key, index) => {
+    const [target, pageText] = key.split('\u0000')
+    const page = Number(pageText) || null
+    const out = []
+    if (index === 0) out.push(`What the body results use, beside the page it is printed on. Build ${record.revision.slice(0, 7)}.${proofCount ? ` ${proofCount} items used only in proofs are folded under the result whose proof uses them.` : ''}`, '')
+    out.push(`## Paper ⇄ Lean · ${page ? `p. ${page}` : 'no printed position'}${target !== primary ? ` · ${target}` : ''}`, '')
     // Source order within one file; a label's extent can be the whole page.
     const items = byPage.get(key).sort((a, b) => a.file && a.file === b.file ? a.line - b.line : (a.clip?.yTop ?? 0) - (b.clip?.yTop ?? 0))
     for (const row of items) {
@@ -181,6 +220,9 @@ export function paperLeanMarkdown(record) {
       for (const used of proof) out.push(...itemMarkdown(used, 'used in proof'))
       out.push('</details>', '')
     }
-  }
-  return out.join('\n')
+    return { target, page, markdown: out.join('\n') }
+  })
 }
+
+/** The sections as one text: for reading and tests. */
+export const paperLeanMarkdown = record => paperLeanSections(record).map(section => section.markdown).join('\n')
