@@ -224,7 +224,9 @@ export function paperLeanSections(record) {
       for (const used of proof) out.push(...itemMarkdown(used, 'used in proof'))
       out.push('</details>', '')
     }
-    return { target, page, markdown: out.join('\n') }
+    // In <main>, so the page reports its content's height (html-injector
+    // contentHeight), not the frame's: a section is stacked by that height.
+    return { target, page, markdown: ['<main>', '', ...out, '', '</main>'].join('\n') }
   })
 }
 

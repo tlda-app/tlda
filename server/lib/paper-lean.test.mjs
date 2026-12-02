@@ -47,3 +47,8 @@ test('Lean is drawn as the app draws Lean, flat and coloured, with its file and 
   assert.ok(!text.includes('```'))
   assert.match(text, /\*\*thmA\*\* · theorem · <span style="color: #6a737d; font-size: 0\.85em;">checks\/A\.lean:7<\/span>/)
 })
+
+test("a section is wrapped in <main>, so its page reports the content's height", async () => {
+  const { paperLeanSections } = await import('./paper-lean.mjs')
+  for (const section of paperLeanSections(record)) assert.match(section.markdown, /^<main>\n\n[\s\S]*\n\n<\/main>$/)
+})
