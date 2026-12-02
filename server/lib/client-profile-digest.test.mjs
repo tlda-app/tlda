@@ -84,6 +84,8 @@ test('the digest ranks by long-task time and shows the change since the previous
     functions: [{ key: 'src/shapes/FleetChatShape.tsx · tailTop', surface: 'chat', longTaskMs: ms, busyMs: ms * 2, led: 4, callers: [['src/shapes/FleetChatShape.tsx · syncSensorExtent', 10]] }] })
   const text = renderDigest(day('2026-12-01', 49_000), day('2026-11-30', 795_000))
   assert.match(text, /\*\*Browser hot spots, 2026-12-01\*\* \(vs 2026-11-30\)/)
+  // 360 windows = 1 visible hour; busyMs = 3 x the function's long-task ms.
+  assert.match(text, /Main thread busy: 147 s per visible hour \(2,385 s; −2,238\)\./, 'busy time per visible hour, with its change')
   assert.match(text, /\| shapes\/FleetChatShape · tailTop \| chat \| 49 \| −746 \| 4 \| shapes\/FleetChatShape · syncSensorExtent \|/)
   assert.match(text, /Top 3 to work:\*\* \(1\) shapes\/FleetChatShape · tailTop/)
   assert.match(renderDigest(day('2026-12-01', 1000)), /\| new \|/, 'with no previous digest each row is new')

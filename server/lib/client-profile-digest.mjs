@@ -206,6 +206,11 @@ export function renderDigest(today, previous = null, { rows = 10 } = {}) {
   const hours = (today.windows * 10 / 3600).toFixed(1)
   lines.push(`${today.windows.toLocaleString('en-US')} visible windows (${hours} h); ${today.longTasks.toLocaleString('en-US')} long tasks, ${sec(today.longTaskMs)} s`
     + (previous ? ` (${previous.longTasks.toLocaleString('en-US')}, ${sec(previous.longTaskMs)} s)` : '') + '.')
+  // Busy main-thread time per visible hour, whoever caused it: the line that
+  // shows a real gain even when a fix only moves time between functions (or
+  // out of app code into the browser's own layout, which no row is charged).
+  const rate = d => (d.windows > 0 ? d.busyMs / (d.windows * 10 / 3600) : 0)
+  lines.push(`Main thread busy: ${sec(rate(today))} s per visible hour` + (previous?.windows ? ` (${sec(previous ? rate(previous) : 0)} s; ${signed(rate(today) - rate(previous))})` : '') + '.')
   const surf = Object.entries(today.surfaces).sort((a, b) => b[1].longTaskMs - a[1].longTaskMs)
     .map(([k, v]) => `${k} ${sec(v.longTaskMs)}${previous?.surfaces?.[k] ? ` (${signed(v.longTaskMs - previous.surfaces[k].longTaskMs)})` : ''}`)
   lines.push(`By surface, long-task s: ${surf.join(', ')}.`)
