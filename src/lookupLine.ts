@@ -9,4 +9,3 @@ export function lookupLineEntry(lookup: LookupData, line: number, file?: string 
   const own = String(file || lookup.meta?.texFile || '').replace(/^\.\//, '')
   return lookup.lines[String(line)] ?? (own ? lookup.lines[`${own}:${line}`] : undefined)
 }
-
