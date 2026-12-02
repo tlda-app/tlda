@@ -2,17 +2,21 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { stableRuntimePath } from '../stable-runtime-path.mjs'
 
 const HARNESS_SUBDIRS = new Set(['claude', 'codex', 'muse', 'agy', 'goose'])
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '../..')
 
-export function agentModeHookPath() {
-  return path.join(REPO_ROOT, 'bin', 'agent-mode-hook.mjs')
+// Hooks run on every tool call for the life of a session, so they are named
+// through the stable runtime root, never the release directory (see
+// stable-runtime-path.mjs).
+export function agentModeHookPath(options) {
+  return stableRuntimePath(path.join(REPO_ROOT, 'bin', 'agent-mode-hook.mjs'), options)
 }
 
-export function laneHookBridgePath() {
-  return path.join(REPO_ROOT, 'bin', 'lane-hook-bridge.mjs')
+export function laneHookBridgePath(options) {
+  return stableRuntimePath(path.join(REPO_ROOT, 'bin', 'lane-hook-bridge.mjs'), options)
 }
 
 function sq(value) {

@@ -12,6 +12,7 @@ import { museSessionIdFromPath, museTranscriptPathForSession, resolveTranscript 
 import { soleOwnedRuntime } from '../process-tree.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 import { agentModeHookCommand, laneHookBridgeCommand, resolveLaneArtifacts } from './lane-hooks.mjs'
+import { stableRuntimePath } from '../stable-runtime-path.mjs'
 
 const execFileP = promisify(execFile)
 
@@ -221,7 +222,7 @@ export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, e
       playwright: {
         transport: 'stdio',
         command: process.execPath,
-        args: [path.join(repoRoot(), 'node_modules', '@playwright', 'mcp', 'cli.js'), ...playwrightMcpBrowserArgs({ env: sourceEnv })],
+        args: [stableRuntimePath(path.join(repoRoot(), 'node_modules', '@playwright', 'mcp', 'cli.js')), ...playwrightMcpBrowserArgs({ env: sourceEnv })],
       },
     }),
   }

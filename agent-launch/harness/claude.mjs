@@ -1,7 +1,6 @@
 import fs from 'fs'
 import { execFile } from 'child_process'
 import path from 'path'
-import { fileURLToPath } from 'url'
 import { promisify } from 'util'
 import { resolveTranscript } from '../../agent-runtime/resolve-transcript.mjs'
 import { ledgerSessionId } from '../../agent-runtime/ledger-session-tail.mjs'
@@ -17,7 +16,8 @@ import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 import { agentHookCommand, writeHookAuthHeader } from './agent-hook-command.mjs'
-import { hookNodePath } from './lane-hooks.mjs'
+import { agentModeHookPath, hookNodePath } from './lane-hooks.mjs'
+import { stableRuntimePath } from '../stable-runtime-path.mjs'
 
 // Marked as a system message: the daemon types this into the terminal at spawn,
 // and an unmarked line there reads back as something Skip typed — 328 rows of
@@ -59,7 +59,7 @@ function mcpConfig({ env = process.env, permissionGrant = null } = {}) {
         playwright: {
           type: 'stdio',
           command: process.execPath,
-          args: [path.join(repoRoot(), 'node_modules', '@playwright', 'mcp', 'cli.js'), ...playwrightMcpBrowserArgs({ env })],
+          args: [stableRuntimePath(path.join(repoRoot(), 'node_modules', '@playwright', 'mcp', 'cli.js')), ...playwrightMcpBrowserArgs({ env })],
         },
       } : {}),
     },
@@ -189,7 +189,7 @@ export function buildCmd({
   // Talk has to be able to refuse EVERY tool, so enumerating tool names here
   // would leave a hole every time a tool is added. The hook reads one local
   // file and fails closed; it never calls the server.
-  const modeHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/agent-mode-hook.mjs')
+  const modeHook = agentModeHookPath()
   const modeHookEntry = {
     matcher: '',
     hooks: [{ type: 'command', command: `${hookNodePath()} ${modeHook}`, timeout: 5 }],
