@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { react, useValue } from 'tldraw'
 import type { Editor, TLShape, TLShapeId, TLViewportId } from 'tldraw'
+import { installSourceEditorClickThrough } from './source-editor-click-through'
 import { CanvasClipPanel, syncCanvasClipPanelViewportCamera, type ClipBounds } from '../CanvasClipPanel'
 import { maximizedFleetPanel } from '../shapes/fleet-maximize'
 import { useFleetIdentity } from '../fleet-data-adapter'
@@ -1649,6 +1650,12 @@ export function FleetHUD({
     }
     el.addEventListener('pointerdown', onPointerDownCapture, true)
     return () => el.removeEventListener('pointerdown', onPointerDownCapture, true)
+  }, [expanded, mainEditor])
+
+  // A click on a selected source editor's text lands in its text; see the module.
+  useEffect(() => {
+    if (!expanded) return
+    return installSourceEditorClickThrough(mainEditor)
   }, [expanded, mainEditor])
 
   // Route undo/redo to the MAIN editor when working inside the HUD. The HUD runs

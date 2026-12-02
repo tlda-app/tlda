@@ -504,3 +504,49 @@ test('Extract to outline and the version picker are each the hit-test target at 
     daemon.closeAll()
   }
 })
+
+// A selected fleet shape is a drag handle: its content is inert so tldraw can
+// move it. Placing an editor leaves it selected, and the first click into its
+// text used to land on the handle. A click puts the caret there.
+test('a click on a selected editor\'s text places the caret there', async t => {
+  const { daemon } = await retainedSource(t)
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  const page = await browser.newPage({ viewport: { width: 1400, height: 980 } })
+  const canvas = new TLSocketRoom({ schema: syncSchema })
+  try {
+    await mountApp(page, daemon, canvas, false)
+    const panel = page.locator('.fleet-hud-wrap .tl-shape .fleet-source-editor')
+    const field = panel.locator('.cm-content').first()
+    await field.waitFor()
+    await page.waitForFunction(() => window.__tldaCameraRestoredAt)
+    // Bring the panel itself on screen: it is a HUD panel, so move the shape.
+    for (let i = 0; i < 6; i++) {
+      const r = await panel.evaluate(el => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top } })
+      if (Math.abs(r.top - 150) < 4 && Math.abs(r.left - 375) < 4) break
+      await page.evaluate(([dx, dy]) => { const ed = window.__tldraw_editor__; const sh = ed.getShape('shape:editor-control'); const z = ed.getZoomLevel(); ed.updateShape({ id: sh.id, type: sh.type, x: sh.x + dx / z, y: sh.y + dy / z }) }, [375 - r.left, 150 - r.top])
+      await page.waitForTimeout(300)
+    }
+    const select = () => page.evaluate(() => { window.__tldraw_editor__.select('shape:editor-control') })
+    const lineTwo = () => field.evaluate(el => {
+      const view = el.cmTile.root.view
+      const c = view.coordsAtPos(view.state.doc.line(2).from + 4)
+      return { x: c.left + 1, y: (c.top + c.bottom) / 2 }
+    })
+    await select()
+    await page.waitForFunction(() => document.querySelector('.tl-shape.fleet-drag-mode .fleet-source-editor'))
+    const at = await lineTwo()
+    await page.mouse.click(at.x, at.y)
+    await page.waitForTimeout(150)
+    const state = await field.evaluate(el => {
+      const view = el.cmTile.root.view
+      return { focus: view.hasFocus, line: view.state.doc.lineAt(view.state.selection.main.head).number }
+    })
+    assert.deepEqual(state, { focus: true, line: 2 }, 'the first click lands in the text')
+    assert.deepEqual(await page.evaluate(() => window.__tldraw_editor__.getSelectedShapeIds()), [])
+
+  } finally {
+    await browser.close()
+    canvas.close()
+    daemon.closeAll()
+  }
+})
