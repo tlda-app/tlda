@@ -28,14 +28,14 @@ async function mount(t, { allowed, statuses = [] }) {
   await page.reload()
   await page.waitForFunction(() => window.__tldraw_editor__ && window.__tldaCameraRestoredAt)
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('toc-toggle', { detail: { open: true } })))
-  await page.locator('.doc-panel-open a.doc-panel-tab--index').waitFor()
+  await page.locator('.doc-panel-open a.doc-panel-index').waitFor()
   await page.waitForTimeout(800)
   return { page, requests }
 }
 
 test('a viewer who may not post sees no Post control', async t => {
   const { page, requests } = await mount(t, { allowed: false })
-  assert.equal(await page.locator('.doc-panel-tab--post').count(), 0)
+  assert.equal(await page.locator('.doc-panel-post').count(), 0)
   assert.deepEqual(requests, ['GET /'], 'it asked once, and posted nothing')
 })
 
@@ -46,15 +46,15 @@ test('one click only asks; the second posts once and the outcome shows in place'
       pages: ['https://example.github.io/static/book/decks/panel-control.html'], runUrl: 'https://github.com/e/e/actions/runs/1',
       rows: ['Dec 1: Why Was It So Hard to Prove Smoking Causes Cancer?'] },
   ] })
-  const post = page.locator('.doc-panel-open .doc-panel-tab--post')
+  const post = page.locator('.doc-panel-open .doc-panel-post')
   assert.equal(await post.textContent(), 'Post')
   await post.click()
   assert.equal(await post.textContent(), 'Post to course site?')
   await page.waitForTimeout(1000)
   assert.ok(!requests.some(r => r.startsWith('POST')), 'one click posts nothing')
   await post.click()
-  await page.locator('.doc-panel-open .doc-panel-tab--post-running').waitFor()
-  const live = page.locator('.doc-panel-open a.doc-panel-tab--post-live')
+  await page.locator('.doc-panel-open .doc-panel-post-running').waitFor()
+  const live = page.locator('.doc-panel-open a.doc-panel-post-live')
   await live.waitFor({ timeout: 15000 })
   assert.equal(await live.textContent(), 'LIVE ↗')
   assert.equal(await live.getAttribute('href'), 'https://example.github.io/static/book/decks/panel-control.html')
@@ -67,9 +67,9 @@ test('NOT LIVE links the Pages run and gives the reason', async t => {
     { project: 'panel-control', state: 'not-live', finishedAt: 1, line: 'NOT LIVE: the Pages deploy for abc1234 ended "failure", run https://github.com/e/e/actions/runs/9',
       runUrl: 'https://github.com/e/e/actions/runs/9' },
   ] })
-  const post = page.locator('.doc-panel-open .doc-panel-tab--post')
+  const post = page.locator('.doc-panel-open .doc-panel-post')
   await post.click(); await post.click()
-  const failed = page.locator('.doc-panel-open a.doc-panel-tab--post-failed')
+  const failed = page.locator('.doc-panel-open a.doc-panel-post-failed')
   await failed.waitFor({ timeout: 15000 })
   assert.equal(await failed.textContent(), 'NOT LIVE ↗')
   assert.equal(await failed.getAttribute('href'), 'https://github.com/e/e/actions/runs/9')

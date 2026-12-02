@@ -362,24 +362,75 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
   border-bottom-color: rgba(0, 0, 0, 0.3);
 }
 
-/* Index — a link home to the app's index page, not a tab of this panel. */
-.doc-panel-tab--index {
-  flex: 0 0 auto;
-  padding-inline: 8px;
-  text-decoration: none;
+/* The header line above the tabs: Index home at the left, Post at the right.
+   Not tabs, so not in the tab row; the tabs' own type and tones, the search
+   box's 8px inset, and it fades with the panel like the tabs do. */
+.doc-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px 0;
+  flex-shrink: 0;
+  pointer-events: all;
+  opacity: 0.08;
+  transition: opacity 0.6s ease-out;
 }
 
-/* Post — the item's quiet "post to the course site" control (CourseSitePost.tsx). */
-.doc-panel-tab--post {
-  flex: 0 0 auto;
-  padding-inline: 8px;
+.doc-panel:hover .doc-panel-header,
+.doc-panel-open .doc-panel-header {
+  opacity: 1;
+}
+
+.doc-panel-header-link {
+  padding: 3px 0;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  color: rgba(0, 0, 0, 0.4);
+  background: none;
+  border: none;
   text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
 }
 
-.doc-panel-open .doc-panel-tab--post-confirm { color: rgba(180, 83, 9, 0.9); }
-.doc-panel-open .doc-panel-tab--post-live { color: rgba(21, 128, 61, 0.9); }
-.doc-panel-open .doc-panel-tab--post-failed { color: rgba(185, 28, 28, 0.9); }
+.doc-panel-header-link:hover {
+  color: rgba(0, 0, 0, 0.65);
+}
+
+.doc-panel-post {
+  margin-left: auto;
+}
+
+.doc-panel-post-running {
+  cursor: default;
+}
+
+.doc-panel-post-confirm { color: rgba(180, 83, 9, 0.9); }
+.doc-panel-post-live { color: rgba(21, 128, 61, 0.9); }
+.doc-panel-post-failed { color: rgba(185, 28, 28, 0.9); }
+
+html[data-theme="dark"] .doc-panel-header-link { color: rgba(255, 255, 255, 0.4); }
+html[data-theme="dark"] .doc-panel-header-link:hover { color: rgba(255, 255, 255, 0.7); }
+html[data-theme="dark"] .doc-panel-post-confirm { color: rgba(251, 191, 36, 0.9); }
+html[data-theme="dark"] .doc-panel-post-live { color: rgba(74, 222, 128, 0.9); }
+html[data-theme="dark"] .doc-panel-post-failed { color: rgba(248, 113, 113, 0.9); }
+
+/* Touch: the tabs' touch size, each item a full-height target. */
+@media (pointer: coarse) {
+  .doc-panel-header { padding: 0 10px; }
+  .doc-panel-header-link {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    font-size: 13px;
+  }
+}
+
+body.phone-mode .doc-panel.doc-panel-open .doc-panel-header {
+  opacity: 1;
+}
 
 /* Gear tab — narrower, icon-only */
 .doc-panel-tab--gear {

@@ -251,11 +251,13 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref, co
         onTouchStart={stopEventPropagation}
         onTouchEnd={stopEventPropagation}
       >
-        <div className="doc-panel-tabs">
-          {indexHref && <a className="doc-panel-tab doc-panel-tab--index" href={indexHref} title="All projects">
-            Index
+        {(indexHref || coursePost) && <div className="doc-panel-header">
+          {indexHref && <a className="doc-panel-header-link doc-panel-index" href={indexHref} title="All projects">
+            ← Index
           </a>}
           {coursePost && doc?.projectName && <CourseSitePost project={doc.projectName} />}
+        </div>}
+        <div className="doc-panel-tabs">
           <button className={`doc-panel-tab ${tab === 'document' ? 'active' : ''}`} onClick={() => setTab('document')}>
             Document
           </button>

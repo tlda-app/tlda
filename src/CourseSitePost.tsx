@@ -77,18 +77,18 @@ export function CourseSitePost({ project }: { project: string }) {
   }
 
   if (!available) return null
-  const className = 'doc-panel-tab doc-panel-tab--post'
+  const className = 'doc-panel-header-link doc-panel-post'
   if (phase.kind === 'running') {
-    return <span className={`${className} doc-panel-tab--post-running`} role="status">{phase.deploying ? 'Waiting for Pages…' : 'Posting…'}</span>
+    return <span className={`${className} doc-panel-post-running`} role="status">{phase.deploying ? 'Waiting for Pages…' : 'Posting…'}</span>
   }
   if (phase.kind === 'done') {
-    const look = `${className} ${phase.ok ? 'doc-panel-tab--post-live' : 'doc-panel-tab--post-failed'}`
+    const look = `${className} ${phase.ok ? 'doc-panel-post-live' : 'doc-panel-post-failed'}`
     return phase.href
       ? <a className={look} href={phase.href} target="_blank" rel="noreferrer" title={phase.title} role="status">{phase.label}</a>
       : <span className={look} title={phase.title} role="status">{phase.label}</span>
   }
   return (
-    <button type="button" className={`${className}${phase.kind === 'confirm' ? ' doc-panel-tab--post-confirm' : ''}`}
+    <button type="button" className={`${className}${phase.kind === 'confirm' ? ' doc-panel-post-confirm' : ''}`}
       title={phase.kind === 'confirm' ? `Click again to post ${project} to the course site` : `Post ${project} to the course site`}
       onClick={() => {
         if (phase.kind === 'confirm') { if (timer.current) clearTimeout(timer.current); void post(); return }
