@@ -183,7 +183,6 @@ export function companionDeclarations(content, blocks) {
     const match = DECLARATION.exec(code[i])
     if (!match) continue
     const line = i + 1
-    const block = blocks.find(b => b.startLine <= line && b.endLine >= line) || null
     let end = i + 1
     // Only a column-0 `-- ---- \ref{...} ----` starts a new top-level block;
     // indented `-- ---- \ref{...} ----` comments inside a `structure ... where`
@@ -193,6 +192,15 @@ export function companionDeclarations(content, blocks) {
     if (end < code.length && DECLARATION.test(code[end])) {
       end = Math.max(i + 1, docStart(raw, end + 1) - 1)
     }
+    let block = blocks.find(b => b.startLine <= line && b.endLine >= line) || null
+    const kind = leanKind(match[1])
+    // An indented `-- ---- \ref{...} ----` belonged to a field of an earlier
+    // structure; if this structure contains its own inner ref header(s), those
+    // own it rather than the earlier structure's trailing field header.
+    if (kind === 'structure' && block && raw[block.startLine - 1].search(/\S/) > 0) {
+      const inner = blocks.find(b => b.startLine >= line && b.startLine <= end)
+      if (inner) block = inner
+    }
     // A Prop: a structure or class declared `: Prop`, or a def whose type is
     // Prop or whose body is a proposition. Otherwise it is data the Lean
     // statement is set in.
@@ -200,7 +208,7 @@ export function companionDeclarations(content, blocks) {
     const body = code.slice(i, end).join('\n').split(':=')[1] || ''
     const prop = /:\s*Prop\s*$/.test(head.trim()) || (/^(def|abbrev)$/.test(match[1]) && /^\s*(∀|∃|¬|\()/u.test(body) && !/:\s*(?!Prop)[^:]*$/.test(head.replace(/\([^()]*\)|\{[^{}]*\}|\[[^\[\]]*\]/g, '')))
     const name = match[2].replace(/\.$/, '')
-    out.push({ keyword: match[1], kind: leanKind(match[1]), name, short: name.split('.').at(-1), line, endLine: end, block, prop })
+    out.push({ keyword: match[1], kind, name, short: name.split('.').at(-1), line, endLine: end, block, prop })
   }
   return out
 }
@@ -319,7 +327,14 @@ export function paperLeanCorrespondence({ targets, companions, records = new Map
         const item = resolveWritten(tag.label)
         if (!item) continue
         if (!fieldsByItem.has(key(item))) fieldsByItem.set(key(item), [])
-        fieldsByItem.get(key(item)).push({ path: companion.file, line: field.line, structure: decl.name, field: field.name, part: tag.part, text: field.text })
+        const list = fieldsByItem.get(key(item))
+        const existing = list.findIndex(e => e.path === companion.file && e.line === field.line && e.structure === decl.name && e.field === field.name)
+        const nextEntry = { path: companion.file, line: field.line, structure: decl.name, field: field.name, part: tag.part, text: field.text }
+        if (existing >= 0) {
+          if (!list[existing].part && nextEntry.part) list[existing] = nextEntry
+        } else {
+          list.push(nextEntry)
+        }
       }
     }
   }

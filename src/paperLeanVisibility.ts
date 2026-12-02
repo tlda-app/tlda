@@ -7,11 +7,18 @@
  */
 import type { Editor } from 'tldraw'
 
+export interface PaperLeanReturnTarget {
+  label: string
+  camera: { x: number; y: number; z: number }
+}
+
 const STORAGE_PREFIX = 'tlda-paper-lean-visible:'
 const memoryVisible = new Map<string, boolean>()
 const listeners = new Set<() => void>()
 const editorProject = new WeakMap<Editor, string>()
+const projectEditor = new Map<string, Editor>()
 const activeCounts = new Map<string, number>()
+const returnTargets = new Map<string, PaperLeanReturnTarget>()
 
 function emit() {
   for (const fn of listeners) fn()
@@ -37,6 +44,7 @@ export function setPaperLeanVisible(project: string, visible: boolean): void {
   try {
     globalThis.localStorage?.setItem(`${STORAGE_PREFIX}${project}`, visible ? 'true' : 'false')
   } catch { /* ignore storage errors */ }
+  if (!visible) returnTargets.delete(project)
   if (prev !== visible) emit()
 }
 
@@ -54,6 +62,7 @@ export function subscribePaperLeanVisibility(fn: () => void): () => void {
 /** Record that `editor` currently displays a Paper ⇄ Lean column for `project`. */
 export function registerPaperLeanEditor(editor: Editor, project: string): () => void {
   editorProject.set(editor, project)
+  projectEditor.set(project, editor)
   activeCounts.set(project, (activeCounts.get(project) ?? 0) + 1)
   emit()
   let active = true
@@ -61,9 +70,14 @@ export function registerPaperLeanEditor(editor: Editor, project: string): () => 
     if (!active) return
     active = false
     if (editorProject.get(editor) === project) editorProject.delete(editor)
+    if (projectEditor.get(project) === editor) projectEditor.delete(project)
     const next = (activeCounts.get(project) ?? 1) - 1
-    if (next <= 0) activeCounts.delete(project)
-    else activeCounts.set(project, next)
+    if (next <= 0) {
+      activeCounts.delete(project)
+      returnTargets.delete(project)
+    } else {
+      activeCounts.set(project, next)
+    }
     emit()
   }
 }
@@ -78,4 +92,25 @@ export function revealPaperLeanForEditor(editor: Editor): void {
   if (project && !isPaperLeanVisible(project)) {
     setPaperLeanVisible(project, true)
   }
+}
+
+export function getPaperLeanReturn(project: string): PaperLeanReturnTarget | null {
+  return returnTargets.get(project) ?? null
+}
+
+export function setPaperLeanReturn(project: string, target: PaperLeanReturnTarget | null): void {
+  if (!project) return
+  if (target) returnTargets.set(project, target)
+  else returnTargets.delete(project)
+  emit()
+}
+
+export function returnPaperLeanBack(project: string): boolean {
+  const saved = returnTargets.get(project)
+  const editor = projectEditor.get(project)
+  if (!saved || !editor) return false
+  returnTargets.delete(project)
+  emit()
+  editor.setCamera(saved.camera, { animation: { duration: 240 } })
+  return true
 }

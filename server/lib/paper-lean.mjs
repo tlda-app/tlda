@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { basename, join, relative } from 'node:path'
 import { paperLeanCorrespondence } from '../../shared/paper-lean-correspondence.mjs'
 import { paperLeanAnchor } from '../../shared/paper-lean-anchor.mjs'
+import { maskLeanNonCode } from '../../shared/symbolic-reading.mjs'
 import { isCompanionPath } from '../../shared/tex-deps.mjs'
 import { leanCheckRecordPath } from '../../shared/lean-check-record.mjs'
 import { leanCodeBlockHtml } from './lean-source-page.mjs'
@@ -203,6 +204,7 @@ function isImplicitBinderLine(line) {
 }
 
 const PROOF_ELLIPSIS_LINE = /^\s*have\s+[A-Za-z_][A-Za-z0-9_']*\s*:=\s*⋯\s*;?\s*$/
+const ANON_LET_LINE = /^\s*let\s+_\s*[:=]/
 
 /** 0-based line index → plain-English hover explanation for boilerplate lines
  *  (dimmed at rest, restored to full opacity on hover so readers unfamiliar
@@ -211,13 +213,29 @@ function boilerplateLines(text, { isStructure = false } = {}) {
   const lines = String(text).split('\n')
   const dim = new Map()
   const PLUMBING_TIP = 'Lean typeclass / implicit-variable plumbing (hover to read clearly)'
+  const INSTANCE_WIRING_TIP = 'Lean instance / probability-measure wiring (hover to read clearly)'
   const PROOF_WITNESS_TIP = 'Lean proof-term witness abbreviated by the pretty-printer (hover to read clearly)'
   const CONVENTION_TIP = 'Lean convention not printed in the paper (hover to read clearly)'
   let inWhere = false
   let dimField = false
+  let anonLetIndent = -1
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (!isStructure) {
+      const trimmed = line.trim()
+      const indent = line.search(/\S/)
+      if (anonLetIndent >= 0) {
+        if (trimmed && indent > anonLetIndent) {
+          dim.set(i, INSTANCE_WIRING_TIP)
+          continue
+        }
+        anonLetIndent = -1
+      }
+      if (ANON_LET_LINE.test(line)) {
+        dim.set(i, INSTANCE_WIRING_TIP)
+        anonLetIndent = indent
+        continue
+      }
       if (isImplicitBinderLine(line)) dim.set(i, PLUMBING_TIP)
       else if (PROOF_ELLIPSIS_LINE.test(line)) dim.set(i, PROOF_WITNESS_TIP)
       continue
@@ -239,6 +257,48 @@ function boilerplateLines(text, { isStructure = false } = {}) {
     }
   }
   return dim.size ? dim : null
+}
+
+/** Extract the authored theorem/lemma signature up to its proof (`:=`), keeping
+ *  author binder names and inline audit comments while dropping the docstring
+ *  (rendered separately), raw `-- >` quote lines, and the proof body. */
+export function authoredTheoremSignature(declarationText) {
+  if (!declarationText) return null
+  const text = String(declarationText).replace(/^\s*\/--[\s\S]*?-\/\s*/, '')
+  const rawLines = text.split('\n')
+  const codeLines = maskLeanNonCode(text).split('\n')
+  let depth = 0
+  let cutLine = -1, cutCol = -1
+  let inLetOrHave = false, letIndent = -1
+  for (let i = 0; i < codeLines.length; i++) {
+    const c = codeLines[i]
+    const trimmed = c.trim()
+    const indent = c.search(/\S/)
+    if (trimmed && inLetOrHave && indent <= letIndent && !/^(?:let|have)\b/.test(trimmed)) {
+      inLetOrHave = false
+    }
+    if (/^(?:let|have)\b/.test(trimmed) && depth === 0) {
+      inLetOrHave = true
+      letIndent = indent
+    }
+    for (let j = 0; j < c.length; j++) {
+      const ch = c[j]
+      if (ch === '(' || ch === '[' || ch === '{') depth++
+      else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1)
+      else if (depth === 0 && ch === ':' && c[j + 1] === '=' && !inLetOrHave) {
+        cutLine = i
+        cutCol = j
+        break
+      }
+    }
+    if (cutLine >= 0) break
+  }
+  if (cutLine < 0) return null
+  const kept = rawLines.slice(0, cutLine)
+  const lastBefore = rawLines[cutLine].slice(0, cutCol).trimEnd()
+  if (lastBefore) kept.push(lastBefore)
+  const cleaned = kept.filter(line => !/^\s*--\s*(-{4,}|>)/.test(line)).join('\n').trim()
+  return cleaned || null
 }
 
 /** Extract leading `/-- ... -/` Lean docstring from a declaration's text. */
@@ -337,7 +397,7 @@ function itemMarkdown(row, { note = '', rootNamespace = null, uses = [] } = {}) 
           ? `${leanNames.slice(0, 3).join(', ')} — jump to ${itemName(dep)}${pageLabel} in Paper ⇄ Lean`
           : `Jump to ${itemName(dep)}${pageLabel} in Paper ⇄ Lean`
       })()
-      return `<span role="button" tabindex="0" class="lean-use-chip" data-lean-jump-label="${escapeHtml(dep.label)}" data-lean-jump-target="${escapeHtml(dep.target)}" data-lean-jump-page="${depPage ?? ''}" title="${escapeHtml(tip)}">${escapeHtml(labelText)}${pageLabel}</span>`
+      return `<span role="button" tabindex="0" class="lean-use-chip" data-lean-jump-label="${escapeHtml(dep.label)}" data-lean-jump-target="${escapeHtml(dep.target)}" data-lean-jump-page="${depPage ?? ''}" data-lean-from="${escapeHtml(itemName(row))}" title="${escapeHtml(tip)}">${escapeHtml(labelText)}${pageLabel}</span>`
     }).join('')
     out.push(`<div class="lean-uses">Uses: ${chips}</div>`, '')
   }
@@ -355,8 +415,22 @@ function itemMarkdown(row, { note = '', rootNamespace = null, uses = [] } = {}) 
         out.push(`<p class="lean-doc">${escapeHtml(doc)}</p>`, '')
       }
     }
-    const text = block.check?.statement || block.declaration?.text || leanCode(block.source)
-    if (text) out.push(renderLeanExcerpt(text, { rootNamespace: blockNs, isStructure: block.kind === 'structure' }), '')
+    // For SHA-verified checked/partial theorems, show the concise authored
+    // signature (preserving binder names and inline audit notes) up front and
+    // keep the raw kernel-elaborated type one click away below it.
+    const verifiedStatus = block.check?.status === 'checked' || block.check?.status === 'partial'
+    const authored = block.kind === 'theorem' && verifiedStatus && block.check?.statement
+      ? authoredTheoremSignature(block.declaration?.text)
+      : null
+    if (authored) {
+      out.push(renderLeanExcerpt(authored, { rootNamespace: blockNs, isStructure: false }), '')
+      out.push('<details>', '<summary>Kernel-elaborated type</summary>', '')
+      out.push(renderLeanExcerpt(block.check.statement, { rootNamespace: blockNs, isStructure: false }), '')
+      out.push('</details>', '')
+    } else {
+      const text = block.check?.statement || block.declaration?.text || leanCode(block.source)
+      if (text) out.push(renderLeanExcerpt(text, { rootNamespace: blockNs, isStructure: block.kind === 'structure' }), '')
+    }
   }
   if (row.kind === 'claim') for (const block of lean.blocks.filter(b => b.kind === 'structure')) {
     const fieldCount = block.fields?.length || 0

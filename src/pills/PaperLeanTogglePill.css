@@ -1,3 +1,19 @@
+.paper-lean-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.paper-lean-return {
+  color: #1d4ed8;
+  border-color: rgba(37, 99, 235, 0.28);
+}
+
+html[data-theme="dark"] .paper-lean-return {
+  color: #93c5fd;
+  border-color: rgba(147, 197, 253, 0.32);
+}
+
 .paper-lean-toggle {
   display: inline-flex;
   align-items: center;

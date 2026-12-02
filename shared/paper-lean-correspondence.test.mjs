@@ -241,3 +241,28 @@ structure FullRow where
   assert.deepEqual(struct.fields.map(f => f.name), ['a', 'b', 'c'])
   assert.match(struct.declaration.text, /c : ℕ/)
 })
+
+test('structures with their own inner ref headers do not inherit an earlier structure trailing indented header, and repeated tags on one field deduplicate', () => {
+  const twoStructs = `import Mathlib
+
+-- ---- \\ref{as:a} ----
+-- > First.
+structure FirstRow where
+  -- ---- \\ref{as:b} ----
+  -- > Second.
+  x : ℕ  -- as:a
+         -- as:a (c)
+
+structure ThirdRow where
+  -- ---- \\ref{as:c} ----
+  -- > Third.
+  z : ℕ
+`
+  const rows = paperLeanCorrespondence({
+    targets: [{ target: 'main', root: 'paper/main.tex', read, theoremMap, body: true }],
+    companions: [{ file: 'checks/TwoStructs.lean', content: twoStructs }],
+  }).rows
+  assert.ok(!at(rows, 'as:b').lean.blocks.some(b => b.name === 'ThirdRow'), 'ThirdRow should not leak onto as:b')
+  assert.ok(at(rows, 'as:c').lean.blocks.some(b => b.name === 'ThirdRow'), 'ThirdRow should belong to its own inner ref as:c')
+  assert.deepEqual(at(rows, 'as:a').lean.fields.map(f => [f.structure, f.field, f.part]), [['FirstRow', 'x', 'c']])
+})

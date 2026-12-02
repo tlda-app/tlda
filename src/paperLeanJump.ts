@@ -246,7 +246,7 @@ export function attachPaperLeanSourceClick(
   doc: Document,
   projectName: string,
   openFile: (project: string, file: string, line: number, column?: number, alternate?: boolean) => unknown,
-  onJumpLabel?: (target: string, page: number, label: string) => void,
+  onJumpLabel?: (target: string, page: number, label: string, fromLabel: string) => void,
 ) {
   const activate = (target: EventTarget | null, shiftKey: boolean, event: Event) => {
     const jumpEl = onJumpLabel
@@ -256,10 +256,11 @@ export function attachPaperLeanSourceClick(
       const label = jumpEl.dataset.leanJumpLabel
       const docTarget = jumpEl.dataset.leanJumpTarget || ''
       const page = Number(jumpEl.dataset.leanJumpPage) || 0
+      const fromLabel = jumpEl.dataset.leanFrom || ''
       if (label) {
         event.preventDefault()
         event.stopImmediatePropagation()
-        onJumpLabel(docTarget, page, label)
+        onJumpLabel(docTarget, page, label, fromLabel)
         return
       }
     }

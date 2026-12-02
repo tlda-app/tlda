@@ -137,8 +137,22 @@ test('bundled structures fold inline, long Lean wraps, prefixes shorten, boilerp
   assert.match(md, /<summary>1 Lean convention not printed in paper<\/summary>/)
 })
 
-test('claims show clickable Uses chips to referenced assumptions on other pages and render theorem docstrings', async () => {
-  const { paperLeanSections } = await import('./paper-lean.mjs')
+test('claims show clickable Uses chips to referenced assumptions on other pages and render authored signatures with folded kernel types', async () => {
+  const { paperLeanSections, authoredTheoremSignature } = await import('./paper-lean.mjs')
+  const declText = [
+    '/-- Linear representation for the positive-part dual estimator. -/',
+    'theorem theorem31 (x : ℝ) (_odds : 0 < x) : -- (a)',
+    '    let _ : True := by',
+    '      trivial',
+    '    -- > printed equation',
+    '    0 < x := by',
+    '  exact _odds',
+  ].join('\n')
+  const sig = authoredTheoremSignature(declText)
+  assert.match(sig, /theorem theorem31 \(x : ℝ\) \(_odds : 0 < x\) : -- \(a\)/)
+  assert.ok(!sig.includes('exact _odds'), 'proof body stripped')
+  assert.ok(!sig.includes('-- > printed equation'), 'raw quote lines stripped')
+
   const multiPage = {
     revision: 'c'.repeat(40),
     targets: [{ target: 'main', root: 'main.tex' }],
@@ -151,7 +165,7 @@ test('claims show clickable Uses chips to referenced assumptions on other pages 
           pairing: 'paired', fields: [], leanOnly: [], hiddenFields: [],
           blocks: [{
             kind: 'theorem', name: 'theorem31', path: 'checks/Main.lean', startLine: 40, part: null, source: '',
-            declaration: { line: 39, text: '/-- Linear representation for the positive-part dual estimator. -/\ntheorem theorem31 : True := trivial' },
+            declaration: { line: 39, text: declText },
             check: { status: 'checked', name: 'Demo.Checks.theorem31', statement: 'have x := ⋯;\nTrue', assumes: [] },
           }],
         },
@@ -166,7 +180,10 @@ test('claims show clickable Uses chips to referenced assumptions on other pages 
   const sections = paperLeanSections(multiPage)
   const p17 = sections.find(s => s.page === 17)
   assert.ok(p17)
-  assert.match(p17.markdown, /data-lean-jump-label="as:dgp" data-lean-jump-target="main" data-lean-jump-page="8"[^>]*>Assumption 2\.2 · p\. 8<\/span>/)
+  assert.match(p17.markdown, /data-lean-jump-label="as:dgp" data-lean-jump-target="main" data-lean-jump-page="8" data-lean-from="Theorem 3\.1"[^>]*>Assumption 2\.2 · p\. 8<\/span>/)
   assert.match(p17.markdown, /<p class="lean-doc">Linear representation for the positive-part dual estimator\.<\/p>/)
+  // Authored signature appears up front (with `let _ :` dimmed) and kernel type folds cleanly underneath.
+  assert.match(p17.markdown, /class="line lean-bp" data-source-line="\d+" title="Lean instance \/ probability-measure wiring \(hover to read clearly\)"/)
+  assert.match(p17.markdown, /<summary>Kernel-elaborated type<\/summary>/)
   assert.match(p17.markdown, /class="line lean-bp" data-source-line="\d+" title="Lean proof-term witness abbreviated by the pretty-printer \(hover to read clearly\)"/)
 })
