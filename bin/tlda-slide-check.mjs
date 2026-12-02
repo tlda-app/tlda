@@ -202,6 +202,9 @@ export async function runSlideCheck(rawOptions = {}) {
     }
   }
 
+  const heavyWrap = heavyBodyWrapIssue(geometryResult, combinedIssues)
+  if (heavyWrap) combinedIssues.push(heavyWrap)
+
   combinedIssues.sort((a, b) => (a.slideIndex || 0) - (b.slideIndex || 0))
   const forbiddenCount = combinedIssues.filter(i => i.severity === 'forbidden').length
   const discouragedCount = combinedIssues.filter(i => i.severity === 'discouraged').length
@@ -225,6 +228,36 @@ export async function runSlideCheck(rawOptions = {}) {
     pcfg: pcfgResult,
     geometry: geometryResult,
     issues: combinedIssues,
+  }
+}
+
+// One wrapped line is a slide to fix; wraps on a large share of a deck's slides
+// are a deck that cannot pass. Each body-wrap stays `discouraged`, so the Dec 1/3
+// decks reported `ok` with wraps on more than half their slides
+// (validity-full-audit-dec02.md §4.4). The threshold is read off the course's
+// taught decks, measured on their rendered pages (2026-12-02): wrapped slides
+// were 0% (georgia-oct29), 5% (conditioning-nov12), 9% (nsw-precision-nov05),
+// 13% (ordinary-sampling-ii-nov17), 18% (nsw-identification-nov03) and 29%
+// (candy-oct27), against 56% (validity-dec01) and 53% (validity-dec03).
+export const HEAVY_BODY_WRAP_SHARE = 0.4
+const TAUGHT_DECKS_MAX_WRAP_SHARE = 0.29
+
+export function heavyBodyWrapIssue(geometryResult, issues) {
+  const slideCount = geometryResult?.slides?.length || 0
+  if (!slideCount) return null
+  const wrapped = [...new Set(issues.filter(i => i.rule === 'body-wrap').map(i => i.slideIndex))].sort((a, b) => a - b)
+  const share = wrapped.length / slideCount
+  if (share <= HEAVY_BODY_WRAP_SHARE) return null
+  const percent = Math.round(share * 100)
+  const detail = `body text wraps on ${wrapped.length} of ${slideCount} slides (${percent}%; slides ${wrapped.join(', ')}). The course's taught decks wrap on at most ${Math.round(TAUGHT_DECKS_MAX_WRAP_SHARE * 100)}% of slides; above ${Math.round(HEAVY_BODY_WRAP_SHARE * 100)}% the deck fails. This counts the whole deck, not only the slides an edit touched.`
+  return {
+    source: 'geometry',
+    rule: 'heavy-body-wrap',
+    severity: 'forbidden',
+    slideIndex: null,
+    wrappedSlides: wrapped,
+    detail,
+    message: `Deck [forbidden] heavy-body-wrap: ${detail}`,
   }
 }
 
