@@ -13,6 +13,7 @@
  */
 
 import type { LookupData } from './synctexLookup'
+import { lookupLineEntry } from './lookupLine'
 import {
   THEOREM_REF_TYPES,
   REF_NUMBER_SRC,
@@ -764,11 +765,11 @@ export function buildRefResolver(lookup: LookupData, theoremMap?: Record<string,
         const lineNum = parseInt(ref.value.split('-')[0])
         if (isNaN(lineNum)) return null
         // Look up in lookup.lines
-        const entry = lookup.lines[String(lineNum)]
+        const entry = lookupLineEntry(lookup, lineNum)
         if (entry) return { page: entry.page, pdfY: entry.y }
         // Try nearby lines
         for (let off = 1; off <= 10; off++) {
-          const nearby = lookup.lines[String(lineNum + off)] || lookup.lines[String(lineNum - off)]
+          const nearby = lookupLineEntry(lookup, lineNum + off) || lookupLineEntry(lookup, lineNum - off)
           if (nearby) return { page: nearby.page, pdfY: nearby.y }
         }
         return null
@@ -806,7 +807,7 @@ export function buildRefResolver(lookup: LookupData, theoremMap?: Record<string,
           if (!appLine) return null
           // Find sections that come after the appendix boundary by page
           // We need to find the page of the appendix line first
-          const appEntry = lookup.lines[String(appLine.line)]
+          const appEntry = lookupLineEntry(lookup, appLine.line, appLine.file)
           const appPage = appEntry ? appEntry.page : Infinity
           const appSections = sections.filter(s => s.page >= appPage)
           const idx = ref.value.charCodeAt(0) - 65 // A=0, B=1

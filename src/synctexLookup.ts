@@ -5,6 +5,7 @@ import type { SourceAnchor, PdfPosition } from './synctexAnchor'
 import { onReloadSignal } from './useYjsSync'
 import { optionalJson } from './optionalJson'
 import { documentBase } from './pageSource'
+export { lookupLineEntry } from './lookupLine'
 
 export interface LookupEntry {
   page: number
@@ -28,18 +29,81 @@ export interface LookupData {
 const lookupCache = new Map<string, Promise<LookupData | null>>()
 
 /**
+ * The TeX documents of a project in their canvas page order: each texBase and
+ * its page count. The page column numbers pages globally across them; every
+ * caller of a lookup speaks those global pages.
+ */
+export type TexLayout = Array<{ texBase: string; pages: number }>
+const texLayouts = new Map<string, TexLayout>()
+
+/** Record the project's TeX documents and their page counts, as the page column lays them out. */
+export function setTexLayout(projectName: string, layout: TexLayout) {
+  const next = layout.filter(t => t?.texBase && Number.isInteger(t.pages) && t.pages >= 0)
+  const prev = texLayouts.get(projectName)
+  if (prev && prev.length === next.length && prev.every((t, i) => t.texBase === next[i].texBase && t.pages === next[i].pages)) return
+  texLayouts.set(projectName, next)
+  lookupCache.delete(projectName)
+}
+
+/**
+ * Every TeX document's own lookup, merged on the canvas's global page numbering.
+ *
+ * Each document has its own `<texBase>-lookup.json`, local pages from 1. The
+ * bare `lookup.json` is the server's alias for the *first* target only, so a
+ * second document's page asked of it was answered from the wrong document.
+ * Here each document's entries keep their own file (every key qualified
+ * `file:line`) and move to the document's place in the column (its page
+ * offset). No document is primary: they are merged in layout order.
+ */
+export function mergeTexLookups(parts: Array<{ lookup: LookupData | null; pageOffset: number }>): LookupData | null {
+  const present = parts.filter(part => part.lookup)
+  if (!present.length) return null
+  const lines: Record<string, LookupEntry> = {}
+  const inputFiles = new Set<string>()
+  let totalLines = 0
+  for (const { lookup, pageOffset } of present) {
+    const own = String(lookup!.meta?.texFile || '').replace(/^\.\//, '')
+    if (own) inputFiles.add(own)
+    for (const file of lookup!.meta?.inputFiles || []) inputFiles.add(String(file).replace(/^\.\//, ''))
+    totalLines += Number(lookup!.meta?.totalLines) || 0
+    for (const [key, entry] of Object.entries(lookup!.lines || {})) {
+      const qualified = key.includes(':') ? key : `${own}:${key}`
+      // A file two documents both input keeps the first document's place.
+      if (!(qualified in lines)) lines[qualified] = { ...entry, page: entry.page + pageOffset }
+    }
+  }
+  const first = present[0].lookup!
+  return {
+    meta: { ...first.meta, inputFiles: [...inputFiles], totalLines },
+    lines,
+  }
+}
+
+/**
  * Load lookup table for a document. Results are cached for the session;
  * concurrent callers share one fetch rather than each issuing their own.
  */
 export function loadLookup(projectName: string): Promise<LookupData | null> {
   if (!lookupCache.has(projectName)) {
-    lookupCache.set(projectName, fetch(`${documentBase(projectName)}lookup.json`)
+    const fetchLookup = (file: string) => fetch(`${documentBase(projectName)}${file}`)
       .then(resp => optionalJson<LookupData>(resp))
       .catch(() => {
-        console.warn(`[SyncTeX] Could not load lookup.json for ${projectName}`)
+        console.warn(`[SyncTeX] Could not load ${file} for ${projectName}`)
         return null
       })
-    )
+    const layout = texLayouts.get(projectName)
+    // One document: its own lookup is the bare alias, as it always was.
+    if (!layout || layout.length < 2) {
+      lookupCache.set(projectName, fetchLookup('lookup.json'))
+    } else {
+      let offset = 0
+      const parts = layout.map(target => {
+        const pageOffset = offset
+        offset += target.pages
+        return fetchLookup(`${target.texBase}-lookup.json`).then(lookup => ({ lookup, pageOffset }))
+      })
+      lookupCache.set(projectName, Promise.all(parts).then(mergeTexLookups))
+    }
   }
   return lookupCache.get(projectName)!
 }

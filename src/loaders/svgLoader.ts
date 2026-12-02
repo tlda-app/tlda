@@ -6,6 +6,7 @@ import {
 import { setActiveMacros } from '../katexMacros'
 import { extractTextFromSvgAsync } from '../TextSelectionLayer'
 import { setSvgText, svgViewBoxStore, anchorIndex, setPageUrl } from '../stores'
+import { setTexLayout } from '../synctexLookup'
 import { TARGET_WIDTH, PAGE_GAP, PDF_WIDTH, PDF_HEIGHT } from '../layoutConstants'
 import type { SvgPage, SvgDocument, TargetInfo } from './types'
 import { layoutPageBounds } from './pageLayout'
@@ -76,6 +77,8 @@ export function createSvgDocumentLayout(name: string, basePath: string, targets?
     )
   }
   const effectiveTargets = targets
+  // The lookup merges each TeX document's own table on this same page order.
+  setTexLayout(name, effectiveTargets.map(target => ({ texBase: target.name, pages: target.pages })))
   const pageBounds = layoutPageBounds(
     effectiveTargets.flatMap(target =>
       Array.from({ length: target.pages }, (_, i) => ({ width, height: heightFor(target, i) }))
