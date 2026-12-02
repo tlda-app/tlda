@@ -112,7 +112,7 @@ test('open and return through the ordinary card, with independent versions and s
     '../spatialDocumentWorld': { spatialWorldDocuments: () => [], currentSpatialDocument: () => null },
     '../placeStack': { recordPlaceDeparture() {} }, './annotation-viewer-event-ownership': { annotationViewerCanvasOwnsEvent: () => false } }, true)
   const paperLeanJump = load('../src/paperLeanJump.ts', {
-    '../shared/paper-lean-correspondence.mjs': await import('../shared/paper-lean-correspondence.mjs'),
+    '../shared/paper-lean-anchor.mjs': await import('../shared/paper-lean-anchor.mjs'),
     './htmlIframeRegistry': { htmlIframeElements: new Map() },
   })
   const { LeanReadingLinks } = load('../src/shapes/LeanReadingLinks.tsx', { ...common, './InlineDocShape': doc, './HtmlPageShape': { getHtmlHeadingY: () => undefined },

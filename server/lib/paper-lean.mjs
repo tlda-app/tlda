@@ -5,7 +5,8 @@
 // as the paper's Lean readings are.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
-import { paperLeanAnchor, paperLeanCorrespondence } from '../../shared/paper-lean-correspondence.mjs'
+import { paperLeanCorrespondence } from '../../shared/paper-lean-correspondence.mjs'
+import { paperLeanAnchor } from '../../shared/paper-lean-anchor.mjs'
 import { isCompanionPath } from '../../shared/tex-deps.mjs'
 import { leanCheckRecordPath } from '../../shared/lean-check-record.mjs'
 import { leanCodeBlockHtml } from './lean-source-page.mjs'

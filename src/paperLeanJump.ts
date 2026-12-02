@@ -1,5 +1,5 @@
 import type { Editor, TLShape, TLShapeId } from 'tldraw'
-import { paperLeanAnchor } from '../shared/paper-lean-correspondence.mjs'
+import { paperLeanAnchor } from '../shared/paper-lean-anchor.mjs'
 import { htmlIframeElements } from './htmlIframeRegistry'
 import type { LeanCheck, ReadingEntry } from './leanReading'
 
