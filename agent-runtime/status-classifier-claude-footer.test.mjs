@@ -39,3 +39,17 @@ test('a Claude pane waiting on its usage reset allows a completed turn; the menu
   assert.equal(paneAllowsCompletedTurn('claude', `${waiting}\n✻ Working… (esc to interrupt)`), false)
   assert.equal(paneAllowsCompletedTurn('claude', waiting.replace('Usage limit reached', 'Something else')), false)
 })
+
+// class-content-lead, captured 2026-12-02: a Claude that could not update itself
+// draws `✘ Auto-update failed: … · Run claude doctor` as a footer row of its own.
+// Read as footer text it kept seven idle seats at `unknown`, and none hibernated.
+test('an auto-update-failed notice under the composer is idle chrome, not input', () => {
+  const idle = pane('claude-idle-auto-update-failed')
+  assert.equal(paneAllowsCompletedTurn('claude', idle), true)
+  // Only that notice: any other row under the composer still holds.
+  // (The capture colours each word separately, so the swap is of one word.)
+  const other = idle.replace('Auto-update', 'Something')
+  assert.notEqual(other, idle)
+  assert.equal(paneAllowsCompletedTurn('claude', other), false)
+  assert.equal(paneAllowsCompletedTurn('claude', idle.replace('❯', '❯ real pending input')), false)
+})

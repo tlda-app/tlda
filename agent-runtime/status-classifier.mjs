@@ -275,12 +275,18 @@ export function composerState(harnessKind, pane = '', marker = '', { escapes = f
 // under the composer, not input.
 const CLAUDE_MODE_FOOTER_RE = /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)(?: \(shift\+tab to cycle\))?(?:\s+Now using usage credits)?(?:\s+·\s+[^\n]+?)?(?:\s+new task\? \/clear to save [\d.]+[kKmM]? tokens)?$/i
 const CLAUDE_CREDITS_HINT_RE = /^new task\? \/clear to save [\d.]+[kKmM]? tokens$/
+// A Claude that cannot update itself says so in a footer row of its own:
+// `✘ Auto-update failed: no write permission to npm prefix · Run claude doctor`
+// (measured 2026-12-02 on seven idle seats). It is a notice about the install,
+// not input; counted as footer text it kept every such seat from reading idle.
+const CLAUDE_FOOTER_NOTICE_RE = /^✘ Auto-update failed: [^\n]+$/
 // Stopped at its usage limit, Claude waits for the reset with two notice lines
 // above the mode footer (measured 2026-11-09). Its turn has ended; the
 // "esc to cancel" there cancels the scheduled resume, not running work.
 const CLAUDE_USAGE_LIMIT_NOTICE_RE = /^⚠ Usage limit reached · limit resets [^\n]+$/
 const CLAUDE_USAGE_LIMIT_RESUME_RE = /^Continuing automatically at [^\n]+ · esc to cancel$/
 function claudeIdleFooter(footer) {
+  footer = footer.filter(line => !CLAUDE_FOOTER_NOTICE_RE.test(line))
   if (footer.length >= 3 && CLAUDE_USAGE_LIMIT_NOTICE_RE.test(footer[0]) && CLAUDE_USAGE_LIMIT_RESUME_RE.test(footer[1])) {
     footer = footer.slice(2)
   }

@@ -167,6 +167,21 @@ test('data-flow and derived-from bookkeeping inside a turn leave its completion 
     h => h.end(), h => h.duration()]), true)
 })
 
+// ode-target-checker, 2026-12-02: five enqueues from the session's first
+// minutes were never dequeued, and the transcript holds no SessionStart record
+// to clear them, so every later turn read as having pending input and the seat
+// never read idle. Queued input is served before a new prompt opens a turn.
+test('an enqueue older than a later prompt is not pending; one during the turn still is', () => {
+  const stamp = iso => ({ timestamp: iso })
+  const prompt = { type: 'user', uuid: 'user-a', parentUuid: 'prior', message: { content: [{ type: 'text', text: 'work' }] }, timestamp: '2026-12-01T21:24:32.365Z' }
+  const end = { type: 'assistant', uuid: 'answer', parentUuid: 'user-a', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] }, timestamp: '2026-12-01T21:25:53.428Z' }
+  const duration = { type: 'system', subtype: 'turn_duration', uuid: 'duration', parentUuid: 'answer', timestamp: '2026-12-01T21:25:53.519Z' }
+  const stale = [{ type: 'queue-operation', operation: 'enqueue', ...stamp('2026-11-30T08:07:24.369Z') }, { type: 'queue-operation', operation: 'enqueue', ...stamp('2026-11-30T08:09:03.378Z') }]
+  assert.equal(completedAtEnd([...stale, prompt, end, duration]), true)
+  const during = { type: 'queue-operation', operation: 'enqueue', ...stamp('2026-12-01T21:25:00.000Z') }
+  assert.equal(completedAtEnd([...stale, prompt, during, end, duration]), false, 'input queued during the turn is still waiting')
+})
+
 test('a record written before its parent still lets the turn close once the parent arrives', () => {
   assert.equal(completedAtEnd([h => h.start(),
     { type: 'attachment', uuid: 'late-child', parentUuid: 'early-parent' },

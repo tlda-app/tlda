@@ -84,6 +84,13 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
   const blocks = Array.isArray(content) ? content : typeof content === 'string' ? [{ type: 'text' }] : []
   const results = blocks.filter(block => block?.type === 'tool_result')
   if (record.type === 'user' && results.length === 0 && id(record.uuid)) {
+    // Queued input is served before a new prompt opens a turn, so an enqueue
+    // older than this prompt is not still waiting. Without a SessionStart
+    // record to clear them (ode-target-checker, 2026-12-02: five enqueues from
+    // its first minutes, none dequeued), stale enqueues held every later turn
+    // open as pending input, and the seat never read idle.
+    const promptAtMs = Date.parse(record.timestamp)
+    if (Number.isFinite(promptAtMs)) state.queue = state.queue.filter(atMs => atMs >= promptAtMs)
     state.turnId = record.uuid
     state.records = new Set([record.uuid])
     state.awaited = new Set()
