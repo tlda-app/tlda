@@ -1,5 +1,5 @@
 import { ReaderLoadingScreen } from './ReaderLoadingScreen'
-import { PAGE_SVG } from './highlighterSnap'
+import { PAGE_SVG } from './pageSvg'
 import { useMemo, useEffect, useRef, useState, useCallback, useContext, createContext, useSyncExternalStore, Component } from 'react'
 import type { ReactNode, ErrorInfo } from 'react'
 import { createPortal } from 'react-dom'

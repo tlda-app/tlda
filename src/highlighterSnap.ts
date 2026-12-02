@@ -10,6 +10,7 @@
  * The stroke itself is unchanged — it stays as a freehand highlight.
  */
 
+import { PAGE_SVG } from './pageSvg'
 import { createShapeId, type Editor, type TLShapeId, type TLViewportId } from 'tldraw'
 import { canvasToPdf } from './synctexAnchor'
 import { STORE_HTTP } from './activeConfig'
@@ -87,9 +88,7 @@ function anchoredSourceLines(sourceLines: SourceLine[]): AnchoredSourceLine[] {
  * Attempt to extract text under a highlight shape and attach as metadata.
  * Call this after a highlight stroke is completed.
  */
-// The page's own SVG. A page shape also holds chrome with its own icons (the
-// download button, 24×24 and textless), which comes first in the DOM.
-export const PAGE_SVG = '.svg-page-content svg'
+export { PAGE_SVG }
 
 export function snapHighlighterToText(editor: Editor, shapeId: string, projectName?: string, targets?: TargetInfo[]) {
   try {
