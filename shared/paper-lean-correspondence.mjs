@@ -297,7 +297,10 @@ export function paperLeanCorrespondence({ targets, companions, records = new Map
         : null
       const entry = { path: companion.file, startLine: block.startLine, endLine: block.endLine, part: block.part || null,
         kind: main?.kind || 'none', name: main?.name || null, declarations: inBlock.map(d => d.name),
-        source: lines.slice(block.startLine - 1, block.endLine).join('\n'), check,
+        source: lines.slice(block.startLine - 1, block.endLine).join('\n'),
+        // The main declaration alone, with the docstring just above it.
+        declaration: main ? { line: docStart(lines, main.line), text: lines.slice(docStart(lines, main.line) - 1, main.endLine).join('\n').trimEnd() } : null,
+        check,
         fields: inBlock.filter(d => d.kind === 'structure').flatMap(d => structureFields(companion.content, d).map(f => ({ ...f, structure: d.name }))) }
       if (!leanByItem.has(key(item))) leanByItem.set(key(item), [])
       leanByItem.get(key(item)).push(entry)
@@ -398,4 +401,13 @@ function leanDoc(content, line) {
   if (i < 0 || line - 2 - i > 40) return null
   doc.unshift(lines[i])
   return doc.join(' ').replace(/\/--|-\//g, '').replace(/\s+/g, ' ').trim() || null
+}
+
+// The first line of the docstring directly above a declaration, or the
+// declaration's own line.
+function docStart(lines, line) {
+  let i = line - 2
+  if (i < 0 || !/-\/\s*$/.test(lines[i]) && !/^\s*\/--/.test(lines[i])) return line
+  while (i >= 0 && !/^\s*\/--/.test(lines[i])) i--
+  return i >= 0 && line - 2 - i <= 40 ? i + 1 : line
 }

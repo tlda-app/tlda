@@ -19,6 +19,7 @@ import { isDeckWritingShape } from './loaders/deckWriting'
 import { anchorShape } from './anchorCluster'
 import { snapHighlighterToText, restoreHighlightsFromShapes, showSourceContextCardForShape } from './highlighterSnap'
 import { snapHtmlHighlightToText } from './htmlSelection'
+import { placeBesidePaper } from './loaders/besidePaper'
 import { yankHighlightSource } from './highlightYank'
 import { log } from './logger'
 import { processHighlightFeedback } from './highlightFeedback'
@@ -644,6 +645,9 @@ async function refreshSvgProjectParts(editor: Editor, document: SvgDocument) {
     const pageInfos = await res.json()
     if (!Array.isArray(pageInfos) || pageInfos.length === 0) return
     const partsDoc = createHtmlDocumentFromPageInfo(partsName, basePath, pageInfos, { reuseDefaultPage: false })
+    // The paper's Lean is read beside the paper, on the paper's own page.
+    const paperShape = document.pages[0] ? editor.getShape(document.pages[0].shapeId) : undefined
+    partsDoc.pages = placeBesidePaper(partsDoc.pages, document.pages, paperShape ? String(paperShape.parentId) : null)
     document.partPages = partsDoc.pages
     createHtmlShapes(editor, { ...document, name: partsName, pages: partsDoc.pages, format: 'html' }, { reuseDefaultPage: false })
   } catch (e) {

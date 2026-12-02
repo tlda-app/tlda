@@ -2762,8 +2762,12 @@ async function compileLatexTargets({ name, ctx, status, mainFiles, srcDir, outDi
   // Every target's theorem and source maps are published: the paper beside
   // its Lean, ordered from the primary target's body results.
   if (readingInput && sourceRevision) {
-    try { await writePaperLean({ name, srcDir, outDir, mainFiles, sourceRevision, readingInput, readAcceptedReadings, log: ctx.addLog }) }
-    catch (error) { ctx.addLog(`Paper ⇄ Lean unavailable: ${error.message}`) }
+    try {
+      await writePaperLean({ name, srcDir, outDir, mainFiles, sourceRevision, readingInput, readAcceptedReadings, log: ctx.addLog })
+      // Its document is one of the paper's parts: list it with them.
+      const { buildProjectPartsView } = await import('./project-parts-build.mjs')
+      await buildProjectPartsView(name)
+    } catch (error) { ctx.addLog(`Paper ⇄ Lean unavailable: ${error.message}`) }
   }
 
   // Reorder targetMeta back into declared (reading) order — the loop

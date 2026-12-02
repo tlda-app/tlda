@@ -309,7 +309,6 @@ function useSignalInit(projectName: string) {
 export { INLINE_ASSETS } from './inlineAssets'
 import { INLINE_ASSETS } from './inlineAssets'
 import { endEditingOnFramePointerDown } from './outside-pointerdown'
-import { PaperLeanToggle } from './PaperLeanMode'
 
 export interface SvgDocumentEditorProps {
   document: SvgDocument
@@ -1396,7 +1395,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
       )}
       <div className="build-pills-row">
         <PresentationModeSwitch document={document} />
-        {(document.format ?? 'svg') === 'svg' && <PaperLeanToggle document={document} editor={editorRef.current} />}
         {showOfflineBadge && (
           <span className="sync-offline-badge" title="Connection lost — signals and sync paused">⚡ offline</span>
         )}
