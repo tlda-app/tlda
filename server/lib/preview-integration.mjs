@@ -398,7 +398,8 @@ const PREVIEW_APP_NAME = 'tlda preview'
 function previewWebManifest() {
   return { name: PREVIEW_APP_NAME, short_name: PREVIEW_APP_NAME, start_url: './static/', scope: './', display: 'standalone',
     background_color: '#d2dfe3', theme_color: '#d2dfe3',
-    icons: [{ src: 'tlda-icon-192.png', sizes: '192x192', type: 'image/png' }, { src: 'tlda-icon-512.png', sizes: '512x512', type: 'image/png' }] }
+    icons: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' }, { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: 'icon-512-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }] }
 }
 
 /**

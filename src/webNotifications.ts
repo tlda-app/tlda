@@ -85,7 +85,7 @@ export function showWebNotification(
   if (typeof ctor !== 'function') return 'unsupported'
   const { title, body } = notificationContentFor(item)
   try {
-    const note = new ctor(title, { body, tag: item.id, icon: '/tlda-icon-192.png' })
+    const note = new ctor(title, { body, tag: item.id, icon: '/icon-192.png' })
     note.onclick = () => {
       try {
         if (opts.focus) opts.focus()

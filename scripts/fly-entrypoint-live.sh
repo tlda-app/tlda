@@ -63,8 +63,8 @@ DEPLOYMENT_DIR="/app/config/deployments/$TLDA_DEPLOYMENT"
 # Static files this deployment serves in place of the ones in dist/ — the icon
 # set and the web manifest, so the class sites carry their own mark rather than
 # tlda's. The built dist/ is one artifact shared by every deployment, and the
-# names it serves (tlda-mark.svg, apple-touch-icon.png, tlda-icon-{192,512}.png,
-# manifest.webmanifest) are written into index.html at build time, so an
+# names it serves (tlda-mark.svg, apple-touch-icon.png, icon-192.png, icon-512.png,
+# icon-512-maskable.png, manifest.webmanifest) are written into index.html at build time, so an
 # override replaces the file rather than adding a name.
 #
 # A deployment with no dist-overrides/ directory is left exactly as built.
