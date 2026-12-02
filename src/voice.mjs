@@ -45,6 +45,7 @@ function setActiveTextarea(textarea) {
 }
 function markVoiceResult() {
   _lastResultTime = Date.now()
+  _speechHeardAt = null
   _voiceFrames.results += 1
   renderPendingSpeech()
 }
@@ -1706,10 +1707,12 @@ function voiceStatusLabel() {
   if (_backend === 'deepgram' && !voiceCanReportRawAudioFlowing()) return 'buffered'
   // Everything above is a readiness claim from our own side: socket up, bridge says
   // connected, gate open. All of it can stay true while Deepgram silently stops
-  // answering. So one end-to-end check the readiness terms cannot give — he is audibly
-  // talking and nothing has come back for a long time. Gated on mic level so ordinary
-  // silence never trips it, and held at 2x the flowing window so it can't flutter.
-  if (_micAudible && _lastResultTime && Date.now() - _lastResultTime > AUDIO_FLOWING_MS * 2) return 'reconnecting'
+  // answering. So one end-to-end check the readiness terms cannot give: the
+  // recognizer itself heard speech (speech_started) and no text has come back.
+  // Mic level used to stand in for that, and noise (the bath, 2026-12-02) read as
+  // "reconnecting" for minutes with the socket and recognizer fine. It says only
+  // what is known: no text yet. "reconnecting" is for a socket that is down.
+  if (noTextYetSeconds() !== null) return 'awaiting'
   const silentExternalWarning = currentExternalMicSilentWarning()
   if (silentExternalWarning) return silentExternalWarning.statusWord
   return receivingRecently() ? 'speaking' : 'mic live'
@@ -1733,7 +1736,18 @@ let _backlogSince = null
 let _lostSpeech = null
 let _voiceCauseExpanded = false
 let _lastLoggedCause = null
-const NOT_LIVE_WORDS = new Set(['mic dead', 'buffered', 'reconnecting', 'on pause'])
+const NOT_LIVE_WORDS = new Set(['mic dead', 'buffered', 'reconnecting', 'on pause', 'awaiting'])
+// When the recognizer last heard speech that has not yet produced text.
+let _speechHeardAt = null
+const NO_TEXT_YET_AFTER_MS = 8000
+
+// Seconds since the recognizer heard speech with no text back, once past the
+// threshold; null otherwise.
+function noTextYetSeconds(now = Date.now()) {
+  if (!_recording || _backend !== 'deepgram' || !_speechHeardAt || !_deepgramRelayConnected) return null
+  const ms = now - _speechHeardAt
+  return ms >= NO_TEXT_YET_AFTER_MS ? Math.round(ms / 1000) : null
+}
 
 function noteVoiceEvent(what) {
   _voiceEvents.push({ at: Date.now(), what })
@@ -1779,10 +1793,8 @@ function voiceCause(now = Date.now()) {
     if (_deepgramReadyEpoch !== _speechEpoch) return `waiting for the recognizer to accept audio${queuedText}`
     return `holding speech${queuedText}`
   }
-  if (word === 'reconnecting') {
-    if (_micAudible && _lastResultTime) return `recognizer silent for ${Math.round((now - _lastResultTime) / 1000)} s while you speak`
-    return `recognizer ${_deepgramRecognizerStatus || 'not ready'}${queuedText}`
-  }
+  if (word === 'awaiting') return `no text yet for ${noTextYetSeconds(now)} s since the recognizer heard speech`
+  if (word === 'reconnecting') return `recognizer ${_deepgramRecognizerStatus || 'not ready'}${queuedText}`
   return null
 }
 
@@ -3772,10 +3784,12 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       // that happens to be a suffix of the last one — from being swallowed.
       releaseSubmittedCarry('speech started')
       vlog('speech started')
+      _speechHeardAt ??= Date.now()
       return
     }
 
     if (msg.type === 'utterance_end') {
+      _speechHeardAt = null
       _dgIgnoreUntilUtteranceEnd = false
       _dgIgnoredSubmittedText = null
       // THE CARRY IS DELIBERATELY NOT RELEASED HERE, and this line is the bug
@@ -5083,6 +5097,7 @@ function startRecording() {
 
 function stopRecording() {
   _micPausedForBackground = false
+  _speechHeardAt = null
   _lostSpeech = null
   _voiceInputFallbackNote = null
   if (_recordingTranscripts.size) recordingTranscriptError('Voice transcription stopped before the sticky was wrapped.')
@@ -5532,6 +5547,8 @@ export const __test = {
   reconcileUpstream() { reconcileUpstream() },
   upstreamPaused() { return _dgUpstreamPaused },
   micPausedForTap() { return _micPausedForBackground },
+  speechHeardAt(ms) { _speechHeardAt = ms },
+  setMicAudible(value, lastResultAgoMs = null) { _micAudible = !!value; if (lastResultAgoMs !== null) _lastResultTime = Date.now() - lastResultAgoMs },
   cause() { return voiceCause() },
   causeDetails() { return voiceCauseDetails() },
   tick() { runVoiceLivenessWatchdog() },
@@ -5573,6 +5590,7 @@ export const __test = {
     _deepgramReadyEpoch = null
     _deepgramHardFailure = null
     _micPausedForBackground = false
+    _speechHeardAt = null
     _voiceInputFallbackNote = null
     _sessionVoiceInput = ''
     _voiceEvents.length = 0

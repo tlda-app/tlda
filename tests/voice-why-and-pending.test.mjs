@@ -221,3 +221,29 @@ test('a refused mic request names the refusal, never a bare "dead"', async () =>
   mockPermissionState = 'granted'
   __test.resetForVoiceTest()
 })
+
+// The bath, 2026-12-02: noise kept the mic level audible with nothing to
+// transcribe, and the status read "reconnecting" ("recognizer silent for 117 s
+// while you speak") with the socket and recognizer fine.
+test('noise with nothing heard by the recognizer is not "reconnecting"', async () => {
+  recordingWithRelay()
+  __test.setMicAudible(true, 120_000)
+  __test.tick()
+  assert.notEqual(__test.statusLabel(), 'reconnecting')
+  assert.notEqual(__test.statusLabel(), 'awaiting')
+  __test.resetForVoiceTest()
+})
+
+test('speech the recognizer heard with no text back reads "awaiting": no text yet, for how long', async () => {
+  recordingWithRelay()
+  __test.speechHeardAt(Date.now() - 4_000)
+  assert.notEqual(__test.statusLabel(), 'awaiting', 'a short wait is normal')
+  __test.speechHeardAt(Date.now() - 10_000)
+  __test.tick()
+  assert.equal(__test.statusLabel(), 'awaiting')
+  assert.equal(__test.statusLabel().length, 8)
+  assert.equal(__test.cause(), 'no text yet for 10 s since the recognizer heard speech')
+  __test.markVoiceResult()
+  assert.notEqual(__test.statusLabel(), 'awaiting', 'text arrived')
+  __test.resetForVoiceTest()
+})
