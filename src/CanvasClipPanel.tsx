@@ -161,6 +161,21 @@ interface CanvasClipPanelProps {
   children?: React.ReactNode
 }
 
+/**
+ * Where a clip panel's frame sits on the page. Every coordinate conversion in
+ * its viewport reads this (refreshViewportFrame), so it runs on pointer moves,
+ * guides and interaction frames. A full-viewport panel (the HUD) is at the
+ * origin by definition: reading its rect returned a number nobody used and
+ * forced a layout whenever the page was dirty, which made this a top-5
+ * main-thread hot spot in Skip's browser profiles (Dec 2: 19 s of long tasks,
+ * led 259).
+ */
+export function clipPanelFrame(panel: Element | null | undefined, fullViewport: boolean) {
+  if (fullViewport) return { x: 0, y: 0, scale: 1 }
+  const rect = panel?.getBoundingClientRect()
+  return { x: rect?.left ?? 0, y: rect?.top ?? 0, scale: 1 }
+}
+
 export function CanvasClipPanel({
   mainEditor,
   bounds,
@@ -386,14 +401,7 @@ export function CanvasClipPanel({
     if (!wmSurface) return
     const frameLayerId = viewportFrameLayerId(viewportId as TLViewportId)
     const coordinateLayerId = viewportCoordinateLayerId(viewportId as TLViewportId)
-    const readFrame = () => {
-      const currentRect = panelRef.current?.getBoundingClientRect()
-      return {
-        x: fullViewport ? 0 : currentRect?.left ?? 0,
-        y: fullViewport ? 0 : currentRect?.top ?? 0,
-        scale: 1,
-      }
-    }
+    const readFrame = () => clipPanelFrame(panelRef.current, fullViewport)
     ensureViewLayer(wmSurface.wm, frameLayerId, {
       parent: wmSurface.wm.rootLayerId,
       policy: { x: 'pin', y: 'pin', zoom: 'lock' },
