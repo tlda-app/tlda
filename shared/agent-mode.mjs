@@ -340,6 +340,11 @@ export function classifyTool(toolName, toolInput = {}) {
 // A name-based list could never get these right, which is the whole reason the
 // classification is per-call.
 function conditionalClass(short, toolInput) {
+  if (short === 'tex_outline') {
+    return ['open', 'preview'].includes(toolInput?.action) && (!toolInput.output || toolInput.output === 'context')
+      ? { class: 'read', why: 'reads or previews a TeX outline in context' }
+      : { class: 'write', why: 'writes a draft or commits a TeX outline' }
+  }
   if (short === 'inbox') {
     // The default read acknowledges the messages it returns, and `drain` also
     // writes a file. Only the non-acking views and an explicit peek are reads.

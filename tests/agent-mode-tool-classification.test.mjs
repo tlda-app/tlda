@@ -105,6 +105,14 @@ test('every classification is one of the three recognised values', () => {
   }
 })
 
+test('TeX outline reads, file output and commits receive their actual mutation class', () => {
+  const classify = input => classifyTool('mcp__tlda__tex_outline', input).class
+  assert.equal(classify({ action: 'open' }), 'read')
+  assert.equal(classify({ action: 'preview', draft: 'outline.md' }), 'read')
+  assert.equal(classify({ action: 'open', output: 'outline.md' }), 'write')
+  assert.equal(classify({ action: 'commit', draft: 'outline.md' }), 'write')
+})
+
 test('an unclassified tool denies rather than defaulting to allowed', () => {
   // The fail-closed property, asserted directly: this is what protects a newly
   // added tool that nobody classified.

@@ -21,6 +21,22 @@ export const SOURCE_TOOL = {
         required: ['project'],
       },
     };
+export const TEX_OUTLINE_TOOL = {
+  name: 'tex_outline',
+  mutates: 'conditional',
+  description: 'Open a revision-pinned TeX outline as editable Markdown. Use output to write it to a local file, edit that file, then preview or commit with draft set to its path. A .locked line accepts structural moves; remove .locked to edit its text. A stale commit returns 409.',
+  inputSchema: { type: 'object', required: ['action'], properties: {
+    action: { type: 'string', enum: ['open', 'preview', 'commit'] },
+    project: { type: 'string', description: 'Project to open; recorded in the draft.' },
+    file: { type: 'string', description: 'Project-relative .tex source to open.' },
+    section: { type: 'string', description: 'Exact heading title, label, or 1-based section index. Omit for the whole file.' },
+    depth: { type: 'integer', minimum: 1, maximum: 4, description: '1 headings, 2 named blocks, 3 paragraph leads, 4 sentences, displays and footnotes. Defaults to 4 for a section, 3 for a file.' },
+    lock: { type: 'string', enum: ['moves', 'none'], description: 'Existing lines default to moves-only.' },
+    draft: { type: 'string', description: 'Local outline file to preview or commit.' },
+    markdown: { type: 'string', description: 'Complete draft including frontmatter, as an alternative to a file path.' },
+    allowLockedEdit: { type: 'boolean', description: 'Explicitly allow text edits on lines still marked .locked.' },
+  } },
+}
 export const VIEW_TOOL = {
       name: 'view',
       mutates: 'conditional',

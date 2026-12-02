@@ -71,7 +71,8 @@ import { uploadBufferToServer, uploadFileToServer } from '../shared/chat-file-pr
 import { sha256Buffer } from '../shared/inbox-reference-materialization.mjs'
 import { pendingViewsFor, startViewPreparation } from './lib/view-result.mjs'
 import { createDocumentReader } from './lib/document-reader.mjs'
-import { ATTEND_TOOL, REHEARSE_TOOL, SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
+import { ATTEND_TOOL, REHEARSE_TOOL, SOURCE_TOOL, TEX_OUTLINE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
+import { requestTexOutline } from '../cli/lib/tex-outline.mjs'
 import { createDeckRehearsal } from './lib/deck-rehearsal.mjs'
 import { withOutputOption, withToolOutput } from './lib/tool-output.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
@@ -2018,6 +2019,7 @@ const listTools = () => ({
       },
     },
     SOURCE_TOOL,
+    TEX_OUTLINE_TOOL,
     {
       name: 'annotations',
       mutates: 'no',
@@ -2510,6 +2512,15 @@ const handleToolWithOutput = withToolOutput(async (request) => {
 
 
   if (name === 'ref') return documentReader.readSource(args);
+  if (name === 'tex_outline') {
+    try {
+      const result = await requestTexOutline({ ...args, editedBy: activeAgentId() || process.env.FLEET_ID },
+        (method, path, body) => _tldaFetch(path, { method, body, server: TLDA_SERVER, token: TLDA_TOKEN }))
+      return { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result, null, 2) }], isError: result?.ok === false }
+    } catch (error) {
+      return { content: [{ type: 'text', text: error.message }], isError: true }
+    }
+  }
 
   if (name === 'screenshot') {
     const projectName = args?.project;

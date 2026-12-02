@@ -63,6 +63,8 @@ import { normalizeBuildTimings } from '../lib/build-timings.mjs'
 import { outlineForRegion, regionFromSpan, regionOffsetsFromSpan, structuralLeaves, displayParts, summandSpans, proseParts } from '../lib/outline/outline.mjs'
 import { buildModel, assertRoundTrip, emitModelMarkdown, parseEditedOutline, check as checkOutlineEdit, render as renderOutline, openedEdit, checkOpenedEdit } from '../lib/outline/model.mjs'
 import { checkLabelInsert } from '../lib/outline/label-insert.mjs'
+import { formatEditableTexOutline, previewTexOutlineEdits } from '../../shared/tex-outline.mjs'
+import { formatTexOutlineFile, readTexOutlineFile, validateTexPath } from '../../shared/tex-outline-file.mjs'
 import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
 import { inventoryPublicationHalves, inventoryRenderedDocuments } from '../lib/publication-inventory.mjs'
@@ -2562,11 +2564,53 @@ async function rederiveAfterSubmit(name, slug, base, submitted, edit) {
   }
 }
 
-async function submitOpenedFile(req, name, path, content, expectedRevision) {
+async function submitOpenedFile(req, name, path, content, expectedRevision, editedBy) {
   const daemon = req.app?.locals?.sourceRoomDaemon
   if (!daemon?.submitFiles) throw Object.assign(new Error('source-room Git submission is not configured'), { status: 503 })
-  return daemon.submitFiles(name, { files: [{ path, content, encoding: 'utf8' }], expectedRevision })
+  return daemon.submitFiles(name, { files: [{ path, content, encoding: 'utf8' }], expectedRevision, ...(editedBy && { editedBy }) })
 }
+
+router.get('/:name/tex-outline', requireRead, async (req, res) => {
+  const { name: project } = req.params
+  const { file, section = null, lock = 'moves' } = req.query
+  const depth = Number(req.query.depth ?? (section ? 4 : 3))
+  try {
+    validateTexPath(file)
+    if (section !== null && typeof section !== 'string') throw new Error('Expected a single section selector')
+    const git = await (await sourceLifecycleStore(project)).gitRepository()
+    const expectedRevision = await git.head(project)
+    if (!expectedRevision) return res.status(404).json({ error: project + ' has no accepted source revision' })
+    const text = await readAcceptedText(project, expectedRevision, file)
+    const meta = { project, file, expectedRevision, section, depth, lock }
+    const markdown = formatTexOutlineFile(meta, formatEditableTexOutline(text, meta))
+    return res.set('Cache-Control', 'no-store').json({ markdown, expectedRevision })
+  } catch (error) {
+    return res.status(error.status || 400).json({ error: error.message })
+  }
+})
+
+function texOutlineEdit(commit) {
+  return async (req, res) => {
+    const { name } = req.params
+    try {
+      const { markdown: draft, allowLockedEdit = false, editedBy } = req.body || {}
+      if (typeof draft !== 'string' || typeof allowLockedEdit !== 'boolean') throw new Error('Expected outline Markdown and a boolean allowLockedEdit')
+      const { meta, markdown } = readTexOutlineFile(draft)
+      if (meta.project !== name) throw new Error('Draft belongs to project ' + meta.project + ', request names ' + name)
+      const source = await readAcceptedText(name, meta.expectedRevision, meta.file)
+      const { nextSource, ...preview } = previewTexOutlineEdits({ ...meta, baseSource: source, editedOutlineMarkdown: markdown, allowLockedEdit })
+      const answer = { ...preview, expectedRevision: meta.expectedRevision }
+      if (!preview.ok) return res.status(422).json({ ...answer, written: false, error: [...preview.errors, ...preview.lockViolations.map(c => 'Locked text changed on #' + c.id)].join('\n') })
+      if (!commit) return res.json({ ...answer, written: false })
+      const submitted = await submitOpenedFile(req, name, meta.file, nextSource, meta.expectedRevision, editedBy)
+      return res.status(submitted.status).json({ ...answer, ...submitted.body })
+    } catch (error) {
+      return res.status(error.status || 400).json({ error: error.message, written: false })
+    }
+  }
+}
+router.post('/:name/tex-outline/preview', requireRead, texOutlineEdit(false))
+router.post('/:name/tex-outline/commit', requireOperatorWrite, texOutlineEdit(true))
 
 router.post('/:name/outline-apply', requireOperatorWrite, async (req, res) => {
   const name = req.params.name

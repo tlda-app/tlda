@@ -122,6 +122,7 @@ const TOP_LEVEL_COMMANDS = [
   ['project', 'work on a project'],
   ['book', 'link a Quarto book or locate an item source directory'],
   ['deck-outline', 'check out, apply or move within a materialized deck outline'],
+  ['outline', 'open, preview or commit a TeX outline file'],
   ['classroom', 'set up classroom courses and assignments'],
   ['server', 'run/manage the tlda server'],
   ['daemon', 'fleet daemon (source watch + activity)'],
@@ -9274,6 +9275,11 @@ async function main() {
         else await finishCliOperation('build', cmdBuild)
         break
       case 'classroom': await cmdClassroom(); break
+      case 'outline': {
+        const { runOutlineCli } = await import('./lib/tex-outline.mjs')
+        await runOutlineCli(args.slice(1), api)
+        break
+      }
       case 'deck-outline': {
         const { runDeckOutlineCli } = await import('../bin/tlda-deck-outline.mjs')
         const code = await runDeckOutlineCli(args.slice(1))

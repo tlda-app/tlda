@@ -26,6 +26,7 @@ export const TOOL_MUTATION_CLASS = Object.freeze({
   screenshot: 'yes',          // signals the human's browser, uploads a PNG, posts a chat message
   note: 'yes',
   ref: 'no',                  // explicitly read-only, project- and version-aware
+  tex_outline: 'conditional',
   annotations: 'no',
   reply_note: 'yes',
   delete: 'yes',
