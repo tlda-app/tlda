@@ -352,7 +352,7 @@ export async function runServedPublish(argv) {
         git(target, 'commit', '-m', `Post served ${project}`)
         execFileSync('git', ['-C', target, '-c', 'http.postBuffer=524288000', 'push', remote, `HEAD:${ref}`], { stdio: 'inherit' })
         phase('commit+push')
-        console.log(`Posted ${project} via ${remote}`)
+        console.log(`Pushed ${project} via ${remote}; not live until its Pages deploy is checked`)
       }
     }
   } finally {

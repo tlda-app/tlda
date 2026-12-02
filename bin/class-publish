@@ -64,4 +64,27 @@ set -- "$COURSE" "$REMOTE" "$APP/bin/class-publish-spec.mjs" --index "$INDEX"
 [ -z "$STAGE" ] || set -- "$@" "$STAGE"
 [ -z "$REFRESH" ] || set -- "$@" --refresh "$REFRESH"
 [ -z "$APP_LINKS" ] || set -- "$@" "$APP_LINKS"
+# A push is not a post. A real run notes the destination branch's head first;
+# if class_publish moves it, the GitHub Pages deploy of the new head must
+# succeed and the changed pages must serve the pushed bytes before this says
+# LIVE. Anything else exits non-zero with NOT LIVE and the run's address.
+if [ -n "$DRY$STAGE" ]; then
+  class_publish "$@"
+  exit 0
+fi
+DEST=$(python3 "$COURSE/bin/resolve-publish-destination.py" "$COURSE" "$REMOTE") || exit 1
+SITE=$(printf '%s\n' "$DEST" | sed -n '1p')
+PUSH_REF=$(printf '%s\n' "$DEST" | sed -n '3p')
+PUSH_URL=$(printf '%s\n' "$DEST" | sed -n '4p')
+remote_head() {
+  _line=$(git -C "$SITE" ls-remote --exit-code "$PUSH_URL" "$PUSH_REF") || return 1
+  _head=$(printf '%s\n' "$_line" | cut -f1)
+  [ -n "$_head" ] && printf '%s\n' "$_head"
+}
+BEFORE=$(remote_head) || die "cannot read $PUSH_REF at the destination before publishing; nothing published"
 class_publish "$@"
+AFTER=$(remote_head) || { echo "NOT LIVE: cannot read $PUSH_REF at the destination after publishing, so what was pushed is unknown, run (none)"; exit 1; }
+[ "$AFTER" != "$BEFORE" ] || exit 0
+git -C "$SITE" cat-file -e "$AFTER^{commit}" 2>/dev/null || git -C "$SITE" fetch --quiet "$PUSH_URL" "$PUSH_REF" \
+  || { echo "NOT LIVE: pushed $AFTER but cannot fetch it to see what changed, run (none)"; exit 1; }
+node "$APP/bin/class-publish-live.mjs" "$SITE" "$PUSH_URL" "$BEFORE" "$AFTER"
