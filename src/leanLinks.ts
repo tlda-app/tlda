@@ -1,4 +1,4 @@
-import type { Editor, TLShape, TLShapeId } from 'tldraw'
+import type { Editor, TLDefaultColorStyle, TLHighlightShape, TLShape, TLShapeId, TLShapePartial } from 'tldraw'
 import { htmlIframeElements } from './htmlIframeRegistry'
 
 // Correspondences between the paper and its Lean, made with the ordinary
@@ -17,13 +17,14 @@ import { htmlIframeElements } from './htmlIframeRegistry'
 // The link lives in each highlight's meta, so it is stored, synced and undone
 // with the highlight itself.
 
-export const LINKING_COLOR = 'blue'
+export const LINKING_COLOR: TLDefaultColorStyle = 'blue'
 const JUDGED: Record<string, LeanLink['judged']> = { green: 'match', yellow: 'not-quite', red: 'mismatch' }
-const COLOR_OF: Record<LeanLink['judged'], string> = { match: 'green', 'not-quite': 'yellow', mismatch: 'red' }
-const LAPSED_COLOR = 'grey'
+const COLOR_OF: Record<LeanLink['judged'], TLDefaultColorStyle> = { match: 'green', 'not-quite': 'yellow', mismatch: 'red' }
+const LAPSED_COLOR: TLDefaultColorStyle = 'grey'
 
 export type LeanLinkSide = 'paper' | 'lean'
-export interface LeanLink {
+// A type, not an interface: it is stored as JSON in a shape's meta.
+export type LeanLink = {
   pair: string; number: number; partner: TLShapeId; side: LeanLinkSide
   text: string; judged: 'match' | 'not-quite' | 'mismatch'; lapsed?: boolean
 }
@@ -32,6 +33,17 @@ type Meta = Record<string, any>
 const metaOf = (shape: TLShape | undefined) => (shape?.meta || {}) as Meta
 const colorOf = (shape: TLShape | undefined) => String((shape?.props as { color?: string } | undefined)?.color || '')
 export const linkOf = (shape: TLShape | undefined): LeanLink | null => (metaOf(shape).leanLink as LeanLink | undefined) || null
+
+/** Write a highlight's colour and its link (null removes it), keeping the rest of its meta. */
+function setHighlight(editor: Editor, shape: TLShape, { color, link }: { color?: TLDefaultColorStyle; link: LeanLink | null }) {
+  const { leanLink: _, ...rest } = metaOf(shape)
+  const partial: TLShapePartial<TLHighlightShape> = {
+    id: shape.id, type: 'highlight',
+    ...(color ? { props: { color } } : {}),
+    meta: link ? { ...rest, leanLink: link } : rest,
+  }
+  editor.updateShape(partial)
+}
 
 /** Which side a snapped highlight is on: a paper page, a Paper ⇄ Lean section, or neither. */
 export function sideOf(editor: Editor, shape: TLShape): LeanLinkSide | null {
@@ -60,7 +72,7 @@ export function installLeanLinks(editor: Editor) {
     write(() => {
       for (const [self, other] of [[a, b], [b, a]] as const) {
         const link: LeanLink = { pair: pairId, number, partner: other.id, side: sideOf(editor, self)!, text: String(metaOf(self).highlightText || ''), judged: 'match' }
-        editor.updateShape({ id: self.id, type: self.type, props: { color: COLOR_OF.match }, meta: { ...metaOf(self), leanLink: link } } as any)
+        setHighlight(editor, self, { color: COLOR_OF.match, link })
       }
     })
   }
@@ -74,10 +86,9 @@ export function installLeanLinks(editor: Editor) {
       if (!judged || colorOf(before) === colorOf(after)) return
       const partner = editor.getShape(link.partner)
       write(() => {
-        editor.updateShape({ id: after.id, type: after.type, meta: { ...metaOf(after), leanLink: { ...link, judged, lapsed: false, text: String(metaOf(after).highlightText || link.text) } } } as any)
+        setHighlight(editor, after, { link: { ...link, judged, lapsed: false, text: String(metaOf(after).highlightText || link.text) } })
         const other = linkOf(partner)
-        if (partner && other) editor.updateShape({ id: partner.id, type: partner.type, props: { color: colorOf(after) },
-          meta: { ...metaOf(partner), leanLink: { ...other, judged, lapsed: false, text: String(metaOf(partner).highlightText || other.text) } } } as any)
+        if (partner && other) setHighlight(editor, partner, { color: COLOR_OF[judged], link: { ...other, judged, lapsed: false, text: String(metaOf(partner).highlightText || other.text) } })
       })
       return
     }
@@ -101,8 +112,7 @@ export function installLeanLinks(editor: Editor) {
     const partner = editor.getShape(link.partner)
     if (!partner || linkOf(partner)?.pair !== link.pair) return
     // The other end goes back to waiting for a partner.
-    const { leanLink: _, ...meta } = metaOf(partner)
-    write(() => editor.updateShape({ id: partner.id, type: partner.type, props: { color: LINKING_COLOR }, meta } as any))
+    write(() => setHighlight(editor, partner, { color: LINKING_COLOR, link: null }))
   }
 
   // Hovering either end outlines the other.
@@ -155,7 +165,7 @@ export async function checkLeanLinks(editor: Editor, readSource: (file: string) 
     for (const shape of linked) {
       const link = linkOf(shape)!
       if (!lapsed.has(link.pair)) continue
-      editor.updateShape({ id: shape.id, type: shape.type, props: { color: LAPSED_COLOR }, meta: { ...metaOf(shape), leanLink: { ...link, lapsed: true } } } as any)
+      setHighlight(editor, shape, { color: LAPSED_COLOR, link: { ...link, lapsed: true } })
     }
   })
   return lapsed.size
