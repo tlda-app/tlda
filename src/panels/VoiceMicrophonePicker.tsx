@@ -65,6 +65,7 @@ export function VoiceMicrophonePicker({ browserManaged }: { browserManaged: bool
         : <div>Active input · {activeName || 'None'}</div>}
       {!browserManaged && capture.active && <div>Changes apply to the next dictation.</div>}
       {capture.savedForTabOnly && <div>Saved for this tab only.</div>}
+      {capture.fallback && <div>{capture.fallback}</div>}
       {capture.error && <div>{capture.error}</div>}
       {!browserManaged && access && <div>{access}</div>}
     </div>

@@ -1078,6 +1078,8 @@ function dotRecordingStart() {
 }
 
 function showVoiceLiveness(status, liveLabel) {
+  // Paused for a tap: no capture is expected, so there is no liveness to report.
+  if (_micPausedForBackground) return
   if (status === 'live') {
     if (_voiceHealthLabel === 'no mic input' || _voiceHealthLabel === 'connection lost' ||
         _voiceHealthLabel === 'mic stopped; restarting') {
@@ -1673,6 +1675,8 @@ function receivingRecently(now = Date.now()) {
 // cached label to agree.
 function voiceStatusLabel() {
   if (!_recording) return 'off'
+  // Eight characters, like every other status word (see voiceIndicatorState).
+  if (_micPausedForBackground) return 'on pause'
   const cached = voiceIndicatorState(true, _voiceHealthLabel)   // transient events
   const live = voiceIndicatorState(true, liveLivenessLabel())   // live chain state, recomputed now
   if (cached === 'mic dead' || live === 'mic dead') return 'mic dead'
@@ -2954,6 +2958,13 @@ let _deepgramRelayConnected = false
 let _deepgramRecognizerStatus = null // authoritative connected|idle|error from the bridge
 let _deepgramRecognizerRelay = null  // relay socket that delivered the status
 let _deepgramHardFailure = null      // explicit local nonrecoverable evidence only
+// Capture stopped because the page left the screen on a touch device, or the
+// platform refused a mic request the app made on its own: iOS ends a hidden
+// page's mic and grants it again only from a tap (Skip's iPhone, 2026-12-01:
+// an automatic restart on return was refused with NotAllowedError and read
+// "mic dead"). Recording stays on; the next tap on the mic resumes capture.
+let _micPausedForBackground = false
+const MIC_PAUSED_LABEL = 'paused — tap the mic to resume'
 // Browser device IDs are origin-local. Pin the choice for one dictation so
 // reconnecting an existing session cannot silently pick a newly saved input.
 const VOICE_INPUT_KEY = 'tlda:device-pref:voice-input'
@@ -2984,8 +2995,11 @@ export function voiceInputObservation() {
     active: track && track.readyState !== 'ended' ? { label: track.label, id: track.getSettings?.().deviceId } : null,
     savedForTabOnly: _unsavedVoiceInput !== null,
     error: _backend === 'deepgram' && _recording ? _deepgramHardFailure : null,
+    // Set while the device's default mic stands in for a saved one that is not connected.
+    fallback: _backend === 'deepgram' && _recording ? _voiceInputFallbackNote : null,
   }
 }
+let _voiceInputFallbackNote = null
 let _deepgramMicAttempt = 0          // exact owner of async mic-start publication
 let _deepgramPcmPaused = false
 let _deepgramRecoveringEpoch = null
@@ -4181,8 +4195,28 @@ function micWatchdogAction(ctxState) {
   return 'none'
 }
 
+// Stop capture and wait for a tap. Recording, the bridge and the text stay.
+function pauseMicForTap(reason) {
+  if (!_recording || _backend !== 'deepgram') return
+  stopDeepgramMic()
+  _micPausedForBackground = true
+  _deepgramHardFailure = null
+  _voiceHealthLabel = MIC_PAUSED_LABEL
+  vlog('mic paused until a tap', { reason })
+  notifyVoiceInput()
+  showRecordingHud()
+}
+
+function resumeMicFromTap() {
+  _micPausedForBackground = false
+  _voiceHealthLabel = ''
+  vlog('mic resumed by a tap')
+  startDeepgramMic()
+  showRecordingHud()
+}
+
 async function startDeepgramMic() {
-  if (_deepgramStream || !_recording) return
+  if (_deepgramStream || !_recording || _micPausedForBackground) return
 
   const requestedInput = _sessionVoiceInput
   const micAttempt = ++_deepgramMicAttempt
@@ -4192,24 +4226,52 @@ async function startDeepgramMic() {
     ...detail,
   })
 
-  try {
-    micStartPhase('get-user-media-request')
+  const openMic = async deviceId => {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true,
-        ...(requestedInput && { deviceId: { exact: requestedInput } }),
+        ...(deviceId && { deviceId: { exact: deviceId } }),
       }
     })
+    const track = deepgramMicTrack(stream)
+    if (deviceId && track?.getSettings?.()?.deviceId !== deviceId) {
+      stream.getTracks().forEach(t => t.stop())
+      throw new DOMException('Browser did not confirm the selected microphone', 'OverconstrainedError')
+    }
+    return stream
+  }
+
+  try {
+    micStartPhase('get-user-media-request')
+    let stream
+    // The saved input in use this session; empty once the default stands in.
+    let selectedInput = requestedInput
+    try {
+      stream = await openMic(requestedInput)
+    } catch (err) {
+      // A saved microphone that is not connected (a receiver unplugged, a
+      // headset off) no longer stops capture: the device's default mic stands
+      // in, as it does for every other app, and the HUD says so. The saved
+      // choice is kept and used again once that device is back. Skip's S11,
+      // 2026-12-02: every start failed with OverconstrainedError and read
+      // "mic dead" while the tablet's own dictation worked.
+      if (!requestedInput || (err?.name !== 'OverconstrainedError' && err?.name !== 'NotFoundError')) throw err
+      micStartPhase('selected-input-unavailable', { error: err.name })
+      stream = await openMic('')
+      selectedInput = ''
+      const fallbackLabel = deepgramMicTrack(stream)?.label || 'the default mic'
+      _voiceInputFallbackNote = `saved mic not connected — using ${fallbackLabel}`
+      vlog('selected microphone unavailable; using the default', { fallbackLabel })
+      showHud(_voiceInputFallbackNote, '#c8956a')
+      fadeHud(5000)
+    }
     if (micAttempt !== _deepgramMicAttempt || !_recording) {
       stream.getTracks().forEach(track => track.stop())
       return
     }
+    if (selectedInput) _voiceInputFallbackNote = null
     const resolvedTrack = deepgramMicTrack(stream)
     const resolvedSettings = resolvedTrack?.getSettings?.() || null
-    if (requestedInput && resolvedSettings?.deviceId !== requestedInput) {
-      stream.getTracks().forEach(track => track.stop())
-      throw new DOMException('Browser did not confirm the selected microphone', 'OverconstrainedError')
-    }
     _deepgramStream = stream
     _micTrackLabel = resolvedTrack?.label || null
     _micSawNonZeroPcm = false
@@ -4225,15 +4287,16 @@ async function startDeepgramMic() {
       sampleRate: resolvedSettings?.sampleRate ?? null,
       channelCount: resolvedSettings?.channelCount ?? null,
     })
-    if (requestedInput) {
+    if (selectedInput) {
       // Some routes change without ending the old track. A browser-reported
       // change away from the exact input must also stop capture.
       _checkActiveVoiceInput = () => {
-        if (_deepgramStream !== stream || resolvedTrack.getSettings?.().deviceId === requestedInput) return
-        _deepgramHardFailure = 'selected microphone unavailable'
-        _voiceHealthLabel = _deepgramHardFailure
+        if (_deepgramStream !== stream || resolvedTrack.getSettings?.().deviceId === selectedInput) return
+        // The saved mic went away mid-session: reopen, and the default
+        // stands in with a note, as at start.
+        vlog('selected microphone left mid-session; reopening')
         stopDeepgramMic()
-        showHud(_deepgramHardFailure, '#c87070')
+        startDeepgramMic()
       }
       navigator.mediaDevices.addEventListener?.('devicechange', _checkActiveVoiceInput)
     }
@@ -4245,9 +4308,14 @@ async function startDeepgramMic() {
     console.error('voice: deepgram mic access failed', err)
     const failure = await classifyMicFailure(err)
     if (micAttempt !== _deepgramMicAttempt) return
-    _deepgramHardFailure = requestedInput && failure.kind !== 'denied' &&
-      (err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError')
-      ? 'selected microphone unavailable' : failure.label
+    // NotAllowedError without a denied permission is the platform refusing a
+    // request the app made on its own (iOS outside a tap): capture waits for
+    // the next tap rather than reading as a dead mic.
+    if (err?.name === 'NotAllowedError' && failure.kind !== 'denied') {
+      pauseMicForTap('the platform refused a mic request made without a tap')
+      return
+    }
+    _deepgramHardFailure = failure.label
     notifyVoiceInput()
     _voiceHealthLabel = _deepgramHardFailure
     showHud(_deepgramHardFailure, '#c87070')
@@ -4280,6 +4348,10 @@ async function startDeepgramMic() {
     track.onended = () => {
       _voiceTransitions.record('track', 'ended')
       vlog('mic track ended — OS killed mic', { recording: _recording, backend: _backend })
+      if (typeof document !== 'undefined' && document.hidden && _recording && _backend === 'deepgram') {
+        pauseMicForTap('the OS ended the mic while the page was hidden')
+        return
+      }
       showDontSpeak('mic stopped; restarting')
       stopDeepgramMic()
       if (_recording && _backend === 'deepgram') {
@@ -4462,7 +4534,7 @@ async function startDeepgramMic() {
     // (OS killed the mic) and the bridge WS `onclose` (reconnect). The only death
     // those two miss that this heartbeat can see is a context that went "closed"
     // out from under us; that — and only that — warrants a rebuild.
-    if (action === 'rebuild' && _backend === 'deepgram') {
+    if (action === 'rebuild' && _backend === 'deepgram' && !_micPausedForBackground) {
       vlog('audio heartbeat: AudioContext closed — rebuilding mic pipeline')
       showDontSpeak('mic stopped; restarting')
       stopDeepgramMic()
@@ -4742,6 +4814,7 @@ function startRecording() {
   vlog('startRecording', { backend: _backend, recording: _recording, hasTextarea: !!_activeTextarea, hasAccumulator: !!_accumulator })
   if (_recording) return
   if (_backend === 'none') return   // no backend enabled — voice is off
+  _micPausedForBackground = false
   if (_backend === 'chrome' && !SpeechRecognition) return
   if (_backend === 'chrome' && preferredVoiceInput()) {
     showHud('Browser dictation needs System default', '#c87070')
@@ -4815,6 +4888,8 @@ function startRecording() {
 }
 
 function stopRecording() {
+  _micPausedForBackground = false
+  _voiceInputFallbackNote = null
   if (_recordingTranscripts.size) recordingTranscriptError('Voice transcription stopped before the sticky was wrapped.')
   _transcriptVoiceOwner = null
   _transcriptOnly = false
@@ -4940,6 +5015,64 @@ function sendCurrentText() {
 // --- Key Binding ---
 
 let _initialized = false
+
+function onVoiceVisibilityChange() {
+  if (document.hidden && _recognition && _recording) {
+    try { _recognition.abort() } catch { /* a recognizer that already stopped throws on abort; nothing to undo */ }
+    _recognition = null
+  }
+  // Active-tab-only: a backgrounded tab releases its upstream Deepgram session
+  // (don't stream from a tab nobody's looking at — those phantom sessions fed
+  // the storm). reconcileUpstream() sees document.hidden and sends `stop`; the
+  // AudioContext may suspend on background, so we can't rely on the audio path.
+  if (document.hidden && _recording && _backend === 'deepgram') {
+    reconcileUpstream()
+    // A phone or tablet ends a hidden page's mic and will not reopen it
+    // without a tap, so capture pauses here rather than dying later. A
+    // desktop browser keeps the mic and resumes as before.
+    if (navigator.maxTouchPoints > 0) pauseMicForTap('the page left the screen')
+    return
+  }
+  if (!document.hidden && _recording) {
+    if (_backend === 'deepgram') {
+      // Resume AudioContext if suspended (tab came back from background)
+      if (_deepgramContext?.state === 'suspended') {
+        vlog('visibilitychange: resuming AudioContext')
+        _deepgramContext.resume().catch(e => console.warn('[voice] AudioContext resume failed:', e.message))
+      }
+      if (_micPausedForBackground) {
+        showHud(MIC_PAUSED_LABEL, '#c8956a')
+        fadeHud(5000)
+      }
+      // Ensure bridge WS is up
+      if (!_deepgramRelayConnected) {
+        vlog('visibilitychange: bridge disconnected — reconnecting')
+        connectDeepgramBridge(_deepgramRelayGeneration)
+      }
+      // Foreground again → restore upstream (reconcileUpstream sends `start`).
+      reconcileUpstream()
+      return
+    }
+    // Tab became visible again — Chrome may have suspended recognition.
+    // Restart it cleanly.
+    const dying = _recognition
+    if (dying) {
+      dying.onresult = null
+      dying.onend = null
+      dying.onsoundstart = null
+      try { dying.abort() } catch { /* a recognizer that already stopped throws on abort; nothing to undo */ }
+    }
+    _recognition = null
+    if (!_recording) return
+    _setupRecognition()
+    try {
+      _recognition.start()
+    } catch (err) {
+      if (err.name !== 'InvalidStateError') throw err
+      setTimeout(() => { if (_recording) _recognition.start() }, 100)
+    }
+  }
+}
 
 export async function initVoice() {
   if (_initialized) return true
@@ -5093,55 +5226,7 @@ export async function initVoice() {
 
   // Also abort when tab goes hidden — Safari suspends recognition but
   // the callback can fire during the suspension transition.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && _recognition && _recording) {
-      try { _recognition.abort() } catch {}
-      _recognition = null
-    }
-    // Active-tab-only: a backgrounded tab releases its upstream Deepgram session
-    // (don't stream from a tab nobody's looking at — those phantom sessions fed
-    // the storm). reconcileUpstream() sees document.hidden and sends `stop`; the
-    // AudioContext may suspend on background, so we can't rely on the audio path.
-    if (document.hidden && _recording && _backend === 'deepgram') {
-      reconcileUpstream()
-      return
-    }
-    if (!document.hidden && _recording) {
-      if (_backend === 'deepgram') {
-        // Resume AudioContext if suspended (tab came back from background)
-        if (_deepgramContext?.state === 'suspended') {
-          vlog('visibilitychange: resuming AudioContext')
-          _deepgramContext.resume().catch(e => console.warn('[voice] AudioContext resume failed:', e.message))
-        }
-        // Ensure bridge WS is up
-        if (!_deepgramRelayConnected) {
-          vlog('visibilitychange: bridge disconnected — reconnecting')
-          connectDeepgramBridge(_deepgramRelayGeneration)
-        }
-        // Foreground again → restore upstream (reconcileUpstream sends `start`).
-        reconcileUpstream()
-        return
-      }
-      // Tab became visible again — Chrome may have suspended recognition.
-      // Restart it cleanly.
-      const dying = _recognition
-      if (dying) {
-        dying.onresult = null
-        dying.onend = null
-        dying.onsoundstart = null
-        try { dying.abort() } catch {}
-      }
-      _recognition = null
-      if (!_recording) return
-      _setupRecognition()
-      try {
-        _recognition.start()
-      } catch (err) {
-        if (err.name !== 'InvalidStateError') throw err
-        setTimeout(() => { if (_recording) _recognition.start() }, 100)
-      }
-    }
-  })
+  document.addEventListener('visibilitychange', onVoiceVisibilityChange)
 
   const backend = _backend === 'deepgram' ? 'deepgram-sdk' : _backend === 'whisper-stream' ? 'whisper' : 'Web Speech API'
   console.log(`voice: initialized v8 — ${backend} — BroadcastChannel: ${!!_micChannel}`)
@@ -5153,6 +5238,7 @@ export async function initVoice() {
 // --- Public controls ---
 
 export function toggleRecording() {
+  if (_recording && _micPausedForBackground) { resumeMicFromTap(); return }
   if (_recording) { stopRecording() } else { startRecording() }
 }
 
@@ -5248,6 +5334,9 @@ export const __test = {
   // What the visibilitychange handler runs when the tab is hidden or shown.
   reconcileUpstream() { reconcileUpstream() },
   upstreamPaused() { return _dgUpstreamPaused },
+  micPausedForTap() { return _micPausedForBackground },
+  visibilityChange() { onVoiceVisibilityChange() },
+  setSessionVoiceInput(id) { _sessionVoiceInput = id },
   resetForVoiceTest() {
     _voiceFrames = newVoiceFrames()
     _voiceTransitions.reset()
@@ -5276,6 +5365,9 @@ export const __test = {
     _deepgramRecognizerStatus = null
     _deepgramReadyEpoch = null
     _deepgramHardFailure = null
+    _micPausedForBackground = false
+    _voiceInputFallbackNote = null
+    _sessionVoiceInput = ''
     _lastMicFrameTime = 0
     _lastAudioChunkTime = 0
     _zeroPcmSince = null
