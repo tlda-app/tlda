@@ -210,14 +210,13 @@ test('on a touch device, leaving the screen pauses capture, and coming back does
     hidden = true
     __test.visibilityChange()
     assert.equal(__test.micPausedForTap(), true)
-    assert.equal(__test.statusLabel(), 'on pause')
+    assert.equal(__test.statusLabel(), 'paused')
     hidden = false
     __test.visibilityChange()
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.equal(requests, 1, 'no getUserMedia on return without a tap')
-    assert.equal(__test.statusLabel(), 'on pause')
+    assert.equal(__test.statusLabel(), 'paused')
     assert.notEqual(__test.statusLabel(), 'mic dead')
-    assert.equal(__test.statusLabel().length, 8)
     // The tap resumes capture, and recording was never stopped.
     toggleRecording()
     await new Promise(resolve => setTimeout(resolve, 20))
@@ -232,7 +231,7 @@ test('on a touch device, leaving the screen pauses capture, and coming back does
 })
 
 test('a mic request the platform refuses without a tap asks for a tap, not "mic dead"; a real denial still reads "mic dead"', async () => {
-  for (const [permission, expected] of [['prompt', 'on pause'], ['denied', 'mic dead']]) {
+  for (const [permission, expected] of [['prompt', 'paused'], ['denied', 'mic dead']]) {
     __test.resetForVoiceTest()
     __test.forceDeepgram()
     __test.setRecording(true)

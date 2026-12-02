@@ -1560,10 +1560,29 @@ function showHud(text, stateColor) {
   const micWarning = _recording && statusRow.dataset.voiceState === 'no sound'
     ? currentExternalMicSilentWarning()
     : null
-  if (micWarning?.detail) {
+  // The one line under the status: the mic warning, or why voice is not live.
+  // Same row, same size; the details are behind a tap (cycling through them in
+  // this line) and in the title.
+  const reason = !micWarning?.detail && _recording ? voiceReasonShort() : null
+  if (micWarning?.detail || reason) {
     const warningRow = document.createElement('div')
-    warningRow.dataset.voiceMicWarning = 'true'
-    warningRow.textContent = micWarning.detail
+    warningRow.dataset.voiceMicWarning = micWarning?.detail ? 'true' : 'false'
+    if (reason) {
+      const details = [reason, ...voiceCauseDetails().split('\n')]
+      warningRow.dataset.voiceReason = 'true'
+      warningRow.title = `${voiceCause() || reason}\n${voiceCauseDetails()}`
+      warningRow.textContent = details[_voiceCauseDetailIndex % details.length]
+      warningRow.style.pointerEvents = 'auto'
+      warningRow.style.cursor = 'pointer'
+      warningRow.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopPropagation()
+        _voiceCauseDetailIndex++
+        showRecordingHud()
+      })
+    } else {
+      warningRow.textContent = micWarning.detail
+    }
     Object.assign(warningRow.style, {
       fontSize: '9px',
       opacity: '0.78',
@@ -1692,8 +1711,8 @@ function receivingRecently(now = Date.now()) {
 // cached label to agree.
 function voiceStatusLabel() {
   if (!_recording) return 'off'
-  // Eight characters, like every other status word (see voiceIndicatorState).
-  if (_micPausedForBackground) return 'on pause'
+  // One short word in place of "mic live"; the reason goes in the line under it.
+  if (_micPausedForBackground) return 'paused'
   const cached = voiceIndicatorState(true, _voiceHealthLabel)   // transient events
   const live = voiceIndicatorState(true, liveLivenessLabel())   // live chain state, recomputed now
   if (cached === 'mic dead' || live === 'mic dead') return 'mic dead'
@@ -1712,7 +1731,7 @@ function voiceStatusLabel() {
   // Mic level used to stand in for that, and noise (the bath, 2026-12-02) read as
   // "reconnecting" for minutes with the socket and recognizer fine. It says only
   // what is known: no text yet. "reconnecting" is for a socket that is down.
-  if (noTextYetSeconds() !== null) return 'awaiting'
+  if (noTextYetSeconds() !== null) return 'waiting'
   const silentExternalWarning = currentExternalMicSilentWarning()
   if (silentExternalWarning) return silentExternalWarning.statusWord
   return receivingRecently() ? 'speaking' : 'mic live'
@@ -1721,9 +1740,10 @@ function voiceStatusLabel() {
 // --- Why voice is not live, and what has been said but not written ---
 //
 // Skip, 2026-12-02: "I have asked for more info than just 'dead'", and "a line
-// of underscores or whatever" while speech waits for text. The status word
-// stays eight characters (voiceIndicatorState); under it a cause line says why
-// in words, with times, and a tap opens the details. Speech said but not yet
+// of underscores or whatever" while speech waits for text. Skip, chat#11042877:
+// the HUD keeps its two lines. The status word replaces "mic live"; the line
+// under it gives a short reason (voiceReasonShort), and a tap steps through the
+// details in that same line. Speech said but not yet
 // written shows under the composer as underscores that grow a second at a
 // time, and speech that was dropped stays there as "~N s not transcribed".
 const VOICE_EVENTS_MAX = 12
@@ -1734,9 +1754,9 @@ let _bridgeClosedAt = null
 let _bridgeCloseCode = null
 let _backlogSince = null
 let _lostSpeech = null
-let _voiceCauseExpanded = false
+let _voiceCauseDetailIndex = 0
 let _lastLoggedCause = null
-const NOT_LIVE_WORDS = new Set(['mic dead', 'buffered', 'reconnecting', 'on pause', 'awaiting'])
+const NOT_LIVE_WORDS = new Set(['mic dead', 'buffered', 'reconnecting', 'paused', 'waiting'])
 // When the recognizer last heard speech that has not yet produced text.
 let _speechHeardAt = null
 const NO_TEXT_YET_AFTER_MS = 8000
@@ -1768,7 +1788,7 @@ function voiceCause(now = Date.now()) {
   if (!_recording) return null
   const word = voiceStatusLabel()
   if (!NOT_LIVE_WORDS.has(word)) return null
-  if (word === 'on pause') return MIC_PAUSED_LABEL
+  if (word === 'paused') return MIC_PAUSED_LABEL
   if (_backend !== 'deepgram') return _voiceHealthLabel || word
   const queued = queuedSpeechSeconds()
   const queuedText = queued >= 0.5 ? `; ${Math.round(queued)} s of speech queued${_backlogSince ? ` since ${clockTime(_backlogSince)}` : ''}` : ''
@@ -1793,7 +1813,40 @@ function voiceCause(now = Date.now()) {
     if (_deepgramReadyEpoch !== _speechEpoch) return `waiting for the recognizer to accept audio${queuedText}`
     return `holding speech${queuedText}`
   }
-  if (word === 'awaiting') return `no text yet for ${noTextYetSeconds(now)} s since the recognizer heard speech`
+  if (word === 'waiting') return `no text yet for ${noTextYetSeconds(now)} s since the recognizer heard speech`
+  if (word === 'reconnecting') return `recognizer ${_deepgramRecognizerStatus || 'not ready'}${queuedText}`
+  return null
+}
+
+// The reason on the HUD's second line: a few plain words, under 40 characters.
+// The full sentence (voiceCause) goes to the log and to the details behind a
+// tap. Skip, 2026-12-02: the HUD keeps its shape, one status line and one
+// short line under it; nothing wraps and nothing grows.
+function voiceReasonShort(now = Date.now()) {
+  if (!_recording) return null
+  const word = voiceStatusLabel()
+  if (!NOT_LIVE_WORDS.has(word)) return null
+  if (word === 'paused') return 'tap the mic to resume'
+  if (word === 'waiting') return `no text yet · ${noTextYetSeconds(now)} s`
+  if (_backend !== 'deepgram') return null
+  const queued = Math.round(queuedSpeechSeconds())
+  const queuedText = queued >= 1 ? ` · ${queued} s queued` : ''
+  if (word === 'mic dead') {
+    if (_deepgramHardFailure) return _deepgramHardFailure
+    const track = deepgramMicTrack(_deepgramStream)
+    if (!_deepgramStream || !track) return _trackEndedAt ? 'mic ended by the OS' : 'mic not open'
+    if (track.readyState === 'ended') return 'mic ended by the OS'
+    if (track.muted) return 'muted by the OS'
+    const silentFor = _lastMicFrameTime ? Math.round((now - _lastMicFrameTime) / 1000) : null
+    return silentFor !== null ? `no audio for ${silentFor} s` : 'no audio'
+  }
+  if (!_deepgramRelayConnected) return `connection lost${queuedText}`
+  if (word === 'buffered') {
+    if (deepgramWsBackpressured()) return `upload stalled${queuedText}`
+    // The handoff after every send is normal and brief: nothing to say until
+    // speech is actually queued behind it.
+    return queued >= 1 ? `starting recognizer${queuedText}` : null
+  }
   if (word === 'reconnecting') return `recognizer ${_deepgramRecognizerStatus || 'not ready'}${queuedText}`
   return null
 }
@@ -1880,24 +1933,6 @@ function showRecordingHud() {
   const lead = `${word} -> `
   const mark = activeTargetKind() === 'terminal' ? terminalMark() : null
   showHud(mark ? [lead, mark, `${who}${mode}`] : `${lead}${who}${mode}`, '#c87070')
-  const cause = voiceCause()
-  if (!cause || !_hud) return
-  const row = document.createElement('div')
-  row.dataset.voiceCause = 'true'
-  row.setAttribute('role', 'button')
-  row.tabIndex = 0
-  row.title = voiceCauseDetails()
-  Object.assign(row.style, { fontSize: '0.85em', opacity: '0.9', whiteSpace: 'pre-wrap', textAlign: 'center', pointerEvents: 'auto', cursor: 'pointer' })
-  row.textContent = _voiceCauseExpanded ? `${cause}\n${voiceCauseDetails()}` : cause
-  const toggle = event => {
-    event.preventDefault()
-    event.stopPropagation()
-    _voiceCauseExpanded = !_voiceCauseExpanded
-    showRecordingHud()
-  }
-  row.addEventListener('click', toggle)
-  row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') toggle(event) })
-  _hud.appendChild(row)
 }
 
 function hideHud() {
@@ -5553,6 +5588,7 @@ export const __test = {
   reconcileUpstream() { reconcileUpstream() },
   upstreamPaused() { return _dgUpstreamPaused },
   micPausedForTap() { return _micPausedForBackground },
+  reasonShort() { return voiceReasonShort() },
   speechHeardAt(ms) { _speechHeardAt = ms },
   setMicAudible(value, lastResultAgoMs = null) { _micAudible = !!value; if (lastResultAgoMs !== null) _lastResultTime = Date.now() - lastResultAgoMs },
   cause() { return voiceCause() },
@@ -5602,7 +5638,7 @@ export const __test = {
     _voiceEvents.length = 0
     _trackEndedAt = _trackMutedAt = _bridgeClosedAt = _bridgeCloseCode = _backlogSince = null
     _lostSpeech = null
-    _voiceCauseExpanded = false
+    _voiceCauseDetailIndex = 0
     _lastLoggedCause = null
     _lastMicFrameTime = 0
     _lastAudioChunkTime = 0

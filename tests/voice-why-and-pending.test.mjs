@@ -4,8 +4,8 @@ import { JSDOM } from 'jsdom'
 
 // Skip, 2026-12-02: "I have asked for more info than just 'dead'", and, while
 // speech waits for text, "a line of underscores or whatever". The status word
-// keeps its eight characters; a cause line under it says why, with times, and
-// a tap opens the details. Under the composer, speech said and not yet written
+// replaces "mic live" and the HUD's second line says why, briefly; a tap steps
+// through the details in that line (chat#11042877: no extra rows, no wrapping). Under the composer, speech said and not yet written
 // shows where the text will land, in the composer, and what was lost goes to
 // the log and the mic details (Skip: "ghost text", nothing else on screen).
 
@@ -200,13 +200,19 @@ test('a not-live mic says why in words, with a time, and logs the detail block',
   __test.tick()
   assert.equal(__test.statusLabel(), 'mic dead')
   assert.match(__test.cause(), /^muted by the OS since \d\d:\d\d:\d\d$/)
-  assert.match(document.querySelector('#voice-hud [data-voice-cause]')?.textContent || '', /muted by the OS since/)
+  // The HUD keeps its two lines: the status, and one short reason under it.
+  const reasonRow = () => document.querySelector('#voice-hud [data-voice-reason]')
+  assert.equal(reasonRow()?.textContent, 'muted by the OS')
+  assert.equal(reasonRow().style.whiteSpace, 'nowrap')
+  assert.equal(document.querySelectorAll('#voice-hud > div').length, 2, 'status line and reason line, nothing more')
   assert.match(__test.causeDetails(), /mic: iPhone Microphone · track live, muted · AudioContext running/)
   assert.match(__test.causeDetails(), /\d\d:\d\d:\d\d mic track muted by the OS \(iPhone Microphone\)/)
   assert.ok(__test.voiceLogs().some(line => line.includes('voice cause') && line.includes('muted by the OS')), 'the detail block is logged on the transition')
-  // A tap opens the details under the cause.
-  document.querySelector('#voice-hud [data-voice-cause]').dispatchEvent(new window.Event('click', { bubbles: true }))
-  assert.match(document.querySelector('#voice-hud [data-voice-cause]')?.textContent || '', /AudioContext running/)
+  // A tap steps through the details in the same line; the HUD does not grow.
+  reasonRow().dispatchEvent(new window.Event('click', { bubbles: true }))
+  assert.match(reasonRow()?.textContent || '', /AudioContext running/)
+  assert.equal(document.querySelectorAll('#voice-hud > div').length, 2)
+  assert.match(reasonRow()?.title || '', /muted by the OS since/)
   __test.resetForVoiceTest()
 })
 
@@ -230,20 +236,20 @@ test('noise with nothing heard by the recognizer is not "reconnecting"', async (
   __test.setMicAudible(true, 120_000)
   __test.tick()
   assert.notEqual(__test.statusLabel(), 'reconnecting')
-  assert.notEqual(__test.statusLabel(), 'awaiting')
+  assert.notEqual(__test.statusLabel(), 'waiting')
   __test.resetForVoiceTest()
 })
 
-test('speech the recognizer heard with no text back reads "awaiting": no text yet, for how long', async () => {
+test('speech the recognizer heard with no text back reads "waiting": no text yet, for how long', async () => {
   recordingWithRelay()
   __test.speechHeardAt(Date.now() - 4_000)
-  assert.notEqual(__test.statusLabel(), 'awaiting', 'a short wait is normal')
+  assert.notEqual(__test.statusLabel(), 'waiting', 'a short wait is normal')
   __test.speechHeardAt(Date.now() - 10_000)
   __test.tick()
-  assert.equal(__test.statusLabel(), 'awaiting')
-  assert.equal(__test.statusLabel().length, 8)
+  assert.equal(__test.statusLabel(), 'waiting')
   assert.equal(__test.cause(), 'no text yet for 10 s since the recognizer heard speech')
+  assert.equal(__test.reasonShort(), 'no text yet · 10 s')
   __test.markVoiceResult()
-  assert.notEqual(__test.statusLabel(), 'awaiting', 'text arrived')
+  assert.notEqual(__test.statusLabel(), 'waiting', 'text arrived')
   __test.resetForVoiceTest()
 })
