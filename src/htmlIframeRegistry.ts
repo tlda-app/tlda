@@ -86,7 +86,13 @@ export function htmlIframeLayoutReady(iframe: HTMLIFrameElement): boolean {
   // reveal deck in it (no `.reveal`, no scroll page) lays out no strip, so it
   // is ready once it has loaded.
   const doc = iframe.contentDocument
-  if (doc && !doc.querySelector('.reveal, .scroll-page')) return true
+  // A frame from another origin (the Classroom reader on the course site
+  // framing a page served by its back end) cannot be read, so its strip is not
+  // laid out from here: a deck reports its own layout by message, and anything
+  // waiting on this frame waits for the load alone. Without this a hand-in
+  // opened for marking never counted as loaded.
+  if (!doc) return true
+  if (!doc.querySelector('.reveal, .scroll-page')) return true
   const pages = doc?.querySelectorAll<HTMLElement>('.scroll-page')
   return !!pages?.length && Array.from(pages).every(page =>
     page.style.getPropertyValue('--tlda-section-top') !== '',
