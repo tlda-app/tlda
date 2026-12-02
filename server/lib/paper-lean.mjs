@@ -209,7 +209,8 @@ export function paperLeanSections(record) {
     const page = Number(pageText) || null
     const out = []
     if (index === 0) out.push(`What the body results use, beside the page it is printed on. Build ${record.revision.slice(0, 7)}.${proofCount ? ` ${proofCount} items used only in proofs are folded under the result whose proof uses them.` : ''}`, '')
-    out.push(`## Paper ⇄ Lean · ${page ? `p. ${page}` : 'no printed position'}${target !== primary ? ` · ${target}` : ''}`, '')
+    // The column already carries the title "Paper ⇄ Lean"; the heading names the page.
+    out.push(`## ${page ? `p. ${page}` : 'No printed position'}${target !== primary ? ` · ${target}` : ''}`, '')
     // Source order within one file; a label's extent can be the whole page.
     const items = byPage.get(key).sort((a, b) => a.file && a.file === b.file ? a.line - b.line : (a.clip?.yTop ?? 0) - (b.clip?.yTop ?? 0))
     for (const row of items) {
