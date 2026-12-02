@@ -104,6 +104,25 @@ export function resolveClaudeSessionBase(sessionId, { configuredAgentConfigDir =
   return { found: null, searched }
 }
 
+// Move a Claude session (its transcript and its <sid>/ folder) into another
+// config base, under the same encoded-cwd folder, so a resume there finds it.
+// Used when an agent with no lane is placed on an account: the session leaves
+// the default ~/.claude tree for that account's copy of the project's lane.
+// A move, never a copy, so exactly one transcript exists afterwards; a file
+// already at the destination is refused, not overwritten.
+export function moveClaudeSession(sessionPath, sessionId, projectsBase) {
+  const destinationDir = path.join(projectsBase, path.basename(path.dirname(sessionPath)))
+  const destination = path.join(destinationDir, `${sessionId}.jsonl`)
+  if (fs.existsSync(destination)) {
+    throw new Error(`cannot move session ${sessionId} to ${destination}: a transcript is already there (source ${sessionPath})`)
+  }
+  fs.mkdirSync(destinationDir, { recursive: true })
+  fs.renameSync(sessionPath, destination)
+  const folder = path.join(path.dirname(sessionPath), sessionId)
+  if (fs.existsSync(folder)) fs.renameSync(folder, path.join(destinationDir, sessionId))
+  return destination
+}
+
 function codexSessionsBase(base) {
   return base || path.join(os.homedir(), '.codex', 'sessions')
 }

@@ -22,6 +22,7 @@ import {
   codexRolloutPath,
   findClaudeSession,
   isRespawnIdentityCaughtUp,
+  moveClaudeSession,
   resolveClaudeSessionBase,
   scanClaudeSessionIdentity,
   scanCodexRolloutIdentity,
@@ -34,7 +35,7 @@ import * as goose from './harness/goose.mjs'
 import * as muse from './harness/muse.mjs'
 import * as bot from './harness/bot.mjs'
 import { liveIdentityResolverMap } from './live-identity-resolvers.mjs'
-import { assertClaudeCenterModel, resolveClaudeCenterLaunch } from './claude-center.mjs'
+import { assertClaudeCenterModel, claudeAccountLaneDir, defaultClaudeAccountToken, resolveClaudeCenterLaunch } from './claude-center.mjs'
 import { randomUUID } from 'node:crypto'
 
 // Whether this launch must DISCOVER its session id after the process starts,
@@ -337,6 +338,12 @@ function spawnEnv(params = {}, config = {}, requestedKind = '', { resume = false
   const agentConfigDir = config.agentConfigDir
   if (requestedKind === 'claude' && params.claudeCenter !== undefined && !agentConfigDir) {
     throw Object.assign(new Error('Claude account selection requires a configured Claude lane'), { permanent: true })
+  }
+  if (requestedKind === 'claude' && !agentConfigDir) {
+    // No lane: the session stays in the default tree, but the account switch,
+    // not a token inherited from the launcher's shell, decides who it bills to.
+    const selected = defaultClaudeAccountToken({ accounts: config.accounts })
+    if (selected) env.CLAUDE_CODE_OAUTH_TOKEN = selected.oauthToken
   }
   if (agentConfigDir) {
     // Claude center (Max vs Team account) applies only to claude lanes:
@@ -646,6 +653,8 @@ export async function launchMintProcess(params) {
   let sessionBase = null
   let sessionBaseConfigured = null
   let launchConfig = config
+  let pendingSessionMove = null
+  let movedSessionPath = null
   if (requestedKind === 'claude' && resumeId) {
     sessionBaseConfigured = claudeProjectsBaseForConfig(config || {})
     const resolved = (params._deps?.resolveClaudeSessionBase || resolveClaudeSessionBase)(resumeId, {
@@ -663,7 +672,25 @@ export async function launchMintProcess(params) {
       error.permanent = true
       throw error
     }
-    if (sessionBase.projectsBase !== sessionBaseConfigured) {
+    // An agent minted with no lane has its session in the default tree, which
+    // belongs to no account. Placing it on an account moves the session into
+    // that account's copy of the project's lane (task fleet:8488-mx4y3fca), so
+    // the conversation resumes there and bills to that account.
+    if (sessionBase.kind === 'default' && params.claudeCenter !== undefined) {
+      const projectLane = (typeof config?.agentConfigDir === 'string' && config.agentConfigDir) || params.projectAgentConfigDir || null
+      const laneDir = claudeAccountLaneDir(projectLane, { center: params.claudeCenter, accounts: config?.accounts })
+      if (!laneDir) {
+        const error = new SpawnError(
+          'launch-failed',
+          `cannot place ${name} on Claude account '${params.claudeCenter}': its session ${resumeId} is in the default tree `
+          + `(${sessionBase.sessionPath}), and ${projectLane ? `the project's lane ${projectLane} is under no declared account` : `neither its launch config nor ${cwd}'s .tlda-daemon.yaml names a lane (agentConfigDir)`} to move it into`,
+          { session_id: resumeId, session_path: sessionBase.sessionPath },
+        )
+        error.permanent = true
+        throw error
+      }
+      pendingSessionMove = { from: sessionBase.sessionPath, laneDir }
+    } else if (sessionBase.projectsBase !== sessionBaseConfigured) {
       launchConfig = { ...config, agentConfigDir: sessionBase.agentConfigDir }
     }
   }
@@ -685,6 +712,14 @@ export async function launchMintProcess(params) {
       botHeartbeatFile,
       deps: params._deps,
     })
+  }
+  // After the running-session check, so a live conversation is never moved.
+  if (pendingSessionMove) {
+    const { from, laneDir } = pendingSessionMove
+    const projectsBase = claudeProjectsBaseForConfig({ agentConfigDir: laneDir })
+    movedSessionPath = moveClaudeSession(from, resumeId, projectsBase)
+    sessionBase = { kind: 'bundle', name: path.basename(laneDir), agentConfigDir: laneDir, projectsBase, sessionPath: movedSessionPath }
+    launchConfig = { ...config, agentConfigDir: laneDir }
   }
   // F2 record-at-creation: the session name is final here and nothing has
   // spawned yet — record it in the mint row now, so a later bind failure can
@@ -798,6 +833,8 @@ export async function launchMintProcess(params) {
       session_base_configured: sessionBaseConfigured,
       session_base_mismatch: sessionBase.projectsBase !== sessionBaseConfigured,
     } : {}),
+    // Recorded as the mint's session_path, so the ingestor follows the move.
+    ...(movedSessionPath ? { session_path: movedSessionPath, session_moved_from: pendingSessionMove.from } : {}),
     permission_grant: launchPolicy.permissionGrant,
     permission_set: launchPolicy.permissionSet,
     machine_id: params.machineId || null,

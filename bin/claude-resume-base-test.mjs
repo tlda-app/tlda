@@ -69,7 +69,7 @@ function launchParams({ found, searched }, overrides = {}) {
     machineId: 'mini',
     recordPreSpawnSession: async () => {},
     _deps: {
-      resolveApi: () => ({ base: 'https://example.invalid' }),
+      resolveApi: () => 'https://example.invalid',
       resolveDnsAlias: async () => null,
       resolveClaudeSessionBase: () => ({ found, searched }),
       spawnTmux: async (tmuxSession, cwd, cmd, options) => {

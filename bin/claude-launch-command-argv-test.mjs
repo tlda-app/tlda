@@ -12,7 +12,14 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-launch-argv-'))
 const previous = process.env.CLAUDE_CODE_OAUTH_TOKEN
 const socket = `tlda-argv-control-${process.pid}`
 const sq = value => `'${String(value).replace(/'/g, `'\\''`)}'`
-process.env.CLAUDE_CODE_OAUTH_TOKEN = marker
+// The selected credential is the account's token (the account switch wins over a
+// token the launcher's shell exports), so the marker is the account's, and the
+// inherited variable holds something else. Declared here so the launch never
+// reads this machine's real switch or tokens.
+process.env.CLAUDE_CODE_OAUTH_TOKEN = 'inherited-shell-token'
+const tokenFile = path.join(dir, 'account-token')
+fs.writeFileSync(tokenFile, `${marker}\n`, { mode: 0o600 })
+const accounts = { claude: { default: 'only', values: { only: { configRoot: path.join(dir, 'accounts'), token: tokenFile } } } }
 try {
   const executable = path.join(dir, 'claude')
   fs.writeFileSync(executable, `#!${process.execPath}
@@ -47,7 +54,7 @@ if(process.env.CONTROL_STAY==='1') setInterval(()=>{},1000);
       permissionSet: { name: 'test', operations: {
         read: { allow: ['cwd'], deny: [] }, write: { allow: ['cwd'], deny: [] }, spawn: { allow: [], deny: [] },
       } },
-      acknowledgeNoSecurity: true, config: {}, activeEnvName: 'testing', machineId: 'testbox',
+      acknowledgeNoSecurity: true, config: { accounts }, activeEnvName: 'testing', machineId: 'testbox',
       recordPreSpawnSession: async () => {},
       _deps: { resolveApi: () => 'https://example.invalid', resolveDnsAlias: async () => null,
         spawnTmux: async (_session, cwd, command, options) => {

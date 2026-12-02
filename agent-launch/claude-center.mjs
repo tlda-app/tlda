@@ -225,6 +225,32 @@ export function resolveMintClaudeCenter({ requestedCenter, forPerson, accounts, 
   return { center: account.name, source: 'person' }
 }
 
+// The selected account's copy of the lane `agentConfigDir` names (the default
+// account when none is selected): where a session goes when its agent is placed
+// on that account. Null when the lane is under no declared account.
+export function claudeAccountLaneDir(agentConfigDir, { center, accounts, home = os.homedir() } = {}) {
+  if (typeof agentConfigDir !== 'string' || !agentConfigDir) return null
+  const list = claudeAccounts({ accounts, home })
+  const lane = laneOf(agentConfigDir, list)
+  if (!lane) return null
+  const account = accountNamed(list, center !== undefined ? center : defaultAccountName(list))
+  return path.join(account.configRoot, lane.relative)
+}
+
+// The default account's token for a launch with no lane, which otherwise runs on
+// whatever token its launcher's environment carries (on the Mini, Max's, from
+// ~/.zshenv), whatever the account switch says. Null when the default cannot be
+// read or has no token: that launch is left as it was rather than refused.
+export function defaultClaudeAccountToken({ accounts, home = os.homedir() } = {}) {
+  try {
+    const list = claudeAccounts({ accounts, home })
+    const account = accountNamed(list, defaultAccountName(list))
+    return { center: account.name, oauthToken: accountToken(account) }
+  } catch {
+    return null
+  }
+}
+
 export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(), resume = false, center: requestedCenter, accounts } = {}) {
   const list = claudeAccounts({ accounts, home })
   const explicit = requestedCenter !== undefined

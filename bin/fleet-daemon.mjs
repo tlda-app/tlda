@@ -2239,6 +2239,12 @@ const wakeMint = createDaemonWakeCore({
       ...modelOverride,
       claudeCenter: wakeParams.claudeCenter ?? facts.launchRecipe?.claudeCenter,
       config: wakePermission.config || facts.launchRecipe?.config,
+      // The project's lane now, for a session that has to move into one when
+      // the agent is placed on an account. A wake with a grant already carries
+      // it in `config`; without one, `config` is the recipe as minted.
+      ...((wakeParams.claudeCenter ?? facts.launchRecipe?.claudeCenter) !== undefined && !wakePermission.config
+        ? { projectAgentConfigDir: withDaemonModelAliases(loadDaemonLaunchConfig(), readDaemonConfigForCwd(wakePermission.cwd)).agentConfigDir || null }
+        : {}),
       mintId: facts.mintId,
       fleetId: facts.fleetId,
       name: facts.friendlyName,
