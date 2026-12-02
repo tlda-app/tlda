@@ -15,7 +15,7 @@ import { parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { createPermissionLedger } from '../agent-launch/permission-ledger.mjs'
 import { projectJsonlAgentsFromProcessBindings } from '../daemon/jsonl-local-bindings.mjs'
 import { createAgySupervisor } from '../daemon/agy-supervisor.mjs'
-import { agyActivityTick, agyConversationIdForAgent, agyConversationIdForCwd, agyIdleEvidence, agyStepEvents, agyStepSearchEntry, protoFields } from './agy-activity.mjs'
+import { agyActivityTick, agyConversationIdForAgent, agyConversationIdForCwd, agyIdleEvidence, agyStepEvents, agyStepIsSettled, agyStepSearchEntry, protoFields } from './agy-activity.mjs'
 
 // Real step payloads captured from live agy sessions (hex): an assistant
 // reply ("RESUMED42") and an MCP tool call (tlda login). The walker is
@@ -1419,4 +1419,65 @@ test('an AGY run_command that rewrites a bound file, settled, names the AGY agen
   assert.equal(h.buffered.at(-1)?.tool, 'Bash')
   const trailers = await h.settle()
   assert.equal(trailers.actor, h.agent.id, `the settle names the AGY agent (got ${JSON.stringify(trailers)})`)
+})
+
+test('terminal CortexStepStatus values (including INVALID=4, CLEARED=5, INTERRUPTED=12) settle while in-flight statuses still hold', async t => {
+  for (const status of [3, 4, 5, 6, 7, 12]) {
+    assert.equal(agyStepIsSettled({ status }), true, `terminal status ${status} must be settled`)
+  }
+  for (const status of [0, 1, 2, 8, 9, 11]) {
+    assert.equal(agyStepIsSettled({ status }), false, `in-flight status ${status} must remain unsettled`)
+  }
+
+  // Real stall shape: a status-4 INVALID tool call (unknown tool) followed by
+  // normal settled work and a trailing in-flight status-8 assistant row. The
+  // reader must pass step 1 (status 4, classified as error) and step 2 (status 3),
+  // and still hold at step 3 (status 8) until it settles.
+  const home = mkdtempSync(path.join(tmpdir(), 'agy-status4-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const convId = '99b3336b-7821-4e53-b249-cd48ac42a0ee'
+  const convDir = path.join(home, '.gemini/antigravity-cli/conversations')
+  mkdirSync(convDir, { recursive: true })
+  const dbPath = path.join(convDir, `${convId}.db`)
+  const db = new Database(dbPath)
+  db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)')
+  const insert = db.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?)')
+  insert.run(0, 14, 3, Buffer.concat([intField(1, 14), lenField(19, lenField(2, 'hi'))]))
+  db.close()
+
+  const agent = { id: 'fleet:status4', tmux_session: 'fleet-status4', session_id: convId, cwd: '/example/work', metadata: { kind: 'agy' } }
+  const lastSeen = new Map()
+  const emitted = []
+  const deps = { home, lastSeen, isNoise: () => false, log: {}, bufferActivity: (_id, evts) => emitted.push(...evts) }
+  await agyActivityTick([agent], deps)
+  assert.equal(lastSeen.get(agent.id), 0)
+
+  const invalidTool = toolStepWithOutcome('chat', {}, { idx: 1, status: 4, callId: 'call_401', errorText: 'unknown tool: "chat"' })
+  const goodTool = toolStepWithOutcome('read_file', { Path: '/example/a.tex' }, { idx: 2, status: 3, callId: 'call_402', outcome: 'Analyzed', resultText: 'Showing lines 1-10 of 10' })
+  const inFlightAssistant = { idx: 3, step_type: 15, status: 8, step_payload: Buffer.from(ASSISTANT_HEX, 'hex') }
+
+  const db2 = new Database(dbPath)
+  db2.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?)').run(1, invalidTool.step_type, invalidTool.status, invalidTool.step_payload)
+  db2.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?)').run(2, goodTool.step_type, goodTool.status, goodTool.step_payload)
+  db2.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?)').run(3, inFlightAssistant.step_type, inFlightAssistant.status, inFlightAssistant.step_payload)
+  db2.close()
+
+  await agyActivityTick([agent], deps)
+  assert.equal(lastSeen.get(agent.id), 2, 'cursor must advance past status-4 and status-3, holding before status-8')
+  assert.equal(emitted.length, 2)
+  assert.equal(emitted[0].tool, 'chat')
+  assert.equal(emitted[0].status, 'error')
+  assert.equal(emitted[1].tool, 'Read')
+  assert.equal(emitted[1].status, 'completed')
+  assert.equal(agyIdleEvidence(agent, { lastSeen, home }).held, true, 'in-flight status-8 tail must keep idle held')
+
+  // Once step 3 settles to status 3, the tick consumes it and idle evidence catches up.
+  const db3 = new Database(dbPath)
+  db3.prepare('UPDATE steps SET status = 3 WHERE idx = 3').run()
+  db3.close()
+  await agyActivityTick([agent], deps)
+  assert.equal(lastSeen.get(agent.id), 3)
+  assert.equal(emitted.length, 3)
+  assert.equal(emitted[2].tool, '_text')
+  assert.equal(agyIdleEvidence(agent, { lastSeen, home }).held, false)
 })

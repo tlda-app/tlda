@@ -46,23 +46,39 @@ export const AGY_STEP_ERROR = 17
 // A row caught short of that can show prose with no tool request, which is the
 // exact shape of a finished turn, so a completion requires status 3.
 //
-// Settling is not the same as succeeding. Across the 50 settled conversation
-// databases on this machine only three statuses survive at all -- 3, and 6 and
-// 7 on tool rows -- and the latter two sit mid-conversation with work
-// continuing after them: 55 of 61 status-6 rows and all 29 status-7 rows are
-// followed by later rows. Treating every non-3 row as still being written
-// would park the reader in front of a cancelled tool call forever and that
-// agent could never be released (pic-route-reviewer, 9990857). Statuses 8, 1
-// and 2 appear nowhere in a settled conversation, so they are the transient
-// ones and waiting on them always ends.
+// Settling is not the same as succeeding. From agy's own CortexStepStatus
+// descriptor and verified across all 622 conversation databases on this
+// machine (2026-12-02):
+//   Terminal (settled) statuses:
+//     3 = DONE, 4 = INVALID (e.g. unknown tool name or bad args — 17/17 rows
+//     followed by later rows), 5 = CLEARED (compacted/cleared steps — all
+//     46,493 rows followed by later rows), 6 = CANCELED, 7 = ERROR,
+//     12 = INTERRUPTED.
+//   In-flight (unsettled) statuses:
+//     0 = UNSPECIFIED, 1 = PENDING, 2 = RUNNING, 8 = GENERATING, 9 = WAITING,
+//     11 = QUEUED.
+// Treating any terminal status as still being written parks the reader
+// permanently in front of that row (as status 4 did for idio-intro-neon on
+// 2026-12-02), hiding all subsequent activity and holding idle detection.
 //
 // Position is NOT finality: 3 of those 41 live changes were to a row that
 // already had a higher idx above it, so "something came after it" does not
 // mean a row is done.
 export const AGY_STEP_DONE = 3
+export const AGY_STEP_INVALID = 4
+export const AGY_STEP_CLEARED = 5
 // A settled row at 6 was cancelled (the task-notice reader reads it so).
 export const AGY_STEP_CANCELLED = 6
-const AGY_SETTLED_STATUSES = Object.freeze([AGY_STEP_DONE, 6, 7])
+export const AGY_STEP_ERROR_STATUS = 7
+export const AGY_STEP_INTERRUPTED = 12
+const AGY_SETTLED_STATUSES = Object.freeze([
+  AGY_STEP_DONE,
+  AGY_STEP_INVALID,
+  AGY_STEP_CLEARED,
+  AGY_STEP_CANCELLED,
+  AGY_STEP_ERROR_STATUS,
+  AGY_STEP_INTERRUPTED,
+])
 export function agyStepIsSettled(step) {
   return AGY_SETTLED_STATUSES.includes(step?.status)
 }
@@ -320,8 +336,8 @@ function agyTaskNotificationEvent(step, payload, ts, isNoise) {
     if (codeMatch) exitCode = Number(codeMatch[1])
   }
   const rowStatus = step.status ?? varintField(payload, 4)
-  const cancelled = rowStatus === 6 || varintField(notice2, 4) === 1 || /\bwas cancell?ed$/i.test(title)
-  const errored = !cancelled && (rowStatus === 7 || /\bfailed$/i.test(title) || (exitCode != null && exitCode !== 0))
+  const cancelled = rowStatus === AGY_STEP_CANCELLED || rowStatus === AGY_STEP_INTERRUPTED || varintField(notice2, 4) === 1 || /\bwas cancell?ed$/i.test(title)
+  const errored = !cancelled && (rowStatus === AGY_STEP_ERROR_STATUS || rowStatus === AGY_STEP_INVALID || /\bfailed$/i.test(title) || (exitCode != null && exitCode !== 0))
   const status = errored ? 'error' : cancelled ? 'cancelled' : 'completed'
   const arg = exitCode != null ? `Finished: ${summary} (exit ${exitCode})` : `Finished: ${summary}`
   const id = textField(notice4, 3) || `agy-step-${step.idx ?? '?'}`
@@ -415,9 +431,9 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   const rawResultText = textField(result2, 1) || ''
   const cleanedResultText = cleanAgyResultText(rawResultText)
   const exitCode = varintField(nested(meta3, 10, 3), 3)
-  const status = (rowStatus === 7 || outcome === 'Errored' || Boolean(error31) || (exitCode != null && exitCode !== 0))
+  const status = (rowStatus === AGY_STEP_ERROR_STATUS || rowStatus === AGY_STEP_INVALID || outcome === 'Errored' || Boolean(error31) || (exitCode != null && exitCode !== 0))
     ? 'error'
-    : (rowStatus === 6 || outcome === 'Canceled' || outcome === 'Cancelled')
+    : (rowStatus === AGY_STEP_CANCELLED || rowStatus === AGY_STEP_INTERRUPTED || outcome === 'Canceled' || outcome === 'Cancelled')
       ? 'cancelled'
       : 'completed'
   const result = activityResult({
