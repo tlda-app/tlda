@@ -43,6 +43,10 @@ const BULLET = /^(\s*)([-*])\s+\S/
 const IMAGE = /!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g
 const SLIDE_ID = /\{[^}]*#([\w:.-]+)[^}]*\}\s*$/
 const STEP_EM = 1.5
+const DIV_OPEN = /^\s*:{3,}\s*\S/
+const DIV_CLOSE = /^\s*:{3,}\s*$/
+const R_STACK = /\.r-stack\b/
+const FRAGMENT_INDEX = /fragment-index\s*=\s*"?(\d+)/
 
 type Outline = {
   /** Heading level of each line (1-based index), 0 when not a heading. */
@@ -53,6 +57,10 @@ type Outline = {
   inFence: Uint8Array
   /** Lines that open an R chunk, in document order. */
   rChunks: number[]
+  /** The fragment-index of the innermost fragment div around each R chunk, or -1. */
+  chunkFragment: number[]
+  /** Outermost `::: {.r-stack}` blocks: their opening and closing lines, and the chunks inside. */
+  stacks: { open: number; close: number; chunks: number[] }[]
 }
 
 /** One pass over the lines: headings and R fences outside code and front matter. */
@@ -61,6 +69,9 @@ function scanOutline(doc: Text): Outline {
   const context = new Uint8Array(doc.lines + 1)
   const inFence = new Uint8Array(doc.lines + 1)
   const rChunks: number[] = []
+  const chunkFragment: number[] = []
+  const stacks: Outline['stacks'] = []
+  const divs: { line: number; stack: boolean; fragment: number }[] = []
   let level = 0
   let fence: string | null = null
   let math = false
@@ -89,7 +100,12 @@ function scanOutline(doc: Text): Outline {
     if (fenceMatch) {
       fence = fenceMatch[1]
       inFence[n] = 1
-      if (R_FENCE.test(text)) rChunks.push(n)
+      if (R_FENCE.test(text)) {
+        rChunks.push(n)
+        chunkFragment.push([...divs].reverse().find(d => d.fragment >= 0)?.fragment ?? -1)
+        const stack = divs.find(d => d.stack)
+        if (stack) stacks.find(s => s.open === stack.line)?.chunks.push(rChunks.length - 1)
+      }
       context[n] = level
       continue
     }
@@ -99,6 +115,17 @@ function scanOutline(doc: Text): Outline {
       context[n] = level
       continue
     }
+    if (DIV_CLOSE.test(text)) {
+      const div = divs.pop()
+      if (div?.stack) {
+        const stack = stacks.find(s => s.open === div.line)
+        if (stack) stack.close = n
+      }
+    } else if (DIV_OPEN.test(text)) {
+      const stack = R_STACK.test(text) && !divs.some(d => d.stack)
+      if (stack) stacks.push({ open: n, close: 0, chunks: [] })
+      divs.push({ line: n, stack, fragment: Number(FRAGMENT_INDEX.exec(text)?.[1] ?? -1) })
+    }
     const h = HEADING.exec(text)
     if (h) {
       level = h[1].length
@@ -106,7 +133,7 @@ function scanOutline(doc: Text): Outline {
     }
     context[n] = level
   }
-  return { heading, context, inFence, rChunks }
+  return { heading, context, inFence, rChunks, chunkFragment, stacks: stacks.filter(s => s.close > s.open) }
 }
 
 const outlineField = StateField.define<Outline>({
@@ -236,6 +263,41 @@ class OutlineImage extends WidgetType {
   override ignoreEvent() { return true }
 }
 
+/** A whole r-stack as one row: one thumbnail per fragment step, in fragment order, and one code toggle. */
+class StackStrip extends WidgetType {
+  readonly steps: { urls: string[]; label: string }[]
+  readonly toggle: () => void
+  constructor(steps: { urls: string[]; label: string }[], toggle: () => void) {
+    super(); this.steps = steps; this.toggle = toggle
+  }
+  override eq(other: StackStrip) {
+    return JSON.stringify(other.steps) === JSON.stringify(this.steps)
+  }
+  override toDOM() {
+    const host = document.createElement('div')
+    host.className = 'cm-outline-stack'
+    host.title = this.steps.map(s => s.label).filter(Boolean).join(' · ')
+    // The toggle leads, so a long strip never pushes it out of view.
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'cm-outline-image-toggle'
+    button.textContent = 'code'
+    button.title = 'Show the source of this block'
+    button.addEventListener('mousedown', event => { event.preventDefault(); this.toggle() })
+    host.appendChild(button)
+    for (const step of this.steps) for (const url of step.urls) {
+      const img = document.createElement('img')
+      img.src = url
+      img.alt = step.label
+      img.title = step.label
+      img.loading = 'lazy'
+      host.appendChild(img)
+    }
+    return host
+  }
+  override ignoreEvent() { return true }
+}
+
 class FigureToggle extends WidgetType {
   readonly toggle: () => void
   constructor(toggle: () => void) { super(); this.toggle = toggle }
@@ -324,6 +386,7 @@ function foldedChunkAt(state: EditorState, lineEnd: number) {
 
 const setFigures = StateEffect.define<string[][]>()
 const toggleChunkCode = StateEffect.define<number>()
+const toggleStackCode = StateEffect.define<number>()
 
 /**
  * The outline as the file, styled. See the comment at the top of this module.
@@ -331,8 +394,8 @@ const toggleChunkCode = StateEffect.define<number>()
 export function outlineReading(options: ReadingOptions): Extension {
   // The R chunks whose code was asked for, by their order in the file, and the
   // built figures of each chunk in the same order.
-  const figureState = StateField.define<{ figures: string[][]; showingCode: Set<number> }>({
-    create: () => ({ figures: [], showingCode: new Set() }),
+  const figureState = StateField.define<{ figures: string[][]; showingCode: Set<number>; stackCode: Set<number> }>({
+    create: () => ({ figures: [], showingCode: new Set(), stackCode: new Set() }),
     update(value, tr) {
       let next = value
       for (const effect of tr.effects) {
@@ -343,18 +406,52 @@ export function outlineReading(options: ReadingOptions): Extension {
           else showingCode.add(effect.value)
           next = { ...next, showingCode }
         }
+        if (effect.is(toggleStackCode)) {
+          const stackCode = new Set(next.stackCode)
+          if (stackCode.has(effect.value)) stackCode.delete(effect.value)
+          else stackCode.add(effect.value)
+          next = { ...next, stackCode }
+        }
       }
       return next
     },
   })
 
   const blocks = (state: EditorState, view: () => EditorView | null): DecorationSet => {
-    const { heading, rChunks } = state.field(outlineField)
-    const { figures, showingCode } = state.field(figureState)
+    const { heading, rChunks, chunkFragment, stacks } = state.field(outlineField)
+    const { figures, showingCode, stackCode } = state.field(figureState)
     const ranges: Range<Decoration>[] = []
+    const inStack = new Set<number>()
+    stacks.forEach((stack, index) => {
+      for (const ordinal of stack.chunks) inStack.add(ordinal)
+      const steps = stack.chunks
+        .map((ordinal, i) => ({ ordinal, i, fragment: chunkFragment[ordinal] }))
+        .sort((a, b) => (a.fragment < 0 || b.fragment < 0 ? 0 : a.fragment - b.fragment) || a.i - b.i)
+        .map(({ ordinal }) => ({ urls: figures[ordinal] || [], label: chunkLabel(state.doc, rChunks[ordinal]) }))
+        .filter(step => step.urls.length)
+      if (!steps.length) return
+      const open = state.doc.line(stack.open)
+      if (stackCode.has(index)) {
+        // The source was asked for: the opening line carries the way back.
+        ranges.push(Decoration.widget({ widget: new FigureToggle(() => view()?.dispatch({ effects: toggleStackCode.of(index) })), side: 1 }).range(open.to))
+        return
+      }
+      const toggle = () => {
+        const v = view()
+        if (!v) return
+        // Open the block's own folds too, so its whole source is there to edit.
+        const now = v.state.field(outlineField).stacks[index]
+        const from = now ? v.state.doc.line(now.open).from : open.from
+        const to = now ? v.state.doc.line(now.close).to : state.doc.line(stack.close).to
+        const unfold: StateEffect<unknown>[] = []
+        foldedRanges(v.state).between(from, to, (a, b) => { unfold.push(unfoldEffect.of({ from: a, to: b })) })
+        v.dispatch({ effects: [toggleStackCode.of(index), ...unfold] })
+      }
+      ranges.push(Decoration.replace({ widget: new StackStrip(steps, toggle), block: true }).range(open.from, state.doc.line(stack.close).to))
+    })
     rChunks.forEach((lineNo, ordinal) => {
       const urls = figures[ordinal]
-      if (!urls?.length) return
+      if (!urls?.length || inStack.has(ordinal)) return
       const line = state.doc.line(lineNo)
       if (showingCode.has(ordinal)) {
         // The code was asked for: the fence line carries the way back.
@@ -397,10 +494,14 @@ export function outlineReading(options: ReadingOptions): Extension {
   const blockField = StateField.define<DecorationSet>({
     create: state => blocks(state, () => currentView),
     update(value, tr) {
-      const touched = tr.docChanged || tr.effects.some(e => e.is(setFigures) || e.is(toggleChunkCode))
+      const touched = tr.docChanged || tr.effects.some(e => e.is(setFigures) || e.is(toggleChunkCode) || e.is(toggleStackCode))
       return touched ? blocks(tr.state, () => currentView) : value
     },
-    provide: field => EditorView.decorations.from(field),
+    provide: field => [
+      EditorView.decorations.from(field),
+      // A collapsed block is one row to the caret as well: arrows step over it.
+      EditorView.atomicRanges.of(view => view.state.field(field)),
+    ],
   })
 
   // The built figures: the cells of the last build, by the line each chunk
@@ -459,6 +560,9 @@ export function outlineReading(options: ReadingOptions): Extension {
     '.cm-outline-image': { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'flex-start', margin: '4px 0 8px 3em' },
     // A fixed box, so an image arriving never moves the text under the caret or the pointer.
     '.cm-outline-image img': { width: 'min(100%, 320px)', height: '200px', objectFit: 'contain', background: 'white' },
+    '.cm-outline-stack': { display: 'flex', gap: '6px', alignItems: 'flex-start', overflowX: 'auto', margin: '4px 0 8px 3em' },
+    '.cm-outline-stack img': { flex: 'none', width: '144px', height: '90px', objectFit: 'contain', background: 'white' },
+    '.cm-outline-stack .cm-outline-image-toggle': { flex: 'none' },
     '.cm-outline-image-toggle': { fontSize: '11px', opacity: '0.7', cursor: 'pointer' },
     '.cm-outline-reading-picture': { width: 'min(100%, 320px)', margin: '6px 0 12px 20px' },
   })]

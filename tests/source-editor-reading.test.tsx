@@ -228,3 +228,37 @@ test('display math is text: a + or - line inside $$ is not a bullet', () => {
     assert.equal(view.state.doc.toString(), source)
   } finally { view.destroy() }
 })
+
+test('an r-stack is one row: a thumbnail per fragment step in fragment order, one code toggle, and its text intact', async () => {
+  const source = ['## Cornfield', '', '::: {.r-stack}', '::: {.fragment fragment-index="2"}', '```{r}', '#| label: second', 'plot(2)', '```', ':::',
+    '::: {.fragment fragment-index="1"}', '```{r}', '#| label: first', 'plot(1)', '```', ':::', ':::', '', 'After the stack.', ''].join('\n')
+  const built = '<div class="cell" data-source-line="5"><img data-src="d_files/second.svg"></div><div class="cell" data-source-line="11"><img data-src="d_files/first.svg"></div>'
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (url: string) => ({ ok: true, text: async () => String(url).includes('/source/') ? source : built })) as typeof fetch
+  const view = new EditorView({ parent: document.body, state: EditorState.create({ doc: source,
+    extensions: [markdown(), history(), codeFolding(), quartoCodeFolding(), outlineReading(options({ project: 'p' }))] }) })
+  try {
+    for (let i = 0; i < 20 && !view.contentDOM.querySelector('.cm-outline-stack'); i++) await new Promise(r => setTimeout(r, 10))
+    const strip = view.contentDOM.querySelector('.cm-outline-stack') as HTMLElement
+    assert.ok(strip, 'the block is one strip')
+    assert.deepEqual([...strip.querySelectorAll('img')].map(i => i.getAttribute('src')!.split('/').pop()), ['first.svg', 'second.svg'], 'in fragment order')
+    assert.deepEqual([...strip.querySelectorAll('img')].map(i => i.title), ['first', 'second'], 'labels as tooltips')
+    assert.equal(view.contentDOM.querySelectorAll('.cm-outline-image').length, 0, 'no per-chunk figures inside the block')
+    const text = view.contentDOM.textContent || ''
+    assert.doesNotMatch(text, /r-stack|fragment-index|plot\(/, 'the fences and chunks are behind the row')
+    assert.match(text, /After the stack\./)
+    // The caret steps over the row and nothing changes form.
+    const before = view.contentDOM.innerHTML
+    view.dispatch({ selection: { anchor: view.state.doc.line(2).from } })
+    view.dispatch({ selection: { anchor: view.state.doc.line(18).from } })
+    assert.equal(view.contentDOM.innerHTML, before)
+    strip.querySelector('button')!.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.equal(view.contentDOM.querySelector('.cm-outline-stack'), null)
+    assert.match(view.contentDOM.textContent || '', /::: \{\.r-stack\}[\s\S]*plot\(2\)[\s\S]*plot\(1\)/, 'the whole source, to edit')
+    view.dispatch({ changes: { from: view.state.doc.line(7).to, insert: ' # edited' }, userEvent: 'input.type' })
+    ;[...view.contentDOM.querySelectorAll('.cm-outline-image-toggle')].find(b => b.textContent === 'figure')!
+      .dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.ok(view.contentDOM.querySelector('.cm-outline-stack'), 'and back to the strip')
+    assert.equal(view.state.doc.toString(), source.replace('plot(2)', 'plot(2) # edited'), 'only the typed edit reached the file')
+  } finally { view.destroy(); globalThis.fetch = realFetch }
+})
