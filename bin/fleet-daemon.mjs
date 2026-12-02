@@ -1706,7 +1706,9 @@ async function bindMintSeat(facts, processFact = facts?.processState || {}, crea
   permissionLedger.setSessionSync(facts.fleetId, {
     sessionId: facts.sessionId,
     sessionKind: processFact.harness,
-    sessionPath: facts.sessionPath,
+    // A wake's launch result says where the session is now; the mint row is
+    // updated from it only after this bind, and may still name the old path.
+    sessionPath: processFact.session_path || facts.sessionPath,
     tmuxSession: processFact.tmux_session,
     model: processFact.model,
     machineId: MACHINE_ID,

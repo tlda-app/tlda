@@ -833,8 +833,12 @@ export async function launchMintProcess(params) {
       session_base_configured: sessionBaseConfigured,
       session_base_mismatch: sessionBase.projectsBase !== sessionBaseConfigured,
     } : {}),
-    // Recorded as the mint's session_path, so the ingestor follows the move.
-    ...(movedSessionPath ? { session_path: movedSessionPath, session_moved_from: pendingSessionMove.from } : {}),
+    // Where the resumed session actually is, recorded as the mint's
+    // session_path and bound into the permission ledger, so neither keeps a
+    // path the session has left (a seat move, or a session found in another
+    // base than the mint row says).
+    ...(sessionBase?.sessionPath ? { session_path: sessionBase.sessionPath } : {}),
+    ...(movedSessionPath ? { session_moved_from: pendingSessionMove.from } : {}),
     permission_grant: launchPolicy.permissionGrant,
     permission_set: launchPolicy.permissionSet,
     machine_id: params.machineId || null,
