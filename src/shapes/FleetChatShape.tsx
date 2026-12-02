@@ -188,6 +188,7 @@ import { installPenCorrectionConsumer } from '../tools/PenTool/penCorrectionCons
 import { recognizeShapes } from '../handwritingRecognize'
 import { resolveViewerDeckSlide, type ViewerDeckShapeRecord } from '../loaders/bookDeckInView'
 import { applyChatMarks, cycleChatMark, eraseChatMark, markChatSelection, reyankChatMark, yankChatSelection, yankMarkFor, type YankReport } from '../fleet/chat-marks-dom'
+import { bulletsAskForDictation, pressIsOnTextRow } from '../touchFocusPolicy'
 
 const DEFAULT_W = 400
 const DEFAULT_H = 600
@@ -9068,7 +9069,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
   // --- chatInsertBus listener: content drops insert into textarea ---
   useEffect(() => {
     const handler = (e: Event) => {
-      const { chatId, text, owner } = (e as CustomEvent).detail
+      const { chatId, text, owner, focus } = (e as CustomEvent).detail
       if (chatId && chatId !== shape.id) return
       if (owner && !sendTargetsRef.current.includes(owner)) return
       const ta = inputRef.current as HTMLTextAreaElement | null
@@ -9078,7 +9079,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
       const after = ta.value.slice(pos)
       const insert = (before && !before.endsWith('\n') ? '\n' : '') + text + (after && !after.startsWith('\n') ? '\n' : '')
       ta.value = before + insert + after
-      ta.focus()
+      if (focus !== false) ta.focus()
     }
     const filterHandler = (e: Event) => {
       const { chatId } = (e as CustomEvent).detail
@@ -9145,7 +9146,8 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
   useEffect(() => {
     if (activeBullets.length === 0) return
     const myTargets = sendTargetsRef.current
-    const relevant = activeBullets.some(b => b.owner && myTargets.includes(b.owner))
+    // A bullet chosen by finger or pen is quoted, not dictated into.
+    const relevant = bulletsAskForDictation(activeBullets, myTargets)
     if (!relevant) return
     const ta = inputRef.current as HTMLTextAreaElement | null
     if (!ta || ta.getBoundingClientRect().width === 0) return
@@ -9343,7 +9345,10 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
             const ta = inputRef.current as HTMLTextAreaElement | null
             if (!ta) return
             setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
-            if (target !== ta && !target.closest('.fleet-chat-send-hint') && document.activeElement !== ta) {
+            // Only a press on the text row itself takes the field: the rest of
+            // the input area (address row, padding) is not a text field, and on
+            // a tablet focusing one opens the keyboard (Skip's S11, 2026-12-02).
+            if (pressIsOnTextRow(e.clientY, ta.getBoundingClientRect()) && target !== ta && !target.closest('.fleet-chat-send-hint') && document.activeElement !== ta) {
               ta.focus()
             }
           }}

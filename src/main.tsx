@@ -24,6 +24,7 @@ import { subscribeRecordingTranscript } from './voice.mjs'
 import { getPref } from './preferences'
 import { setSocketTransitionContext } from './socketTransitions.mjs'
 import { readPerfContext } from './livePerfViewer'
+import { installEditableFocusLog } from './editableFocusLog'
 
 setSocketTransitionContext(readPerfContext)
 setRecordingLogger(log)
@@ -93,6 +94,7 @@ installSelfProfiler()
 }
 
 installAppShellFreshnessProbe()
+installEditableFocusLog()
 installUnreadAppBadge()
 installFleetWebNotifications()
 

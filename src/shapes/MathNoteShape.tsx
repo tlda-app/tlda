@@ -60,6 +60,7 @@ import { cancelWMDrop, currentWMDropPointer, finishWMDrop, updateWMDrop } from '
 import type { EditorView } from '@codemirror/view'
 import { lazyModule, prefetchWhenIdle, refuseInputWhileLoading, useLazyModule } from '../lazyModule'
 import { focusNowAndAfterEvent } from '../focusAfterEvent'
+import { isFingerOrPen } from '../touchFocusPolicy'
 
 // CodeMirror is not in the main chunk; see mathNoteCodeMirror. It is fetched
 // once the app is idle, so it is normally there before a note is edited.
@@ -886,6 +887,9 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
 
       const id = genBulletId()
       const owner = (shape.meta?.authorId as string) || undefined
+      // A finger or pen quotes the bullet and stops there: the keyboard and the
+      // mic wait until the composer itself is tapped (Skip's S11, 2026-12-02).
+      const touch = isFingerOrPen((e.nativeEvent as PointerEvent).pointerType)
       const ctx = {
         id,
         text,
@@ -893,12 +897,13 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
         tuplePath,
         owner,
         bulletIndex,
+        touch,
       }
       addBulletContext(ctx)
 
       const token = `«bullet:${id}»`
       setTimeout(() => {
-        chatInsertBus.dispatchEvent(new CustomEvent('insert', { detail: { text: token, owner } }))
+        chatInsertBus.dispatchEvent(new CustomEvent('insert', { detail: { text: token, owner, focus: !touch } }))
       }, 50)
 
       return true

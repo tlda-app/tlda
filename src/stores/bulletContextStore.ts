@@ -5,6 +5,8 @@ export type BulletContext = {
   tuplePath: number[]
   owner?: string
   bulletIndex: number
+  /** Chosen with a finger or pen: quoting it must not open the keyboard or the mic. */
+  touch?: boolean
 }
 
 let _current: BulletContext[] = []
