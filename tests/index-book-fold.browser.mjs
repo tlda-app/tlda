@@ -23,7 +23,9 @@ const book = {
     { item: 'chapters/two.qmd', name: 'chapter-two', title: 'Chapter Two', level: 'chapter', state: 'linked' },
   ],
 }
-const documents = Object.fromEntries(['course-book', 'chapter-one', 'chapter-two', 'lecture-dec01'].map(name => [name, doc(name)]))
+const documents = Object.fromEntries(['course-book', 'chapter-one', 'chapter-two', 'lecture-dec01', 'other-project'].map(name => [name, doc(name)]))
+// This week's deck is filed under the book by its parent project; it is not in the book's chapter list.
+const projects = Object.keys(documents).map(name => ({ name, ...(name === 'lecture-dec01' && { pickerParent: 'course-book' }) }))
 
 async function openIndex(t, browser, { phone }) {
   const context = await browser.newContext(phone
@@ -44,6 +46,7 @@ async function openIndex(t, browser, { phone }) {
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: html })
     if (path === '/docs/manifest.json') return route.fulfill({ json: { documents } })
     if (path === '/api/projects/book-collections') return route.fulfill({ json: { collections: [book], errors: [] } })
+    if (path === '/api/projects') return route.fulfill({ json: { projects } })
     if (path === '/api/projects/archived') return route.fulfill({ json: { projects: [] } })
     const asset = resolve(dist, '.' + path)
     if (asset.startsWith(dist + sep) && (path.startsWith('/assets/') || path === '/tlda-mark.svg')) return route.fulfill({ path: asset })
@@ -64,7 +67,8 @@ for (const phone of [false, true]) {
     // Let the collections re-read on load settle: it must not unfold the book either.
     await page.waitForTimeout(1500)
     assert.equal(await chapters(page), 0, 'the book starts folded')
-    assert.equal(await page.locator('.project-index-row', { hasText: 'lecture-dec01' }).count(), 1, 'the projects below the book are on the page')
+    assert.equal(await page.locator('.project-index-row', { hasText: 'other-project' }).count(), 1, 'the projects below the book are on the page')
+    assert.equal(await page.locator('.project-index-row', { hasText: 'lecture-dec01' }).count(), 0, 'the projects filed under the book fold with it')
 
     const fold = page.getByRole('button', { name: 'Unfold chapters' })
     const box = await fold.boundingBox()
@@ -72,6 +76,10 @@ for (const phone of [false, true]) {
     await fold.tap()
     assert.equal(await chapters(page), 3, 'unfolded, the chapters show in book order')
     assert.deepEqual(await page.locator('.book-child-row').evaluateAll(rows => rows.map(r => r.textContent.includes('Chapter One'))), [false, true, false])
+    // Unfolded, the book lists what is filed under it (this week's work) before its chapters.
+    const order = await page.locator('.project-index-row').evaluateAll(rows => rows.map(r =>
+      r.classList.contains('book-container-row') ? 'book' : r.classList.contains('book-child-row') ? 'chapter' : r.textContent.includes('lecture-dec01') ? 'lecture' : 'other'))
+    assert.deepEqual(order.slice(0, 5), ['book', 'lecture', 'chapter', 'chapter', 'chapter'])
     assert.equal(new URL(page.url()).search, '', 'the tap folded and did not open the book')
     await page.getByRole('button', { name: 'Fold chapters' }).tap()
     assert.equal(await chapters(page), 0)

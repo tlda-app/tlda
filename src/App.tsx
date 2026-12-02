@@ -1459,8 +1459,26 @@ function DocumentPicker({
     if (!search.trim() && (associationOnlyKeys.has(project) || Boolean(anchoredByOwner[project])) && !expandedBooks.has(project)) foldedDepth = depth
     return true
   })
-  const renderedRows = visibleDirectoryRows.flatMap(({ project, depth }) =>
+  const directoryOrderRows = visibleDirectoryRows.flatMap(({ project, depth }) =>
     (rowsByAnchor.get(project) || []).map(row => ({ ...row, depth })))
+  // Unfolded, a book lists the projects filed under it first, newest first as
+  // everywhere on the index: this week's decks and homework are made there and
+  // never join the book's chapter list. Its chapters follow, in book order.
+  const isChapterRow = (row: IndexRow) => row.kind === 'child' || row.kind === 'completed' || row.kind === 'unlinked'
+  const renderedRows: typeof directoryOrderRows = []
+  for (let at = 0; at < directoryOrderRows.length;) {
+    const row = directoryOrderRows[at]
+    if (row.kind !== 'container') { renderedRows.push(row); at++; continue }
+    // The container's own chapter rows come first at its depth, then the
+    // projects filed under it, one level deeper.
+    let end = at + 1
+    while (end < directoryOrderRows.length && isChapterRow(directoryOrderRows[end]) && rowAnchor(directoryOrderRows[end]) === row.owner) end++
+    const chapters = directoryOrderRows.slice(at + 1, end)
+    const filedStart = end
+    while (end < directoryOrderRows.length && directoryOrderRows[end].depth > row.depth) end++
+    renderedRows.push(row, ...directoryOrderRows.slice(filedStart, end), ...chapters)
+    at = end
+  }
 
   const visibleEntries = renderedRows
     .filter(row => row.kind === 'project' || row.kind === 'child')
