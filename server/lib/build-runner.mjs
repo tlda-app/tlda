@@ -86,6 +86,7 @@ import { documentAxes, sourceFormat } from '../../shared/document-formats.mjs'
 import { orientationWarnings } from './orientation-warnings.mjs'
 import { sourceLabelNames, sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
 import { collectReadingBlocks, currentReadingIndex, leanReadingWarnings, leanReadingRefusalWarnings } from './lean-reading.mjs'
+import { writePaperLean } from './paper-lean.mjs'
 import { parseAuxCrefTypes, parseAuxLabels, sourceCrefNames } from '../../shared/tex-aux-labels.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
@@ -2757,6 +2758,13 @@ async function compileLatexTargets({ name, ctx, status, mainFiles, srcDir, outDi
     try { rmSync(tBuildDir, { recursive: true, force: true }) } catch { /* scratch cleanup is best-effort; the temp dir is outside every published tree */ }
   }
   } // end pass loop
+
+  // Every target's theorem and source maps are published: the paper beside
+  // its Lean, ordered from the primary target's body results.
+  if (readingInput && sourceRevision) {
+    try { await writePaperLean({ name, srcDir, outDir, mainFiles, sourceRevision, readingInput, readAcceptedReadings, log: ctx.addLog }) }
+    catch (error) { ctx.addLog(`Paper ⇄ Lean unavailable: ${error.message}`) }
+  }
 
   // Reorder targetMeta back into declared (reading) order — the loop
   // iterates in topo / build order which puts xr-deps first. We want the

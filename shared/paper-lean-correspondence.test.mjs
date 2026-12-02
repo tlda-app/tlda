@@ -1,0 +1,164 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { citedLabels, paperLeanCorrespondence } from './paper-lean-correspondence.mjs'
+
+const files = {
+  'paper/main.tex': String.raw`\documentclass{article}
+\externaldocument[sup:]{supplement}
+\begin{document}
+\input{sections/model}
+\section{Results}
+\begin{theorem}[Representation]\label{thm:main}
+Suppose Assumptions~\ref{as:a}--\ref{as:c} and the conditions of Appendix~\ref{app:conds} hold. Then $X = Y$.
+\end{theorem}
+\begin{proof}
+By Lemma~\ref{lem:local}.
+\end{proof}
+\begin{lemma}\label{lem:local}
+A local fact.
+\end{lemma}
+\appendix
+\section{Conditions}\label{app:conds}
+This section refers to Theorem~\ref{thm:main} in passing.
+\begin{assumption}\label{as:d}
+A fourth condition.
+\end{assumption}
+\begin{lemma}\label{lem:appendix-only}
+Nobody in the body needs this.
+\end{lemma}
+\end{document}
+`,
+  'paper/sections/model.tex': String.raw`\section{Model}
+\begin{assumption}\label{as:a}
+First.
+\end{assumption}
+\begin{assumption}\label{as:b}
+Second.
+\end{assumption}
+% \begin{assumption}\label{as:commented} Not real. \end{assumption}
+\begin{assumption}\label{as:c}
+Third.
+\end{assumption}
+`,
+  'paper/supplement.tex': String.raw`\documentclass{article}
+\externaldocument[main:]{main}
+\begin{document}
+\begin{proof}[Proof of Theorem~\ref{main:thm:main}]
+By Proposition~\ref{prop:engine}.
+\end{proof}
+\begin{proposition}\label{prop:engine}
+The engine.
+\end{proposition}
+\end{document}
+`,
+}
+const read = file => files[file] ?? null
+
+const theoremMap = {
+  'thm:main': { envName: 'Theorem', number: '3.1', page: 5, title: 'Representation' },
+  'lem:local': { envName: 'Lemma', number: '3.2', page: 5 },
+  'as:a': { envName: 'Assumption', number: '2.1', page: 2 },
+  'as:b': { envName: 'Assumption', number: '2.2', page: 2 },
+  'as:c': { envName: 'Assumption', number: '2.3', page: 3 },
+  'as:d': { envName: 'Assumption', number: 'A.1', page: 9 },
+  'app:conds': { number: 'A', page: 9 },
+  'lem:appendix-only': { envName: 'Lemma', number: 'A.2', page: 9 },
+}
+
+const lean = `import Mathlib
+
+/-- A published result taken as a hypothesis. -/
+def Selection : Prop := ∀ n : ℕ, 0 ≤ n
+
+-- ---- \\ref{as:b} ----
+-- > Second.
+structure Second : Prop where
+  pos : 0 < 1  -- as:b(a)
+  wiring : True  -- Lean convention (not printed)
+
+-- ---- \\ref{thm:main} hypotheses ----
+-- > Suppose
+structure Conditions : Prop where
+  fourth : True  -- as:d: the fourth condition
+
+-- ---- \\ref{thm:main} ----
+-- > Then $X = Y$.
+theorem main (h : Conditions) (s : Second) (sel : Selection) : True := trivial
+
+-- ---- \\ref{lem:local} ----
+-- > A local fact.
+structure LocalFact : Prop where
+  holds : True
+`
+const companion = { file: 'checks/Main.lean', content: lean }
+const sha = createHash('sha256').update(lean).digest('hex')
+const record = JSON.stringify({ version: 1, toolchain: 'leanprover/lean4:v4.36.0', file: companion.file, sha256: sha, ok: true, checkedAt: '2026-12-01T00:00:00Z',
+  endpoints: [{ label: 'thm:main', name: 'main', statement: 'Conditions → Second → Selection → True', axioms: ['propext'], sorry: false }] })
+
+const run = () => paperLeanCorrespondence({
+  targets: [
+    { target: 'main', root: 'paper/main.tex', read, theoremMap, body: true },
+    { target: 'supplement', root: 'paper/supplement.tex', read, theoremMap: {} },
+  ],
+  companions: [companion], records: new Map([[companion.file, record]]),
+})
+const at = (rows, label) => rows.find(row => !row.repeat && row.label === label)
+
+test('a cited range of assumptions includes every assumption between its ends', () => {
+  assert.deepEqual(citedLabels(String.raw`Assumptions~\ref{as:a}--\ref{as:c} and~\ref{app:x}`), [{ from: 'as:a', to: 'as:c' }, { label: 'app:x' }])
+  const rows = run().rows
+  const cited = rows.filter(row => row.parent === 'main\u0000thm:main' && row.via === 'statement').map(row => row.label)
+  assert.deepEqual(cited.slice(0, 3), ['as:a', 'as:b', 'as:c'])
+  assert.equal(at(rows, 'as:commented'), undefined)
+})
+
+test('body results come first; appendix items nobody reaches come after them', () => {
+  const { rows, reached } = run()
+  assert.equal(rows[0].label, 'thm:main')
+  assert.equal(rows[0].via, 'body')
+  const unreached = rows.slice(reached).map(row => row.label)
+  assert.ok(unreached.includes('lem:appendix-only'))
+  assert.ok(!rows.slice(0, reached).some(row => row.label === 'lem:appendix-only'))
+})
+
+test('a cited appendix section contributes its assumptions, not what its prose cites', () => {
+  const rows = run().rows
+  const section = at(rows, 'app:conds')
+  assert.equal(section.kind, 'section')
+  const members = rows.filter(row => row.parent === section.key)
+  assert.deepEqual(members.map(row => [row.label, row.via]), [['as:d', 'section']])
+})
+
+test('proof dependencies are marked, including a proof in another document that names the result', () => {
+  const rows = run().rows
+  const byProof = rows.filter(row => row.parent === 'main\u0000thm:main' && row.via === 'proof').map(row => row.label)
+  assert.deepEqual(byProof.sort(), ['lem:local', 'prop:engine'])
+})
+
+test('pairing is kind to kind and a gap is named, not filled', () => {
+  const rows = run().rows
+  assert.equal(at(rows, 'thm:main').lean.pairing, 'paired')
+  assert.equal(at(rows, 'thm:main').lean.blocks.find(b => b.kind === 'theorem').check.status, 'checked')
+  assert.equal(at(rows, 'as:b').lean.pairing, 'paired')
+  assert.deepEqual(at(rows, 'as:b').lean.fields.map(f => [f.structure, f.field, f.part]), [['Second', 'pos', 'a']])
+  assert.equal(at(rows, 'as:d').lean.pairing, 'fields')
+  assert.equal(at(rows, 'as:a').lean.pairing, 'none')
+  assert.equal(at(rows, 'lem:local').lean.pairing, 'kind-mismatch')
+})
+
+test('a hypothesis Lean takes that no paper label heads is listed as assumed in Lean', () => {
+  const main = at(run().rows, 'thm:main')
+  assert.deepEqual(main.lean.leanOnly.map(item => [item.name, item.role]), [['Selection', 'hypothesis']])
+  assert.match(main.lean.leanOnly[0].doc, /published result/)
+  const second = at(run().rows, 'as:b')
+  assert.deepEqual(second.lean.hiddenFields.map(f => f.field), ['wiring'])
+})
+
+test('a stale record is reported as stale, not checked', () => {
+  const rows = paperLeanCorrespondence({
+    targets: [{ target: 'main', root: 'paper/main.tex', read, theoremMap, body: true }],
+    companions: [{ ...companion, content: lean + '\n' }], records: new Map([[companion.file, record]]),
+  }).rows
+  assert.equal(at(rows, 'thm:main').lean.blocks.find(b => b.kind === 'theorem').check.status, 'stale')
+})
