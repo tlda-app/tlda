@@ -26,8 +26,13 @@ export type LeanLinkSide = 'paper' | 'lean'
 // A type, not an interface: it is stored as JSON in a shape's meta.
 export type LeanLink = {
   pair: string; number: number; partner: TLShapeId; side: LeanLinkSide
-  text: string; judged: 'match' | 'not-quite' | 'mismatch'; lapsed?: boolean
+  judged: 'match' | 'not-quite' | 'mismatch'; lapsed?: boolean
+  /** What this end read when it was linked or last confirmed: its source
+   *  lines (the paper's TeX, or the Lean section's lines), compared later. */
+  read: ReadLine[]
 }
+export type ReadLine = { file: string; line: number; content: string }
+export type ReadSource = (file: string) => Promise<string>
 
 type Meta = Record<string, any>
 const metaOf = (shape: TLShape | undefined) => (shape?.meta || {}) as Meta
@@ -58,38 +63,112 @@ export function sideOf(editor: Editor, shape: TLShape): LeanLinkSide | null {
 
 /** Text compared for lapsing: whitespace-insensitive. */
 const squash = (text: string) => String(text || '').replace(/\s+/g, '')
+const lineOf = (text: string, line: number) => String(text).split('\n')[line - 1] ?? ''
 
-export function installLeanLinks(editor: Editor) {
+type Attributed = { file?: string; line?: number; content?: string; text?: string; highlighted?: boolean }
+/** The source lines a snap attributed to a highlight: the highlighted ones where it marked any. */
+function attributed(shape: TLShape): Attributed[] {
+  const all = (metaOf(shape).sourceLines || []) as Attributed[]
+  return all.some(line => line.highlighted) ? all.filter(line => line.highlighted) : all
+}
+
+/** The Lean section a highlight is on, as rendered now: its lines by data-source-line. */
+function sectionLines(shape: TLShape): Map<number, string> | null {
+  const page = metaOf(shape).htmlPageShapeId as string | undefined
+  const doc = page ? htmlIframeElements.get(page)?.contentDocument : null
+  if (!doc) return null
+  const lines = new Map<number, string>()
+  for (const el of doc.querySelectorAll('[data-source-line]')) {
+    const n = Number(el.getAttribute('data-source-line'))
+    if (Number.isSafeInteger(n) && !lines.has(n)) lines.set(n, (el as HTMLElement).innerText ?? el.textContent ?? '')
+  }
+  return lines
+}
+
+/**
+ * What an end reads now. A paper end: its attributed lines in the current TeX
+ * source. A Lean end: its attributed lines in the Lean section on the canvas.
+ * Null when that cannot be read now (a source that does not answer, a section
+ * not rendered): nothing is concluded from it.
+ */
+export async function readNow(shape: TLShape, side: LeanLinkSide, readSource: ReadSource): Promise<ReadLine[] | null> {
+  const lines = attributed(shape).filter(line => Number.isSafeInteger(line.line))
+  if (side === 'lean') {
+    const now = sectionLines(shape)
+    if (!now) return null
+    return lines.map(line => ({ file: String(line.file || ''), line: line.line!, content: now.get(line.line!) ?? '' }))
+  }
+  const out: ReadLine[] = []
+  const files = new Map<string, Promise<string | null>>()
+  for (const line of lines) {
+    if (!line.file) continue
+    if (!files.has(line.file)) files.set(line.file, readSource(line.file).catch(() => null))
+    const text = await files.get(line.file)!
+    if (text === null) return null
+    out.push({ file: line.file, line: line.line!, content: lineOf(text, line.line!) })
+  }
+  return out
+}
+
+/** Whether an end still reads as it did: each line's content is still there. */
+function stillReads(read: ReadLine[], now: ReadLine[] | null, whole: string | null) {
+  if (!now && whole === null) return true
+  return read.every(line => {
+    if (!squash(line.content)) return true
+    if (whole !== null) return squash(whole).includes(squash(line.content))
+    return now!.some(other => squash(other.content).includes(squash(line.content)))
+  })
+}
+
+export function installLeanLinks(editor: Editor, readSource: ReadSource) {
   let pending: TLShapeId | null = null
   let writing = false
   let hinted: TLShapeId | null = null
   const write = (fn: () => void) => { writing = true; try { editor.run(fn) } finally { writing = false } }
   const nextNumber = () => 1 + Math.max(0, ...editor.getCurrentPageShapes().map(s => linkOf(s)?.number || 0))
+  // What a snap attributed, as it was read at that moment.
+  const asRead = (shape: TLShape): ReadLine[] => attributed(shape).filter(line => line.file !== undefined || line.line !== undefined)
+    .map(line => ({ file: String(line.file || ''), line: Number(line.line) || 0, content: String(line.content ?? line.text ?? '') }))
 
   const pair = (a: TLShape, b: TLShape) => {
     const pairId = `${a.id}|${b.id}`
     const number = nextNumber()
     write(() => {
       for (const [self, other] of [[a, b], [b, a]] as const) {
-        const link: LeanLink = { pair: pairId, number, partner: other.id, side: sideOf(editor, self)!, text: String(metaOf(self).highlightText || ''), judged: 'match' }
+        const link: LeanLink = { pair: pairId, number, partner: other.id, side: sideOf(editor, self)!, judged: 'match', read: asRead(self) }
         setHighlight(editor, self, { color: COLOR_OF.match, link })
       }
     })
+  }
+
+  // Confirming a pair takes what both ends read now as what they are compared with.
+  const confirm = async (ids: TLShapeId[]) => {
+    for (const id of ids) {
+      const shape = editor.getShape(id)
+      const link = linkOf(shape)
+      if (!shape || !link) continue
+      const now = await readNow(shape, link.side, readSource)
+      const current = editor.getShape(id)
+      const still = linkOf(current)
+      if (!now || !current || !still || still.pair !== link.pair) continue
+      write(() => setHighlight(editor, current, { link: { ...still, read: now } }))
+    }
   }
 
   const onChange = (before: TLShape, after: TLShape) => {
     if (writing || (after.type as string) !== 'highlight') return
     const link = linkOf(after)
     if (link) {
-      // A recoloured end carries its partner with it, and confirms a lapsed pair.
+      // A recoloured end carries its partner with it, and confirms the pair.
       const judged = JUDGED[colorOf(after)]
       if (!judged || colorOf(before) === colorOf(after)) return
       const partner = editor.getShape(link.partner)
+      const other = linkOf(partner)
       write(() => {
-        setHighlight(editor, after, { link: { ...link, judged, lapsed: false, text: String(metaOf(after).highlightText || link.text) } })
-        const other = linkOf(partner)
-        if (partner && other) setHighlight(editor, partner, { color: COLOR_OF[judged], link: { ...other, judged, lapsed: false, text: String(metaOf(partner).highlightText || other.text) } })
+        setHighlight(editor, after, { link: { ...link, judged, lapsed: false } })
+        if (partner && other) setHighlight(editor, partner, { color: COLOR_OF[judged], link: { ...other, judged, lapsed: false } })
       })
+      if (link.lapsed || other?.lapsed) void confirm(partner ? [after.id, partner.id] : [after.id])
       return
     }
     if (colorOf(after) !== LINKING_COLOR) return
@@ -133,35 +212,32 @@ export function installLeanLinks(editor: Editor) {
 }
 
 /**
- * Mark pairs whose ends no longer read as they did when linked: the paper end
- * against the TeX source its lines came from, the Lean end against the Lean
- * section now on the canvas. A lapsed pair turns grey on both ends.
+ * Mark pairs whose ends no longer read as they did when linked or last
+ * confirmed: a paper end against its TeX source, a Lean end against the Lean
+ * section on the canvas. A lapsed pair turns grey on both ends. An end that
+ * cannot be read now concludes nothing.
  */
-export async function checkLeanLinks(editor: Editor, readSource: (file: string) => Promise<string>) {
+export async function checkLeanLinks(editor: Editor, readSource: ReadSource) {
   const linked = editor.getCurrentPageShapes().filter(shape => (shape.type as string) === 'highlight' && linkOf(shape) && !linkOf(shape)!.lapsed)
-  const sources = new Map<string, Promise<string | null>>()
-  const source = (file: string) => {
-    if (!sources.has(file)) sources.set(file, readSource(file).catch(() => null))
-    return sources.get(file)!
-  }
   const lapsed = new Set<string>()
+  const files = new Map<string, Promise<string | null>>()
+  const whole = (file: string) => {
+    if (!files.has(file)) files.set(file, readSource(file).catch(() => null))
+    return files.get(file)!
+  }
   for (const shape of linked) {
     const link = linkOf(shape)!
     if (link.side === 'paper') {
-      // The source lines the snap attributed: the highlighted ones where it
-      // marked any, each line's text as `content` (older entries: `text`).
-      const all = (metaOf(shape).sourceLines || []) as Array<{ file?: string; content?: string; text?: string; highlighted?: boolean }>
-      const lines = all.some(line => line.highlighted) ? all.filter(line => line.highlighted) : all
-      for (const line of lines) {
-        const wanted = line.content ?? line.text
-        if (!line.file || !wanted?.trim()) continue
-        const text = await source(line.file)
-        if (text !== null && !squash(text).includes(squash(wanted))) { lapsed.add(link.pair); break }
+      // A paper line may move; it lapses when its text is gone from the file.
+      for (const line of link.read) {
+        const text = line.file ? await whole(line.file) : null
+        if (text !== null && !stillReads([line], null, text)) { lapsed.add(link.pair); break }
       }
     } else {
-      const page = metaOf(shape).htmlPageShapeId as string | undefined
-      const body = page ? htmlIframeElements.get(page)?.contentDocument?.body?.innerText : undefined
-      if (body !== undefined && !squash(body).includes(squash(link.text))) lapsed.add(link.pair)
+      // A Lean end lapses when a line it read is in no line of the section now.
+      const section = sectionLines(shape)
+      const now = section && [...section].map(([line, content]) => ({ file: '', line, content }))
+      if (now && !stillReads(link.read, now, null)) lapsed.add(link.pair)
     }
   }
   if (!lapsed.size) return 0

@@ -1084,7 +1084,7 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
   syncDocumentShapes(editor, document)
 
   // Correspondences between the paper and its Lean (leanLinks.ts), once per editor.
-  if (!leanLinksInstalled.has(editor)) { leanLinksInstalled.add(editor); installLeanLinks(editor) }
+  if (!leanLinksInstalled.has(editor)) { leanLinksInstalled.add(editor); installLeanLinks(editor, file => readProjectSource(document.name, file)) }
 
   // Markdown parts (scratch/notes) attached to this project, if any. It
   // decides for itself which formats have parts to read.

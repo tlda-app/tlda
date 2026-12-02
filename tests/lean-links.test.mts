@@ -39,10 +39,17 @@ function highlight(editor: any, id: string, color: string, where: Record<string,
   editor.shapes.set(id, { id, type: 'highlight', props: { color }, meta: {} })
   editor.updateShape({ id, type: 'highlight', meta: where })
 }
+// A rendered Lean section: its lines by data-source-line.
+function section(lines: Record<number, string>) {
+  const els = Object.entries(lines).map(([n, text]) => ({ getAttribute: () => n, innerText: text }))
+  return { contentDocument: { querySelectorAll: () => els } } as any
+}
+const noSource = async () => { throw new Error('not read') }
+const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
 test('a blue span on the paper and a blue span in the Lean become a pair, both green', () => {
   const editor = fakeEditor()
-  installLeanLinks(editor)
+  installLeanLinks(editor, noSource)
   highlight(editor, 'shape:h1', 'blue', { pageShapeId: 'shape:paper', highlightText: 'D ⊥ Y(0) | G' })
   highlight(editor, 'shape:h2', 'blue', { htmlPageShapeId: 'shape:lean', highlightText: 'ind : D ⟂ᵢ Y i' })
   const a = linkOf(editor.getShape('shape:h1')), b = linkOf(editor.getShape('shape:h2'))
@@ -64,7 +71,7 @@ test('a blue span on the paper and a blue span in the Lean become a pair, both g
 
 test('recolouring one end judges the pair; deleting one end frees the other; hovering outlines the partner', () => {
   const editor = fakeEditor()
-  installLeanLinks(editor)
+  installLeanLinks(editor, noSource)
   highlight(editor, 'shape:p', 'blue', { pageShapeId: 'shape:paper', highlightText: 'Assumptions 2.1–2.3' })
   highlight(editor, 'shape:l', 'blue', { htmlPageShapeId: 'shape:lean', highlightText: 'OutcomeRow' })
   editor.updateShape({ id: 'shape:l', type: 'highlight', props: { color: 'yellow' } })
@@ -79,18 +86,31 @@ test('recolouring one end judges the pair; deleting one end frees the other; hov
   assert.equal(editor.getShape('shape:p').props.color, 'blue')
 })
 
-test('a pair lapses when either end no longer reads as it did, and recolouring confirms it again', async () => {
+test('a pair lapses when either end no longer reads as it did; confirming it takes what both read now', async () => {
   const editor = fakeEditor()
-  installLeanLinks(editor)
-  highlight(editor, 'shape:p', 'blue', { pageShapeId: 'shape:paper', highlightText: 'bounded', sourceLines: [{ anchored: true, file: '/srv/projects/p/source/main.tex', line: 3, content: 'is bounded' }] })
-  highlight(editor, 'shape:l', 'blue', { htmlPageShapeId: 'shape:lean', highlightText: 'periods : Tendsto' })
-  htmlIframeElements.set('shape:lean', { contentDocument: { body: { innerText: 'periods  :\n Tendsto (reciprocal z o)' } } } as any)
-  assert.equal(await checkLeanLinks(editor, async () => 'T_e → ∞ and V[ε] is bounded.'), 0)
+  let tex = 'Assumption.\n  (c) satisfies $0 < \\pi_i < 1$ with probability 1.\n'
+  const readSource = async (file: string) => { assert.equal(file, '/srv/projects/p/source/framework.tex'); return tex }
+  installLeanLinks(editor, readSource)
+  // As the snaps record them: the paper's TeX lines, the section's lines.
+  highlight(editor, 'shape:p', 'blue', { pageShapeId: 'shape:paper', highlightText: '0 < π < 1',
+    sourceLines: [{ anchored: true, file: '/srv/projects/p/source/framework.tex', line: 2, content: '  (c) satisfies $0 < \\pi_i < 1$ with probability 1.', highlighted: true }] })
+  highlight(editor, 'shape:l', 'blue', { htmlPageShapeId: 'shape:lean', highlightText: 'overlap', sourceLines: [{ line: 23, text: 'overlap : 0 < π < 1' }] })
+  htmlIframeElements.set('shape:lean', section({ 22: 'structure', 23: 'overlap : 0 < π < 1' }))
+  assert.equal(await checkLeanLinks(editor, readSource), 0)
   assert.equal(editor.getShape('shape:p').props.color, 'green')
-  assert.equal(await checkLeanLinks(editor, async () => 'T_e → ∞ and V[ε] stays finite.'), 1)
+  // The paper line changes: both ends lapse, grey, keeping the judgment.
+  tex = 'Assumption.\n  (c) satisfies $0 < \\pi_i < 1$ almost surely.\n'
+  assert.equal(await checkLeanLinks(editor, readSource), 1)
   assert.deepEqual([editor.getShape('shape:p').props.color, editor.getShape('shape:l').props.color], ['grey', 'grey'])
-  assert.equal(linkOf(editor.getShape('shape:l'))?.lapsed, true)
+  assert.deepEqual([linkOf(editor.getShape('shape:l'))?.lapsed, linkOf(editor.getShape('shape:l'))?.judged], [true, 'match'])
+  // Recolouring confirms the pair as it reads now, so it does not lapse again.
   editor.updateShape({ id: 'shape:p', type: 'highlight', props: { color: 'green' } })
+  await tick(); await tick()
   assert.deepEqual([editor.getShape('shape:l').props.color, linkOf(editor.getShape('shape:l'))?.lapsed], ['green', false])
+  assert.match(linkOf(editor.getShape('shape:p'))!.read[0].content, /almost surely/)
+  assert.equal(await checkLeanLinks(editor, readSource), 0)
+  // The Lean line changes: the pair lapses again.
+  htmlIframeElements.set('shape:lean', section({ 22: 'structure', 23: 'overlap : 0 < π ∧ π < 1' }))
+  assert.equal(await checkLeanLinks(editor, readSource), 1)
   htmlIframeElements.delete('shape:lean')
 })
