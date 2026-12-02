@@ -43,7 +43,7 @@ test("a section's height before it renders counts what shows, and not what is fo
 
 test('Lean is drawn as the app draws Lean, flat and coloured, with its file and line quiet', () => {
   const text = paperLeanMarkdown(record)
-  assert.match(text, /<pre style="[^"]*background: transparent[^"]*"><code class="language-lean"><span class="line">/)
+  assert.match(text, /<pre style="[^"]*background: transparent[^"]*"><code class="language-lean"><span class="line"[^>]*>/)
   assert.ok(!text.includes('```'))
   assert.match(text, /\*\*thmA\*\* · theorem · <span style="color: #6a737d; font-size: 0\.85em;">checks\/A\.lean:7<\/span>/)
 })
@@ -51,4 +51,13 @@ test('Lean is drawn as the app draws Lean, flat and coloured, with its file and 
 test("a section is wrapped in <main>, so its page reports the content's height", async () => {
   const { paperLeanSections } = await import('./paper-lean.mjs')
   for (const section of paperLeanSections(record)) assert.match(section.markdown, /^<main>\n\n[\s\S]*\n\n<\/main>$/)
+})
+
+test('each Lean line carries the data-source-line of its own line in the section', async () => {
+  const { paperLeanSections } = await import('./paper-lean.mjs')
+  const [section] = paperLeanSections(record)
+  const lines = section.markdown.split('\n')
+  const anchored = lines.map((line, i) => [line, i + 1]).filter(([line]) => line.includes('<span class="line"'))
+  assert.ok(anchored.length > 0)
+  for (const [line, number] of anchored) assert.match(line, new RegExp(`<span class="line" data-source-line="${number}">`))
 })

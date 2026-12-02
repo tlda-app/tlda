@@ -226,8 +226,16 @@ export function paperLeanSections(record) {
     }
     // In <main>, so the page reports its content's height (html-injector
     // contentHeight), not the frame's: a section is stacked by that height.
-    return { target, page, markdown: ['<main>', '', ...out, '', '</main>'].join('\n') }
+    return { target, page, markdown: anchorLeanLines(['<main>', '', ...out, '', '</main>'].join('\n')) }
   })
+}
+
+// Each Lean line is its own line of the section's Markdown, inside one HTML
+// block the renderer passes through untouched. Give it that line's
+// data-source-line, as the renderer gives its own blocks, so a highlight on
+// a Lean line finds it and records where it is.
+function anchorLeanLines(markdown) {
+  return markdown.split('\n').map((line, index) => line.replace('<span class="line">', `<span class="line" data-source-line="${index + 1}">`)).join('\n')
 }
 
 /** The sections as one text: for reading and tests. */
