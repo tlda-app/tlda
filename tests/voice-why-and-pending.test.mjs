@@ -6,7 +6,8 @@ import { JSDOM } from 'jsdom'
 // speech waits for text, "a line of underscores or whatever". The status word
 // keeps its eight characters; a cause line under it says why, with times, and
 // a tap opens the details. Under the composer, speech said and not yet written
-// grows as underscores, and dropped speech stays as "~N s not transcribed".
+// shows where the text will land, in the composer, and what was lost goes to
+// the log and the mic details (Skip: "ghost text", nothing else on screen).
 
 let mockGetUserMedia = async () => ({ getAudioTracks: () => [], getTracks: () => [] })
 let mockPermissionState = 'granted'
@@ -143,31 +144,36 @@ function recordingWithRelay() {
   __test.setRelaySocket({ readyState: 1, bufferedAmount: 0, send() {} })
 }
 
-const pending = () => document.getElementById('voice-pending')
-
-test('speech said with no text back shows under the composer as underscores that grow, and goes when text arrives', async () => {
+test('speech owed text shows as a mark where the text will land, in the composer, and is never sent', async () => {
   recordingWithRelay()
-  __test.startedTalkingAt(Date.now() - 6_000)
+  const textarea = document.querySelector('textarea:last-of-type')
+  const epoch = __test.state().speechEpoch
+  __test.deepgramMessage({ type: 'transcript', epoch, text: 'so the point is', is_final: true })
+  assert.equal(textarea.value, 'so the point is')
+  __test.startedTalkingAt(Date.now() - 2_000)
   __test.tick()
-  assert.match(pending()?.textContent || '', /^_{6} 6 s said, no text yet/)
+  assert.equal(textarea.value, 'so the point is', 'a normal gap shows nothing')
+  __test.startedTalkingAt(Date.now() - 5_000)
+  __test.tick()
+  assert.match(textarea.value, /^so the point is ?▁{5}$/)
   __test.startedTalkingAt(Date.now() - 9_000)
   __test.tick()
-  assert.match(pending()?.textContent || '', /^_{9} 9 s said, no text yet/, 'it grows a second at a time')
-  __test.markVoiceResult()
-  assert.equal(pending(), null, 'text arrived: the placeholder goes')
+  assert.match(textarea.value, /▁{9}$/, 'a block per second')
+  assert.equal(voice.stripPendingSpeechMark(textarea.value).trim(), 'so the point is', 'a send never carries the mark')
+  __test.deepgramMessage({ type: 'transcript', epoch, text: 'that it works', is_final: false })
+  assert.doesNotMatch(textarea.value, /▁/, 'the text replaces the mark where it stood')
+  assert.match(textarea.value, /^so the point is that/, 'the new words begin where the mark was')
+  assert.equal(document.getElementById('voice-pending'), null, 'nothing outside the text field')
   __test.resetForVoiceTest()
 })
 
-test('queued speech that is discarded stays as a plain notice of how much', async () => {
+test('speech that is lost goes to the log and the mic details, not to a line on screen', async () => {
   recordingWithRelay()
   __test.queueSpeech(12)
-  __test.tick()
-  assert.match(pending()?.textContent || '', /12 s said, no text yet/)
   __test.discardQueuedSpeech('edit: click')
-  assert.equal(pending()?.textContent, '~12 s not transcribed — queued speech discarded (edit: click)')
-  assert.equal(pending()?.dataset.lost, 'true')
-  __test.tick()
-  assert.match(pending()?.textContent || '', /not transcribed/, 'it stays')
+  assert.equal(document.getElementById('voice-pending'), null)
+  assert.match(__test.causeDetails(), /lost since the last send: ~12 s not transcribed — queued speech discarded \(edit: click\)/)
+  assert.ok(__test.voiceLogs().some(line => line.includes('speech not transcribed') && line.includes('edit: click')))
   __test.resetForVoiceTest()
 })
 

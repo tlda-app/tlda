@@ -17,6 +17,8 @@ vm.runInNewContext(compiled, {
   exports,
   require(name) {
     if (name === 'tldraw') return { stopEventPropagation: e => e.stopPropagation() }
+    // The real mark helper: what a send strips is part of what is tested.
+    if (name === '../voice-pending-mark.mjs') return require('../src/voice-pending-mark.mjs')
     if (name === '../voice.mjs') return {
       isRecording: () => false, onRecordingChange: () => () => {},
       setVoiceTarget() {}, clearVoiceTarget() {},

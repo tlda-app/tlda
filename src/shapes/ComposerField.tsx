@@ -20,6 +20,7 @@ import { stopEventPropagation } from 'tldraw'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 // @ts-ignore — vanilla JS module
 import { setVoiceTarget, clearVoiceTarget, completeMessageSend, submitWhenVoiceFinal, isRecording, onRecordingChange, getActiveVoiceTextarea, hasActiveVoiceTarget, isVoiceAccumulatorActive } from '../voice.mjs'
+import { stripPendingSpeechMark } from '../voice-pending-mark.mjs'
 import { getComposerDraft, saveComposerDraft, flushComposerDraft, clearComposerDraft } from '../stores/composerDraftStore'
 
 type DispatchedComposerSend = {
@@ -263,7 +264,9 @@ export function ComposerField({
 
   const submitCurrent = (submittedText?: string) => {
     const ta = inputRef.current
-    const rawText = ta?.value || ''
+    // What the field holds, and what a send may carry: never the pending-speech mark.
+    const fieldValue = ta?.value || ''
+    const rawText = stripPendingSpeechMark(fieldValue)
     const text = keyPolicy === 'terminal' ? rawText : rawText.trim()
     if (!ta || !text.trim() || sendTargets.length === 0 || sendPendingRef.current) return false
     if (keyPolicy === 'chat' && onCommand?.(text, sendTargets, ta)) {
@@ -290,7 +293,7 @@ export function ComposerField({
       }
       // Voice may revise the field while the transport is pending. Clear only
       // the exact text this operation submitted; newer words are the next draft.
-      if (ta.value === rawText && (keyPolicy !== 'terminal' || draftGeneration.current === submittedGeneration)) {
+      if (ta.value === fieldValue && (keyPolicy !== 'terminal' || draftGeneration.current === submittedGeneration)) {
         ta.value = ''
         if (draftKey) clearComposerDraft(draftKey)
         ta.style.height = ''
@@ -346,7 +349,7 @@ export function ComposerField({
   submitAlternateRef.current = (submittedText?: string) => {
     if (!onAlternateSend) return false
     const ta = inputRef.current
-    const text = ta?.value.trim() || ''
+    const text = stripPendingSpeechMark(ta?.value || '').trim()
     if (!ta || !text || sendTargets.length === 0) return false
     onAlternateSend(text, sendTargets)
     ta.value = ''

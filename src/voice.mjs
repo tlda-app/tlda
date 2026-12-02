@@ -14,6 +14,7 @@ import { appendToken } from './authToken.ts'
 import { log } from './logger.ts'
 import { createSocketTransitionTracker } from './socketTransitions.mjs'
 import { createVoiceTransitionRing } from './voiceTransitions.mjs'
+import { PENDING_SPEECH_MARK, stripPendingSpeechMark } from './voice-pending-mark.mjs'
 import { perfTabId } from './perfTabId.ts'
 
 // Observation only: one record per open/close of the Deepgram bridge socket.
@@ -1028,7 +1029,6 @@ function setMicInputLevel(level) {
     const audible = _recording && (_micAudible ? _micLevel >= 0.02 : _micLevel >= 0.035)
     if (audible !== _micAudible) {
       _micAudible = audible
-      if (audible) _speechPendingSince ??= Date.now()
       _voiceHealthLabel = audible && voiceCanReportRawAudioFlowing() ? 'speech detected' : liveLivenessLabel()
       if (_recording) showRecordingHud()
       else showHud('off', '#9370db')
@@ -1793,6 +1793,7 @@ function voiceCauseDetails(now = Date.now()) {
   const lines = [
     `mic: ${track?.label || _micTrackLabel || 'none'} · track ${track ? `${track.readyState}${track.muted ? ', muted' : ''}` : 'none'} · AudioContext ${_deepgramContext?.state || 'none'}`,
     `socket: ${_deepgramRelayConnected ? 'open' : 'closed'} · recognizer ${_deepgramRecognizerStatus || 'none'} · queued ${queuedSpeechSeconds().toFixed(1)} s`,
+    ...(_lostSpeech ? [`lost since the last send: ${pendingSpeechText()}`] : []),
     ..._voiceEvents.slice(-8).map(event => `${clockTime(event.at)} ${event.what}`),
   ]
   return lines.join('\n')
@@ -1814,45 +1815,48 @@ function noteLostSpeech(seconds, why) {
   if (!(seconds > 0)) return
   _lostSpeech = { seconds: (_lostSpeech?.seconds || 0) + seconds, why }
   noteVoiceEvent(`~${Math.round(seconds)} s not transcribed (${why})`)
-  renderPendingSpeech()
+  vlog('speech not transcribed', { seconds: Math.round(seconds * 10) / 10, why })
 }
 
-function pendingSpeechText(now = Date.now()) {
+// What was lost since the last send, for the mic indicator's details.
+function pendingSpeechText() {
   if (_lostSpeech) return `~${Math.max(1, Math.round(_lostSpeech.seconds))} s not transcribed — ${_lostSpeech.why}`
-  const pending = pendingSpeechSeconds(now)
-  if (pending < 2) return null
-  const cause = voiceCause(now)
-  return `${'_'.repeat(Math.min(40, Math.round(pending)))} ${Math.round(pending)} s said, no text yet${cause ? ` — ${cause}` : ''}`
+  return null
 }
 
-// Under the composer, never in it: the placeholder is not text he could send.
+// Speech owed text for longer than this shows where the text will land.
+const PENDING_MARK_AFTER_S = 3
+let _pendingMarkActive = false
+
+// Skip, 2026-12-02: "it only works if it's in the text field, where the text
+// should go." While speech waits for text, the interim slot (where the words
+// will land, and which the arriving transcript replaces) holds a mark a block
+// per second, up to twelve. It is never sent (stripPendingSpeechMark) and goes
+// when text arrives or the utterance closes.
+function syncPendingMarker(now = Date.now()) {
+  const owed = _recording && _backend === 'deepgram' && _state === 'speech' ? pendingSpeechSeconds(now) : 0
+  const isMark = text => !!text && /^▁+$/.test(text)
+  if (_pendingMarkActive && !isMark(_interim)) _pendingMarkActive = false
+  if (owed >= PENDING_MARK_AFTER_S && (!_interim || _pendingMarkActive)) {
+    const mark = PENDING_SPEECH_MARK.repeat(Math.min(12, Math.round(owed)))
+    if (_interim === mark) return
+    _interim = mark
+    _pendingMarkActive = true
+    fillTextarea(_left + _interim + _right)
+  } else if (_pendingMarkActive && owed < PENDING_MARK_AFTER_S) {
+    _interim = ''
+    _pendingMarkActive = false
+    fillTextarea(_left + _right)
+  }
+}
+
+export { stripPendingSpeechMark }
+
+// Skip, 2026-12-02: nothing outside the text field and the mic indicator. The
+// pending mark lives in the composer's text (syncPendingMarker); what was lost
+// goes to the log and to the mic indicator's details.
 function renderPendingSpeech(now = Date.now()) {
-  if (typeof document === 'undefined') return
-  const text = pendingSpeechText(now)
-  let el = document.getElementById('voice-pending')
-  if (!text || !_activeTextarea) {
-    if (el) el.remove()
-    return
-  }
-  if (!el) {
-    el = document.createElement('div')
-    el.id = 'voice-pending'
-    el.setAttribute('role', 'status')
-    Object.assign(el.style, {
-      position: 'fixed', zIndex: '2147483646', pointerEvents: 'none', font: '12px/1.3 ui-monospace, monospace',
-      color: '#c8956a', background: 'rgba(20,20,28,0.82)', padding: '1px 6px', borderRadius: '3px',
-      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-    })
-    document.body.appendChild(el)
-  }
-  const rect = _activeTextarea.getBoundingClientRect?.()
-  if (rect) {
-    el.style.left = `${Math.max(0, rect.left)}px`
-    el.style.top = `${Math.max(0, rect.bottom + 2)}px`
-    el.style.maxWidth = `${Math.max(120, rect.width)}px`
-  }
-  el.dataset.lost = _lostSpeech ? 'true' : 'false'
-  el.textContent = text
+  syncPendingMarker(now)
 }
 
 function clearLostSpeech() {
@@ -3772,10 +3776,15 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       // that happens to be a suffix of the last one — from being swallowed.
       releaseSubmittedCarry('speech started')
       vlog('speech started')
+      // The recognizer heard him; text is owed from here until a result.
+      _speechPendingSince ??= Date.now()
       return
     }
 
     if (msg.type === 'utterance_end') {
+      // The utterance closed; a pending mark with no text was noise, not speech.
+      _speechPendingSince = null
+      syncPendingMarker()
       _dgIgnoreUntilUtteranceEnd = false
       _dgIgnoredSubmittedText = null
       // THE CARRY IS DELIBERATELY NOT RELEASED HERE, and this line is the bug
@@ -5543,6 +5552,7 @@ export const __test = {
   discardQueuedSpeech(reason) { clearDeepgramAudioBacklog(reason) },
   markVoiceResult() { markVoiceResult() },
   startedTalkingAt(ms) { _speechPendingSince = ms },
+  pendingMarkActive() { return _pendingMarkActive },
   visibilityChange() { onVoiceVisibilityChange() },
   setSessionVoiceInput(id) { _sessionVoiceInput = id },
   resetForVoiceTest() {

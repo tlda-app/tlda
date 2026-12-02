@@ -3,7 +3,7 @@ import test from 'node:test'
 import { JSDOM } from 'jsdom'
 
 // Skip, 2026-12-02: "nothing he says is ever silently dropped". Every way said
-// speech is lost now says so under the composer as "~N s not transcribed": queued
+// speech is lost now says so, in the log and the mic details: queued
 // speech retired at a boundary (a tap counts as accepting the transcript, his
 // rule of Nov 6 and 9), a final said while he was editing, and queued speech
 // from an older epoch found when the queue drains.
@@ -151,7 +151,7 @@ test('a tap in the composer retires queued speech, as Skip ruled, and says how m
   __test.queueSpeech(30)
   __test.enterEdit({ type: 'click', isTrusted: true })
   assert.equal(__test.backlogSeconds(), 0)
-  assert.equal(pending()?.textContent, '~30 s not transcribed — queued speech discarded (edit: click)')
+  assert.equal(__test.pendingSpeechText(), '~30 s not transcribed — queued speech discarded (edit: click)')
   __test.resetForVoiceTest()
 })
 
@@ -160,7 +160,7 @@ test('a message boundary still clears queued speech, and says how much', async (
   __test.queueSpeech(8)
   __test.advanceSpeechEpoch('send')
   assert.equal(__test.backlogSeconds(), 0)
-  assert.equal(pending()?.textContent, '~8 s not transcribed — queued speech discarded (send)')
+  assert.equal(__test.pendingSpeechText(), '~8 s not transcribed — queued speech discarded (send)')
   __test.resetForVoiceTest()
 })
 
@@ -169,7 +169,7 @@ test('a final said while he was editing is reported, not silently dropped', asyn
   __test.enterEdit({ type: 'input', isTrusted: true })
   const epoch = __test.state().speechEpoch
   __test.deepgramMessage({ type: 'transcript', epoch, text: 'please keep these five words', is_final: true, from_finalize: true })
-  assert.match(pending()?.textContent || '', /^~2 s not transcribed — "please keep these five words" said while you were editing$/)
+  assert.match(__test.pendingSpeechText() || '', /^~2 s not transcribed — "please keep these five words" said while you were editing$/)
   __test.resetForVoiceTest()
 })
 
