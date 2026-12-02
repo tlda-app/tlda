@@ -505,8 +505,10 @@ const CHROME_MIN_MISSINGNESS_MARKER_MS = 100
 let _speechEpoch = 0
 function advanceSpeechEpoch(reason) {
   // Captured PCM belongs to exactly one transcript/message epoch. Any boundary
-  // (send, target switch, reset, restart) invalidates the old audio eagerly.
-  // Cleared before the bump so the log names the epoch the speech belonged to.
+  // (send, target switch, reset, restart, and a tap in the composer, which Skip
+  // counts as accepting the transcript) invalidates the old audio eagerly.
+  // Cleared before the bump so the log names the epoch the speech belonged to;
+  // the composer says how much was not transcribed.
   clearDeepgramAudioBacklog(reason)
   _speechEpoch++
   // The bridge gates audio on `_deepgramReadyEpoch === _speechEpoch`, so an
@@ -1331,6 +1333,10 @@ function flushDeepgramAudioBacklog() {
     if (relay !== _deepgramWs || relay.readyState !== WebSocket.OPEN || deepgramWsBackpressured(relay)) return false
     try { sendVoicePcm(relay, chunk); return true } catch { return false }
   })
+  if (_deepgramAudioBacklog.lastStaleBytes > 0) {
+    noteLostSpeech(_deepgramAudioBacklog.lastStaleBytes / PCM_BYTES_PER_SECOND, 'queued speech from before a message boundary')
+    _deepgramAudioBacklog.lastStaleBytes = 0
+  }
   if (drained) {
     const now = Date.now()
     _audioChunkCadenceMs = _lastAudioChunkTime ? now - _lastAudioChunkTime : null
@@ -1797,6 +1803,11 @@ function voiceCauseDetails(now = Date.now()) {
 function pendingSpeechSeconds(now = Date.now()) {
   const untranscribed = _recording && _speechPendingSince ? (now - _speechPendingSince) / 1000 : 0
   return Math.max(_recording ? queuedSpeechSeconds() : 0, untranscribed)
+}
+
+// About how long it takes to say `text`, for a loss given in words.
+function spokenSeconds(text) {
+  return Math.max(1, String(text || '').trim().split(/\s+/).filter(Boolean).length / 2.5)
 }
 
 function noteLostSpeech(seconds, why) {
@@ -2598,6 +2609,7 @@ function fillTextarea(text, { allowDisconnectedTextarea = false } = {}) {
       prevLeftTail: vtail(prevLeft), leftTail: vtail(_left),
       state: _state, target: targetLabel(),
     })
+    noteLostSpeech(spokenSeconds(prevLeft.slice(Math.max(0, _left.length))), `text that was in the composer went missing ("${vtail(prevLeft, 30)}")`)
   }
   vdiscard('voice-delivery', 'delivered voice edit', {
     target: targetLabel(), from: edit.from, to: edit.to, insertLen: edit.insert.length,
@@ -3890,6 +3902,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
           sinceUserEdit: Number.isFinite(sinceUserEdit) ? sinceUserEdit : null,
           text: msg.text.slice(0, 40),
         })
+        if (msg.is_final) noteLostSpeech(spokenSeconds(msg.text), `"${msg.text.slice(0, 40)}" said while you were editing`)
         if (!msg.is_final) {
           advanceSpeechEpoch('interim while editing')
           resetDeepgramTextState({ preserveSubmittedCarry: true })
@@ -5524,6 +5537,8 @@ export const __test = {
   causeDetails() { return voiceCauseDetails() },
   tick() { runVoiceLivenessWatchdog() },
   pendingSpeechText() { return pendingSpeechText() },
+  backlogSeconds() { return _deepgramAudioBacklog.bytes / PCM_BYTES_PER_SECOND },
+  advanceSpeechEpoch(reason) { advanceSpeechEpoch(reason) },
   queueSpeech(seconds) { _deepgramAudioBacklog.push(_speechEpoch, new Int16Array(Math.round(seconds * PCM_BYTES_PER_SECOND / 2)).buffer) },
   discardQueuedSpeech(reason) { clearDeepgramAudioBacklog(reason) },
   markVoiceResult() { markVoiceResult() },

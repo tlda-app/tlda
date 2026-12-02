@@ -238,9 +238,11 @@ export class PcmBacklog {
   drain(epoch, send) {
     this._prune()
     const pending = this.chunks.filter(chunk => chunk.epoch === epoch)
-    // Anything from another epoch is stale and can never be replayed.
+    // Anything from another epoch is stale and can never be replayed. What it
+    // held is kept in lastStaleBytes so the caller can say it was lost.
     const stale = this.chunks.filter(chunk => chunk.epoch !== epoch)
     this.dropped += stale.length
+    this.lastStaleBytes = stale.reduce((sum, chunk) => sum + chunk.buffer.byteLength, 0)
     this.chunks = []
     this.bytes = 0
     for (let i = 0; i < pending.length; i++) {
