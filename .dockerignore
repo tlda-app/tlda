@@ -25,6 +25,7 @@ telemetry
 coverage
 docs
 extensions
+!extensions/tlda-classroom-positron/src/classroom-upload.js
 homebrew
 mcp-server
 public
@@ -45,6 +46,7 @@ mcp-server/lib/*
 !mcp-server/lib/thread-filter-normalize.mjs
 !mcp-server/lib/capture-failure.mjs
 !mcp-server/lib/tool-output.mjs
+!mcp-server/lib/deck-annotation-overlay.mjs
 !src
 src/*
 !src/fleet
