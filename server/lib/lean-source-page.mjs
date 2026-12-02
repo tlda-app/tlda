@@ -51,13 +51,28 @@ function escapeAttribute(text) {
 // coloured by the official Lean grammar. Each line carries `id="L<n>"`, the
 // fragment a cited Lean line already uses, and `data-source-line`, which the
 // rendered-page Cmd-click reads to open the source editor at that line.
-export function renderLeanDocumentHtml({ source, title }) {
+// How the app draws Lean code: flat, in the official grammar's colours.
+export const LEAN_CODE_STYLE = "margin: 0; font: 0.8rem/1.55 'SF Mono', 'Fira Mono', monospace; white-space: pre; overflow-x: auto;"
+
+/** Lean source as coloured line spans. `anchors` gives each line its
+ *  `id="L<n>"` and `data-source-line`, for a page that is the file itself. */
+export function leanLinesHtml(source, { anchors = true } = {}) {
   const lines = leanTokens(source)
   if (source.endsWith('\n') || !source) lines.pop()
-  const body = lines.map((tokens, index) => `<span class="line" id="L${index + 1}" data-source-line="${index + 1}">${tokens.map(token => {
+  return lines.map((tokens, index) => `<span class="line"${anchors ? ` id="L${index + 1}" data-source-line="${index + 1}"` : ''}>${tokens.map(token => {
     const italic = token.fontStyle & 1 ? ';font-style:italic' : ''
     return `<span style="color:${escapeAttribute(String(token.color || ''))}${italic}">${escapeText(token.content)}</span>`
   }).join('')}</span>`).join('\n')
+}
+
+/** A Lean excerpt inside another page (a Markdown section): the same drawing,
+ *  with no box behind it whatever that page's own code style is. */
+export function leanCodeBlockHtml(source) {
+  return `<pre style="${LEAN_CODE_STYLE} background: transparent; padding: 0;"><code class="language-lean">${leanLinesHtml(source, { anchors: false })}</code></pre>`
+}
+
+export function renderLeanDocumentHtml({ source, title }) {
+  const body = leanLinesHtml(source)
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -67,7 +82,7 @@ export function renderLeanDocumentHtml({ source, title }) {
   <style>
     html, body { background: transparent; }
     body { color: #222222; margin: 0; padding: 48px 40px 80px; }
-    pre { margin: 0; font: 0.8rem/1.55 'SF Mono', 'Fira Mono', monospace; white-space: pre; overflow-x: auto; }
+    pre { ${LEAN_CODE_STYLE} }
     .line:target { background: rgba(255, 213, 79, 0.35); }
   </style>
 </head>

@@ -8,6 +8,7 @@ import { basename, join, relative } from 'node:path'
 import { paperLeanCorrespondence } from '../../shared/paper-lean-correspondence.mjs'
 import { isCompanionPath } from '../../shared/tex-deps.mjs'
 import { leanCheckRecordPath } from '../../shared/lean-check-record.mjs'
+import { leanCodeBlockHtml } from './lean-source-page.mjs'
 
 export const paperLeanFile = primary => `${basename(primary, '.tex')}-paper-lean.json`
 
@@ -113,11 +114,13 @@ function writePaperLeanSections(outDir, primary, sections) {
   renameSync(index + '.tmp', index)
 }
 
-const fence = text => {
-  const longest = Math.max(2, ...[...String(text).matchAll(/`+/g)].map(m => m[0].length))
-  return '`'.repeat(longest + 1)
-}
-const code = (text, language = 'lean') => { const f = fence(text); return `${f}${language}\n${String(text).replace(/\s+$/, '')}\n${f}` }
+// Lean is drawn as the app draws a Lean document (lean-source-page.mjs), as
+// one HTML block: markdown-it ends an HTML block at a blank line, and an
+// empty Lean line is a span, never a blank line.
+const code = text => leanCodeBlockHtml(String(text).replace(/\s+$/, ''))
+// A file and line, quietly: where the Lean is, not a thing to read.
+const escapeHtml = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+const fileLine = (path, line) => `<span style="color: #6a737d; font-size: 0.85em;">${escapeHtml(path)}:${line}</span>`
 const STATUS = { checked: '✓ checked', partial: '◐ partial', stale: '↻ stale', 'check-failed': '✗ check failed', 'not-checked': '○ not checked' }
 const PAIRING = { 'kind-mismatch': 'kind mismatch', fields: 'no block of its own: fields only', 'empty-header': 'Lean header with no declaration', none: 'no Lean counterpart' }
 
@@ -146,21 +149,21 @@ function itemMarkdown(row, note = '') {
   out.push(`### ${itemName(row)}${row.title && row.kind !== 'equation' ? ` · ${row.title}` : ''}${note ? `${where} · ${note}` : ''}`, '')
   if (marks.length) out.push(marks.map(mark => `**${mark}**`).join(' · '), '')
   for (const block of pairs) {
-    out.push(`\`${block.name || 'header only'}\` · ${block.kind} · \`${block.path}:${block.startLine}\`${block.part ? ` · ${block.part}` : ''}`, '')
+    out.push(`**${escapeHtml(block.name || 'header only')}** · ${block.kind}${block.part ? ` · ${block.part}` : ''} · ${fileLine(block.path, block.startLine)}`, '')
     const text = block.check?.statement || block.declaration?.text || leanCode(block.source)
     if (text) out.push(code(text), '')
   }
   if (row.kind === 'claim') for (const block of lean.blocks.filter(b => b.kind === 'structure')) {
-    out.push(`Hypotheses bundled under this label: \`${block.name}\` · \`${block.path}:${block.startLine}\``, '')
+    out.push(`Hypotheses bundled under this label: **${escapeHtml(block.name)}** · ${fileLine(block.path, block.startLine)}`, '')
   }
   if (lean.fields.length) {
     out.push('Fields that name it:', '')
-    for (const field of lean.fields) out.push(`- ${field.part ? `(${field.part}) ` : ''}\`${field.structure}.${field.field}\` · \`${field.path}:${field.line}\``)
+    for (const field of lean.fields) out.push(`- ${field.part ? `(${field.part}) ` : ''}${escapeHtml(`${field.structure}.${field.field}`)} · ${fileLine(field.path, field.line)}`)
     out.push('')
   }
   if (lean.hiddenFields.length) {
     out.push('Lean conventions the paper does not print:', '')
-    for (const field of lean.hiddenFields) out.push(`- \`${field.structure}.${field.field}\` · ${field.comment}`)
+    for (const field of lean.hiddenFields) out.push(`- ${escapeHtml(`${field.structure}.${field.field}`)} · ${escapeHtml(field.comment)}`)
     out.push('')
   }
   return out

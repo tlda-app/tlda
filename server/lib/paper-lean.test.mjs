@@ -8,7 +8,9 @@ const row = (key, extra) => ({ key, target: 'main', label: key, kind: 'claim', e
 const record = {
   revision: 'a'.repeat(40), targets: [{ target: 'main', root: 'main.tex' }], reached: 5,
   rows: [
-    row('A', { via: 'body', depth: 0, parent: null, line: 1 }),
+    row('A', { via: 'body', depth: 0, parent: null, line: 1, lean: { pairing: 'paired', fields: [], leanOnly: [], hiddenFields: [],
+      blocks: [{ kind: 'theorem', name: 'thmA', path: 'checks/A.lean', startLine: 7, part: null, source: '', declaration: null,
+        check: { status: 'checked', statement: 'True', assumes: [] } }] } }),
     row('S', { via: 'statement', depth: 1, parent: 'A', kind: 'assumption', envName: 'Assumption', line: 5 }),
     row('P', { via: 'proof', depth: 1, parent: 'A', envName: 'Lemma', page: 9, clip: { page: 9, yTop: 0, yBottom: 5 }, line: 50 }),
     row('Q', { via: 'statement', depth: 2, parent: 'P', envName: 'Lemma', page: 9, clip: { page: 9, yTop: 6, yBottom: 9 }, line: 60 }),
@@ -37,4 +39,11 @@ test("a section's height before it renders counts what shows, and not what is fo
   const withFold = estimateSectionHeight('## p. 1\n\n### Theorem 1\n\n```lean\na\nb\n```\n<details>\n<summary>Used in the proof</summary>\n\n' + '### Lemma\n\ntext\n'.repeat(50) + '</details>\n')
   assert.ok(shown < 400)
   assert.equal(withFold, shown + 30)
+})
+
+test('Lean is drawn as the app draws Lean, flat and coloured, with its file and line quiet', () => {
+  const text = paperLeanMarkdown(record)
+  assert.match(text, /<pre style="[^"]*background: transparent[^"]*"><code class="language-lean"><span class="line">/)
+  assert.ok(!text.includes('```'))
+  assert.match(text, /\*\*thmA\*\* · theorem · <span style="color: #6a737d; font-size: 0\.85em;">checks\/A\.lean:7<\/span>/)
 })
