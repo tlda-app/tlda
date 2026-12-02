@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { attachPaperLeanSourceClick, collapsePaperLeanLinks, jumpToPaperLeanEntry } from '../src/paperLeanJump.ts'
+import { hasActivePaperLean, isPaperLeanVisible, registerPaperLeanEditor, setPaperLeanVisible, togglePaperLeanVisible } from '../src/paperLeanVisibility.ts'
 import { htmlIframeElements } from '../src/htmlIframeRegistry.ts'
 import type { ReadingEntry } from '../src/leanReading.ts'
 
@@ -92,25 +93,74 @@ test('jumpToPaperLeanEntry locates the exact anchor, unfolds proof details, and 
   }
 })
 
-test('attachPaperLeanSourceClick opens the clicked Lean file at its exact line', () => {
+test('attachPaperLeanSourceClick opens clicked file:line links and jumps on Uses chips', () => {
   const opened: Array<[string, string, number, boolean | undefined]> = []
+  const jumped: Array<[string, number, string]> = []
   const listeners = new Map<string, Function>()
   const doc: any = {
     addEventListener: (type: string, fn: Function) => listeners.set(type, fn),
     removeEventListener: (type: string) => listeners.delete(type),
   }
-  const detach = attachPaperLeanSourceClick(doc, 'idio', (project, file, line, _col, alt) => {
-    opened.push([project, file, line, alt])
-  })
+  const detach = attachPaperLeanSourceClick(
+    doc,
+    'idio',
+    (project, file, line, _col, alt) => { opened.push([project, file, line, alt]) },
+    (target, page, label) => { jumped.push([target, page, label]) },
+  )
   let prevented = false
   listeners.get('click')!({
     button: 0, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
-    target: { closest: () => ({ dataset: { leanFile: 'checks/Corollaries.lean', leanLine: '35' } }) },
+    target: { closest: (sel: string) => sel.includes('data-lean-file') ? ({ dataset: { leanFile: 'checks/Corollaries.lean', leanLine: '35' } }) : null },
     preventDefault: () => { prevented = true },
     stopImmediatePropagation: () => {},
   })
   assert.equal(prevented, true)
   assert.deepEqual(opened, [['idio', 'checks/Corollaries.lean', 35, false]])
+
+  prevented = false
+  listeners.get('click')!({
+    button: 0, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
+    target: { closest: (sel: string) => sel.includes('data-lean-jump-label') ? ({ dataset: { leanJumpLabel: 'as:dgp', leanJumpTarget: 'manuscript', leanJumpPage: '8' } }) : null },
+    preventDefault: () => { prevented = true },
+    stopImmediatePropagation: () => {},
+  })
+  assert.equal(prevented, true)
+  assert.deepEqual(jumped, [['manuscript', 8, 'as:dgp']])
   detach()
   assert.equal(listeners.size, 0)
+})
+
+test('Paper ⇄ Lean local visibility toggles per project and auto-reveals on jump', () => {
+  const project = 'idio-vis-test'
+  const shapes = new Map<string, any>([
+    ['shape:paper-p23', { id: 'shape:paper-p23', type: 'svg-page', x: 0, y: 23480, props: { w: 800, h: 1035 } }],
+    ['shape:lean-p23', { id: 'shape:lean-p23', type: 'html-page', x: 848, y: 23480, props: { w: 800, h: 2026, url: '/docs/idio/manuscript-paper-lean/manuscript-p23.html' } }],
+  ])
+  const editor: any = {
+    getCurrentPageShapes: () => [...shapes.values()],
+    getShapePageBounds: () => ({ x: 0, y: 23480, w: 800, h: 1035 }),
+    getViewportPageBounds: () => ({ minX: -50, maxX: 900, minY: 23200, maxY: 24500 }),
+    centerOnPoint: () => {},
+  }
+  assert.equal(hasActivePaperLean(project), false)
+  const unregister = registerPaperLeanEditor(editor, project)
+  assert.equal(hasActivePaperLean(project), true)
+  assert.equal(isPaperLeanVisible(project), true)
+  assert.equal(togglePaperLeanVisible(project), false)
+  assert.equal(isPaperLeanVisible(project), false)
+
+  // Jumping to an in-text Lean link automatically reveals a hidden column.
+  const ok = jumpToPaperLeanEntry(editor, {
+    target: 'manuscript',
+    page: 23,
+    label: 'cor:two-way',
+    paperShapeId: 'shape:paper-p23' as any,
+    paperOffsetY: 385,
+  })
+  assert.equal(ok, true)
+  assert.equal(isPaperLeanVisible(project), true)
+
+  setPaperLeanVisible(project, true)
+  unregister()
+  assert.equal(hasActivePaperLean(project), false)
 })

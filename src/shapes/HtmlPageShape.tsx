@@ -1,6 +1,6 @@
 import { attachBrowsePencilGestures } from '../tools/browsePencilGestures'
 import { attachHtmlSourceClick } from '../htmlSourceClick'
-import { attachPaperLeanSourceClick, PAPER_LEAN_URL_RE } from '../paperLeanJump'
+import { attachPaperLeanSourceClick, jumpToPaperLeanEntry, PAPER_LEAN_URL_RE } from '../paperLeanJump'
 import { openSource } from '../sourceEditorJump'
 import {
   BaseBoxShapeUtil,
@@ -2323,7 +2323,14 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           ? attachHtmlSourceClick(doc, project.projectName, pageSource, window.document)
           : () => {}
         const leanSource = project?.projectName && PAPER_LEAN_URL_RE.test(shape.props.url || '')
-          ? attachPaperLeanSourceClick(doc, project.projectName, openSource)
+          ? attachPaperLeanSourceClick(doc, project.projectName, openSource, (target, page, label) => {
+              jumpToPaperLeanEntry(editor, {
+                target,
+                page,
+                label,
+                getHeadingY: getHtmlHeadingY,
+              })
+            })
           : () => {}
         detach = () => { pencil(); source(); leanSource() }
       }

@@ -185,14 +185,22 @@ export function companionDeclarations(content, blocks) {
     const line = i + 1
     const block = blocks.find(b => b.startLine <= line && b.endLine >= line) || null
     let end = i + 1
-    while (end < code.length && !DECLARATION.test(code[end]) && !/^\s*--\s*-{4,}\s*\\ref\{/.test(raw[end]) && !/^(end|namespace|section|open|variable)\b/.test(code[end])) end++
+    // Only a column-0 `-- ---- \ref{...} ----` starts a new top-level block;
+    // indented `-- ---- \ref{...} ----` comments inside a `structure ... where`
+    // mark individual fields and must not truncate the structure.
+    while (end < code.length && !DECLARATION.test(code[end]) && !/^--\s*-{4,}\s*\\ref\{/.test(raw[end]) && !/^(end|namespace|section|open|variable)\b/.test(code[end])) end++
+    // Do not swallow a `/-- ... -/` docstring that belongs to the next declaration.
+    if (end < code.length && DECLARATION.test(code[end])) {
+      end = Math.max(i + 1, docStart(raw, end + 1) - 1)
+    }
     // A Prop: a structure or class declared `: Prop`, or a def whose type is
     // Prop or whose body is a proposition. Otherwise it is data the Lean
     // statement is set in.
     const head = code.slice(i, end).join('\n').split(/:=|\bwhere\b/)[0]
     const body = code.slice(i, end).join('\n').split(':=')[1] || ''
     const prop = /:\s*Prop\s*$/.test(head.trim()) || (/^(def|abbrev)$/.test(match[1]) && /^\s*(∀|∃|¬|\()/u.test(body) && !/:\s*(?!Prop)[^:]*$/.test(head.replace(/\([^()]*\)|\{[^{}]*\}|\[[^\[\]]*\]/g, '')))
-    out.push({ keyword: match[1], kind: leanKind(match[1]), name: match[2], short: match[2].split('.').at(-1), line, endLine: end, block, prop })
+    const name = match[2].replace(/\.$/, '')
+    out.push({ keyword: match[1], kind: leanKind(match[1]), name, short: name.split('.').at(-1), line, endLine: end, block, prop })
   }
   return out
 }
@@ -223,9 +231,10 @@ export function structureFields(content, decl) {
 // ---------------------------------------------------------------- the walk
 
 const ROOT_KINDS = new Set(['claim'])
-// The identifier heading a binder's type `(h : T …)`, a premise `… → T …`, or
-// the body after `∀ …,`.
-const HYPOTHESIS_HEAD = /(?:\(\s*(?:[^\s:()]+\s+)*[^\s:()]+\s*:\s*|→\s*|,\s*|^\s*)([A-Za-z_][A-Za-z0-9_'.₀-₉]*)/gmu
+// The identifier heading a binder's type `(h : T …)` / `(h : ∀ …, T …)` or an
+// implication premise `… → T …` / `… → (T …)`.
+const BINDER_HEAD = /\(\s*(?:[^\s:()]+\s+)*[^\s:()]+\s*:\s*(?:∀[^,]*,\s*)?\(*\s*([A-Za-z_][A-Za-z0-9_'.₀-₉]*)/gmu
+const PREMISE_HEAD = /(?:→\s*|,\s*|^\s*)\(*\s*([A-Za-z_][A-Za-z0-9_'.₀-₉]*)/gmu
 const SECTION_MEMBERS = new Set(['assumption', 'definition'])
 
 /**
@@ -326,7 +335,10 @@ export function paperLeanCorrespondence({ targets, companions, records = new Map
   const companionNamed = (name, own) => (declarationByShort.get(name.split('.').at(-1)) || []).filter(d => !own.has(d.name) && d.kind !== 'theorem')
   const leanTakes = (text, own) => {
     const code = maskLeanNonCode(text || '')
-    const heads = new Set([...code.matchAll(HYPOTHESIS_HEAD)].map(m => m[1]))
+    const heads = new Set([...code.matchAll(BINDER_HEAD)].map(m => m[1]))
+    for (const m of code.matchAll(PREMISE_HEAD)) {
+      if (code.indexOf('→', m.index + m[0].length) !== -1) heads.add(m[1])
+    }
     const hypotheses = [...heads].flatMap(name => companionNamed(name, own))
     const named = new Set([...code.matchAll(/[A-Za-z_][A-Za-z0-9_'.₀-₉]*/gu)].map(m => m[0]))
     const definitions = [...named].flatMap(name => companionNamed(name, own).filter(d => d.block))
@@ -361,8 +373,15 @@ export function paperLeanCorrespondence({ targets, companions, records = new Map
       for (const decl of found.definitions) takes.set(decl.name, decl)
     }
     // A hypothesis no paper label heads: something Lean takes that the paper
-    // does not state as an assumption of this item.
-    const labelled = name => (declarationByShort.get(name.split('.').at(-1)) || []).some(d => d.block)
+    // does not state as an assumption of this item. Declarations whose own
+    // docstring names a resolved paper label (theorem-level bundles) are
+    // paper-backed rather than unprinted Lean-only hypotheses.
+    const docResolvesLabel = d => {
+      const doc = leanDoc(d.content, d.line)
+      if (!doc) return false
+      return [...doc.matchAll(TAG)].some(m => !/^https?:/.test(m[1]) && !!resolveWritten(m[1]))
+    }
+    const labelled = name => (declarationByShort.get(name.split('.').at(-1)) || []).some(d => d.block || docResolvesLabel(d))
     const leanOnly = [...hypotheses.values()].filter(d => !d.block && !labelled(d.name) && (d.prop || d.kind === 'structure'))
       .map(d => ({ name: d.name, role: d.prop ? 'hypothesis' : 'setting', path: d.path, line: d.line, doc: leanDoc(d.content, d.line) }))
     const hiddenFields = lean.flatMap(b => b.fields.filter(f => f.leanOnly).map(f => ({ structure: b.name, field: f.name, path: b.path, line: f.line, comment: f.comment })))

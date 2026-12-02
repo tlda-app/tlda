@@ -85,8 +85,11 @@ export const paperLeanIndexFile = primary => `${basename(primary, '.tex')}-paper
 // its content and the sections below move down (src/besidePaperRestack.ts),
 // but one drawn too tall leaves the next section below its page.
 export function estimateSectionHeight(markdown) {
-  let height = 60, code = false, folded = false
+  let height = 60, code = false, folded = false, inStyle = false
   for (const line of String(markdown).split('\n')) {
+    if (/^<style\b/.test(line)) { inStyle = true; continue }
+    if (/^<\/style>/.test(line)) { inStyle = false; continue }
+    if (inStyle) continue
     if (/^<details>/.test(line)) { folded = true; height += 30; continue }
     if (/^<\/details>/.test(line)) { folded = false; continue }
     if (folded) continue
@@ -94,11 +97,12 @@ export function estimateSectionHeight(markdown) {
     if (!trimmed || trimmed === '<main>' || trimmed === '</main>') continue
     if (/^`{3,}/.test(line)) { code = !code; if (code) height += 20; continue }
     if (code) { height += 20 * Math.max(1, Math.ceil(line.length / 95)); continue }
-    // Syntax-highlighted Lean code blocks use white-space: pre with one
-    // <span class="line"> per visual line; HTML markup must not inflate wrapping.
-    if (line.includes('<span class="line"')) {
+    // Syntax-highlighted Lean code blocks wrap cleanly inside the 800 px column;
+    // measure only visible text (never span markup) so estimates stay tight.
+    if (line.includes('<span class="line')) {
       if (line.includes('<pre')) height += 16
-      height += 20
+      const visible = line.replace(/<[^>]+>/g, '')
+      height += 20 * Math.max(1, Math.ceil(visible.length / 92))
       continue
     }
     if (/^## /.test(line)) { height += 48; continue }
@@ -125,15 +129,13 @@ function writePaperLeanSections(outDir, primary, sections) {
   renameSync(index + '.tmp', index)
 }
 
-// Lean is drawn as the app draws a Lean document (lean-source-page.mjs), as
-// one HTML block: markdown-it ends an HTML block at a blank line, and an
-// empty Lean line is a span, never a blank line.
-const code = text => leanCodeBlockHtml(String(text).replace(/\s+$/, ''))
 // A file and line, quietly: where the Lean is, clickable to open that source line on demand.
 const escapeHtml = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const fileLine = (path, line) => `<span role="button" tabindex="0" data-lean-file="${escapeHtml(path)}" data-lean-line="${line}" title="Open ${escapeHtml(path)}:${line}" style="color: #6a737d; font-size: 0.85em; cursor: pointer; border-bottom: 1px dotted #8b949e;">${escapeHtml(path)}:${line}</span>`
 const STATUS = { checked: '✓ checked', partial: '◐ partial', stale: '↻ stale', 'check-failed': '✗ check failed', 'not-checked': '○ not checked' }
 const PAIRING = { 'kind-mismatch': 'kind mismatch', fields: 'no block of its own: fields only', 'empty-header': 'Lean header with no declaration', none: 'no Lean counterpart' }
+const LEAN_CONVENTION = /not printed|lean convention|lean wiring|not an assumption/i
+const PAPER_TAG = /(?:^|[\s(,;])([A-Za-z][A-Za-z0-9]*:[A-Za-z0-9_.\-]*[A-Za-z0-9_])/
 
 function itemName(row) {
   const word = row.envName || (row.kind === 'equation' ? 'Eq.' : row.kind === 'section' ? 'Section' : '')
@@ -144,29 +146,230 @@ function itemName(row) {
 // A block's code without its header and quote lines: what Lean reads.
 const leanCode = source => String(source).split('\n').filter(line => !/^\s*--\s*(-{4,}|>)/.test(line)).join('\n').trim()
 
+/** Shorten repeated project-local namespace prefixes (`Root.Sub.Name` → `Name`)
+ *  when unambiguous within the excerpt, returning both the shortened text and
+ *  a tooltip map (`short` → `full`) so hovering shows the exact Lean name. */
+export function shortenLeanNamespacesWithMap(text, rootNamespace) {
+  const tooltips = new Map()
+  if (!rootNamespace || !text) return { text: String(text || ''), tooltips }
+  const escaped = rootNamespace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`\\b${escaped}(?:\\.[A-Za-z_][A-Za-z0-9_']*)+`, 'g')
+  const matches = [...String(text).matchAll(re)].map(m => m[0])
+  if (!matches.length) return { text: String(text), tooltips }
+  const byShort = new Map()
+  for (const full of matches) {
+    const short = full.split('.').at(-1)
+    if (!byShort.has(short)) byShort.set(short, new Set())
+    byShort.get(short).add(full)
+  }
+  const shortened = String(text).replace(re, full => {
+    const parts = full.split('.')
+    const short = parts.at(-1)
+    const display = byShort.get(short)?.size === 1 ? short : parts.slice(-2).join('.')
+    if (display !== full) tooltips.set(display, full)
+    return display
+  })
+  return { text: shortened, tooltips }
+}
+
+export const shortenLeanNamespaces = (text, rootNamespace) =>
+  shortenLeanNamespacesWithMap(text, rootNamespace).text
+
+/** True when a line holds only implicit `{...}` and typeclass `[...]` binders
+ *  (optionally preceded by `∀`), which are Lean plumbing rather than math. */
+function isImplicitBinderLine(line) {
+  let s = line.trim()
+  if (!s) return false
+  if (s.startsWith('∀')) s = s.slice(1).trim()
+  if (!s || (s[0] !== '{' && s[0] !== '[')) return false
+  let i = 0, groups = 0
+  while (i < s.length) {
+    while (i < s.length && /\s/.test(s[i])) i++
+    if (i >= s.length) break
+    const open = s[i]
+    if (open !== '{' && open !== '[') return false
+    const close = open === '{' ? '}' : ']'
+    let depth = 1
+    i++
+    while (i < s.length && depth > 0) {
+      if (s[i] === open) depth++
+      else if (s[i] === close) depth--
+      i++
+    }
+    if (depth !== 0) return false
+    groups++
+  }
+  return groups > 0
+}
+
+const PROOF_ELLIPSIS_LINE = /^\s*have\s+[A-Za-z_][A-Za-z0-9_']*\s*:=\s*⋯\s*;?\s*$/
+
+/** 0-based line index → plain-English hover explanation for boilerplate lines
+ *  (dimmed at rest, restored to full opacity on hover so readers unfamiliar
+ *  with Lean can still inspect them without clutter). */
+function boilerplateLines(text, { isStructure = false } = {}) {
+  const lines = String(text).split('\n')
+  const dim = new Map()
+  const PLUMBING_TIP = 'Lean typeclass / implicit-variable plumbing (hover to read clearly)'
+  const PROOF_WITNESS_TIP = 'Lean proof-term witness abbreviated by the pretty-printer (hover to read clearly)'
+  const CONVENTION_TIP = 'Lean convention not printed in the paper (hover to read clearly)'
+  let inWhere = false
+  let dimField = false
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (!isStructure) {
+      if (isImplicitBinderLine(line)) dim.set(i, PLUMBING_TIP)
+      else if (PROOF_ELLIPSIS_LINE.test(line)) dim.set(i, PROOF_WITNESS_TIP)
+      continue
+    }
+    if (!inWhere) {
+      if (isImplicitBinderLine(line)) dim.set(i, PLUMBING_TIP)
+      if (/\bwhere\b/.test(line.replace(/--.*$/, ''))) inWhere = true
+      continue
+    }
+    const fieldMatch = /^\s+([^\s:(]+)\s*:/.exec(line.replace(/--.*$/, ''))
+    if (fieldMatch && !/^\s*\|/.test(line)) {
+      const comment = /--(.*)$/.exec(line)?.[1] || ''
+      dimField = LEAN_CONVENTION.test(comment) && !PAPER_TAG.test(comment)
+      if (dimField) dim.set(i, CONVENTION_TIP)
+    } else if (dimField && /^\s/.test(line)) {
+      dim.set(i, CONVENTION_TIP)
+    } else {
+      dimField = false
+    }
+  }
+  return dim.size ? dim : null
+}
+
+/** Extract leading `/-- ... -/` Lean docstring from a declaration's text. */
+function extractDocstring(declarationText) {
+  const match = /^\s*\/--([\s\S]*?)-\//.exec(String(declarationText || ''))
+  if (!match) return null
+  return match[1].replace(/\s+/g, ' ').trim() || null
+}
+
+/** Skip docstrings that merely restate the item's heading and title. */
+function isRedundantDocstring(doc, row) {
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  const d = norm(doc)
+  if (!d || d.length <= 24) return true
+  const heading = norm(`${itemName(row)} ${row.title || ''}`)
+  return d === heading || d === norm(itemName(row))
+}
+
+// Lean is drawn as the app draws a Lean document (lean-source-page.mjs), as
+// one HTML block: markdown-it ends an HTML block at a blank line, and an
+// empty Lean line is a span, never a blank line. Wrapped for the 800 px column.
+function renderLeanExcerpt(raw, { rootNamespace = null, isStructure = false } = {}) {
+  const cleaned = isStructure ? leanCode(raw) : String(raw).replace(/\s+$/, '')
+  const { text: shortened, tooltips } = shortenLeanNamespacesWithMap(cleaned, rootNamespace)
+  const dimLines = boilerplateLines(shortened, { isStructure })
+  return leanCodeBlockHtml(shortened, { wrap: true, dimLines, tooltips })
+}
+
+const SECTION_STYLE = `<style>
+.lean-bp { opacity: 0.42; transition: opacity 0.15s ease; }
+.lean-bp:hover { opacity: 1; }
+.lean-ns { text-decoration: underline dotted rgba(100,116,139,0.45); text-underline-offset: 2px; }
+.lean-uses { font-size: 0.84em; color: #57606a; margin: 4px 0 10px; line-height: 1.8; }
+.lean-use-chip { display: inline-block; padding: 0 6px; margin: 0 4px 2px 0; border-radius: 4px; background: rgba(100,116,139,0.09); color: #24292f; cursor: pointer; }
+.lean-use-chip:hover { background: rgba(37,99,235,0.14); color: #1d4ed8; }
+.lean-doc { font-size: 0.88em; color: #4b5563; margin: 2px 0 8px; line-height: 1.45; }
+details { margin: 6px 0 10px; padding-left: 10px; border-left: 2px solid rgba(100,116,139,0.22); }
+details > summary { cursor: pointer; color: #374151; font-size: 0.9em; padding: 2px 0; }
+details > summary:hover { color: #111827; }
+</style>`
+
+function dominantNamespace(record) {
+  const counts = new Map()
+  for (const row of record.rows || []) {
+    for (const block of row.lean?.blocks || []) {
+      const name = block.check?.name || block.name || ''
+      const dot = name.indexOf('.')
+      if (dot > 0) {
+        const root = name.slice(0, dot)
+        counts.set(root, (counts.get(root) || 0) + 1)
+      }
+    }
+  }
+  let best = null, bestCount = 0
+  for (const [root, count] of counts) {
+    if (count > bestCount) { best = root; bestCount = count }
+  }
+  return best
+}
+
+const isCompactEquationStub = (row, folded) =>
+  row.kind === 'equation' && row.lean.pairing === 'none' && !(folded.get(row.key)?.length)
+
 /** One item: what Lean states for it, its status and where the block is. */
-function itemMarkdown(row, note = '') {
+function itemMarkdown(row, { note = '', rootNamespace = null, uses = [] } = {}) {
   const out = []
   const lean = row.lean
   const theorem = lean.blocks.find(b => b.kind === 'theorem')
   const pairs = row.kind === 'claim' ? lean.blocks.filter(b => b.kind === 'theorem') : lean.blocks.filter(b => b.kind === 'structure' || b.kind === 'def')
-  const marks = [
+  const plainMarks = [
     theorem?.check ? STATUS[theorem.check.status] || theorem.check.status : null,
     theorem?.check?.assumes?.length ? `assumes ${theorem.check.assumes.join(', ')}` : null,
     PAIRING[lean.pairing] || null,
-    ...lean.leanOnly.filter(item => item.role === 'hypothesis').map(item => `assumed in Lean, not proved: ${item.name}`),
-  ].filter(Boolean)
+  ].filter(Boolean).map(mark => `**${mark}**`)
+  const externalHyps = lean.leanOnly.filter(item => item.role === 'hypothesis')
+  if (externalHyps.length) {
+    const links = externalHyps.map(item => {
+      const tip = item.doc ? `${item.doc} (${item.path}:${item.line})` : `Open ${item.path}:${item.line}`
+      return `<span role="button" tabindex="0" data-lean-file="${escapeHtml(item.path)}" data-lean-line="${item.line}" title="${escapeHtml(tip)}" style="color: #9a5b00; font-weight: 600; cursor: pointer; border-bottom: 1px dotted #9a5b00;">${escapeHtml(item.name)}</span>`
+    }).join(', ')
+    plainMarks.push(`<span style="color: #9a5b00; font-weight: 600;">⚠ assumed in Lean, not proved:</span> ${links}`)
+  }
   const where = row.page ? ` · p. ${row.page}` : ''
   const anchor = row.label ? `<span id="${paperLeanAnchor(row.label)}" data-lean-label="${escapeHtml(row.label)}"></span>` : ''
   out.push(`### ${anchor}${itemName(row)}${row.title && row.kind !== 'equation' ? ` · ${row.title}` : ''}${note ? `${where} · ${note}` : ''}`, '')
-  if (marks.length) out.push(marks.map(mark => `**${mark}**`).join(' · '), '')
+  if (plainMarks.length) out.push(plainMarks.join(' · '), '')
+  if (uses.length) {
+    const chips = uses.map(entry => {
+      const dep = entry.target
+      const depPage = dep.clip?.page ?? dep.page ?? null
+      const pageLabel = depPage ? ` · p. ${depPage}` : ''
+      const labelText = entry.label || itemName(dep)
+      const tip = entry.tip || (() => {
+        const leanNames = dep.lean?.blocks?.map(b => b.name).filter(Boolean) || []
+        return leanNames.length
+          ? `${leanNames.slice(0, 3).join(', ')} — jump to ${itemName(dep)}${pageLabel} in Paper ⇄ Lean`
+          : `Jump to ${itemName(dep)}${pageLabel} in Paper ⇄ Lean`
+      })()
+      return `<span role="button" tabindex="0" class="lean-use-chip" data-lean-jump-label="${escapeHtml(dep.label)}" data-lean-jump-target="${escapeHtml(dep.target)}" data-lean-jump-page="${depPage ?? ''}" title="${escapeHtml(tip)}">${escapeHtml(labelText)}${pageLabel}</span>`
+    }).join('')
+    out.push(`<div class="lean-uses">Uses: ${chips}</div>`, '')
+  }
   for (const block of pairs) {
-    out.push(`**${escapeHtml(block.name || 'header only')}** · ${block.kind}${block.part ? ` · ${block.part}` : ''} · ${fileLine(block.path, block.startLine)}`, '')
+    const qualified = block.check?.name || block.name || ''
+    const blockNs = qualified.includes('.') ? qualified.split('.')[0] : rootNamespace
+    const displayName = block.name ? shortenLeanNamespaces(block.name, blockNs) : 'header only'
+    const nameHtml = displayName !== block.name && block.name
+      ? `<strong title="${escapeHtml(block.name)}">${escapeHtml(displayName)}</strong>`
+      : `**${escapeHtml(displayName)}**`
+    out.push(`${nameHtml} · ${block.kind}${block.part ? ` · ${block.part}` : ''} · ${fileLine(block.path, block.startLine)}`, '')
+    if (block.kind === 'theorem' && block.check?.statement) {
+      const doc = extractDocstring(block.declaration?.text)
+      if (doc && !isRedundantDocstring(doc, row)) {
+        out.push(`<p class="lean-doc">${escapeHtml(doc)}</p>`, '')
+      }
+    }
     const text = block.check?.statement || block.declaration?.text || leanCode(block.source)
-    if (text) out.push(code(text), '')
+    if (text) out.push(renderLeanExcerpt(text, { rootNamespace: blockNs, isStructure: block.kind === 'structure' }), '')
   }
   if (row.kind === 'claim') for (const block of lean.blocks.filter(b => b.kind === 'structure')) {
-    out.push(`Hypotheses bundled under this label: **${escapeHtml(block.name)}** · ${fileLine(block.path, block.startLine)}`, '')
+    const fieldCount = block.fields?.length || 0
+    const countNote = fieldCount ? ` · ${fieldCount} fields` : ''
+    const text = block.declaration?.text || leanCode(block.source)
+    if (text) {
+      out.push('<details>', `<summary><strong>${escapeHtml(block.name)}</strong> · bundled hypotheses${countNote}</summary>`, '')
+      out.push(`${fileLine(block.path, block.startLine)}`, '')
+      out.push(renderLeanExcerpt(text, { rootNamespace, isStructure: true }), '')
+      out.push('</details>', '')
+    } else {
+      out.push(`Hypotheses bundled under this label: **${escapeHtml(block.name)}** · ${fileLine(block.path, block.startLine)}`, '')
+    }
   }
   if (lean.fields.length) {
     out.push('Fields that name it:', '')
@@ -174,9 +377,9 @@ function itemMarkdown(row, note = '') {
     out.push('')
   }
   if (lean.hiddenFields.length) {
-    out.push('Lean conventions the paper does not print:', '')
+    out.push('<details>', `<summary>${lean.hiddenFields.length} Lean convention${lean.hiddenFields.length === 1 ? '' : 's'} not printed in paper</summary>`, '')
     for (const field of lean.hiddenFields) out.push(`- ${escapeHtml(`${field.structure}.${field.field}`)} · ${escapeHtml(field.comment)}`)
-    out.push('')
+    out.push('</details>', '')
   }
   return out
 }
@@ -219,23 +422,85 @@ export function paperLeanSections(record) {
   })
   const proofCount = [...folded.values()].reduce((n, rows) => n + rows.length, 0)
   const primary = record.targets[0]?.target
+  const rootNamespace = dominantNamespace(record)
+  const shownKeys = new Set(shown.map(r => r.key))
+  const directChildren = new Map()
+  for (const edge of record.rows.slice(0, record.reached)) {
+    if (!edge.parent) continue
+    if (!directChildren.has(edge.parent)) directChildren.set(edge.parent, [])
+    directChildren.get(edge.parent).push(edge)
+  }
+  const usesForClaim = row => {
+    if (row.kind !== 'claim') return []
+    const rowPageKey = `${row.target}\u0000${row.clip?.page ?? ''}`
+    const seen = new Set([row.key])
+    const result = []
+    const usable = target =>
+      target && shownKeys.has(target.key)
+      && `${target.target}\u0000${target.clip?.page ?? ''}` !== rowPageKey
+      && !(target.kind === 'equation' && target.lean?.pairing === 'none')
+    for (const edge of directChildren.get(row.key) || []) {
+      if (edge.via !== 'statement' && edge.via !== 'lean') continue
+      const target = byKey.get(edge.key)
+      if (!target || seen.has(target.key)) continue
+      seen.add(target.key)
+      if (target.kind === 'section') {
+        const members = []
+        for (const m of directChildren.get(target.key) || []) {
+          if (m.via !== 'section') continue
+          const mt = byKey.get(m.key)
+          if (!mt || seen.has(mt.key)) continue
+          seen.add(mt.key)
+          if (usable(mt)) members.push(mt)
+        }
+        if (members.length >= 3) {
+          const secLabel = `${itemName(target)} (${members.length})`
+          result.push({
+            target: members[0],
+            label: secLabel,
+            tip: `${members.map(itemName).join(', ')} — jump to first in Paper ⇄ Lean`,
+          })
+        } else {
+          for (const mt of members) result.push({ target: mt })
+        }
+        continue
+      }
+      if (usable(target)) result.push({ target })
+    }
+    return result
+  }
   return order.map((key, index) => {
     const [target, pageText] = key.split('\u0000')
     const page = Number(pageText) || null
-    const out = []
+    const out = [SECTION_STYLE, '']
     if (index === 0) out.push(`What the body results use, beside the page it is printed on. Build ${record.revision.slice(0, 7)}.${proofCount ? ` ${proofCount} items used only in proofs are folded under the result whose proof uses them.` : ''}`, '')
     // The column already carries the title "Paper ⇄ Lean"; the heading names the page.
     out.push(`## ${page ? `p. ${page}` : 'No printed position'}${target !== primary ? ` · ${target}` : ''}`, '')
     // Source order within one file; a label's extent can be the whole page.
     const items = byPage.get(key).sort((a, b) => a.file && a.file === b.file ? a.line - b.line : (a.clip?.yTop ?? 0) - (b.clip?.yTop ?? 0))
+    let eqStubs = []
+    const flushEqStubs = () => {
+      if (!eqStubs.length) return
+      const labels = eqStubs.map(row =>
+        `<span id="${paperLeanAnchor(row.label)}" data-lean-label="${escapeHtml(row.label)}">${escapeHtml(itemName(row))}</span>`
+      ).join(', ')
+      out.push(`<p style="color: #6a737d; font-size: 0.85em; margin: 4px 0 10px;">No separate Lean block: ${labels}</p>`, '')
+      eqStubs = []
+    }
     for (const row of items) {
-      out.push(...itemMarkdown(row))
+      if (isCompactEquationStub(row, folded)) {
+        eqStubs.push(row)
+        continue
+      }
+      flushEqStubs()
+      out.push(...itemMarkdown(row, { rootNamespace, uses: usesForClaim(row) }))
       const proof = folded.get(row.key)
       if (!proof?.length) continue
       out.push('<details>', `<summary>Used in the proof of ${itemName(row)} · ${proof.length} items</summary>`, '')
-      for (const used of proof) out.push(...itemMarkdown(used, 'used in proof'))
+      for (const used of proof) out.push(...itemMarkdown(used, { note: 'used in proof', rootNamespace }))
       out.push('</details>', '')
     }
+    flushEqStubs()
     // In <main>, so the page reports its content's height (html-injector
     // contentHeight), not the frame's: a section is stacked by that height.
     return { target, page, markdown: anchorLeanLines(['<main>', '', ...out, '', '</main>'].join('\n')) }
@@ -247,7 +512,7 @@ export function paperLeanSections(record) {
 // data-source-line, as the renderer gives its own blocks, so a highlight on
 // a Lean line finds it and records where it is.
 function anchorLeanLines(markdown) {
-  return markdown.split('\n').map((line, index) => line.replace('<span class="line">', `<span class="line" data-source-line="${index + 1}">`)).join('\n')
+  return markdown.split('\n').map((line, index) => line.replace(/<span class="line([^"]*)"/, `<span class="line$1" data-source-line="${index + 1}"`)).join('\n')
 }
 
 /** The sections as one text: for reading and tests. */

@@ -114,6 +114,7 @@ test('open and return through the ordinary card, with independent versions and s
   const paperLeanJump = load('../src/paperLeanJump.ts', {
     '../shared/paper-lean-anchor.mjs': await import('../shared/paper-lean-anchor.mjs'),
     './htmlIframeRegistry': { htmlIframeElements: new Map() },
+    './paperLeanVisibility': load('../src/paperLeanVisibility.ts', {}),
   })
   const { LeanReadingLinks } = load('../src/shapes/LeanReadingLinks.tsx', { ...common, './InlineDocShape': doc, './HtmlPageShape': { getHtmlHeadingY: () => undefined },
     '../paperLeanJump': paperLeanJump, '../previewEye': eyes,

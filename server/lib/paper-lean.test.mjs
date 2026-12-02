@@ -69,5 +69,104 @@ test('each Lean line carries the data-source-line of its own line in the section
   const lines = section.markdown.split('\n')
   const anchored = lines.map((line, i) => [line, i + 1]).filter(([line]) => line.includes('<span class="line"'))
   assert.ok(anchored.length > 0)
-  for (const [line, number] of anchored) assert.match(line, new RegExp(`<span class="line" data-source-line="${number}">`))
+  for (const [line, number] of anchored) assert.match(line, new RegExp(`<span class="line" data-source-line="${number}"`))
+})
+
+test('bundled structures fold inline, long Lean wraps, prefixes shorten, boilerplate dims, external hypotheses surface, and unbacked equations compact', async () => {
+  const { paperLeanSections, shortenLeanNamespaces } = await import('./paper-lean.mjs')
+  assert.equal(
+    shortenLeanNamespaces('Demo.Checks.Foo → Demo.Sub.Bar → Mathlib.Baz', 'Demo'),
+    'Foo → Bar → Mathlib.Baz',
+  )
+  assert.equal(
+    shortenLeanNamespaces('Demo.A.Same → Demo.B.Same', 'Demo'),
+    'A.Same → B.Same',
+  )
+  const richRecord = {
+    revision: 'b'.repeat(40),
+    targets: [{ target: 'main', root: 'main.tex' }],
+    reached: 3,
+    rows: [
+      row('eq:one', { kind: 'equation', envName: 'Eq.', number: '3.14', page: 23, line: 10, clip: { page: 23, yTop: 10, yBottom: 20 } }),
+      row('eq:two', { kind: 'equation', envName: 'Eq.', number: '3.15', page: 23, line: 20, clip: { page: 23, yTop: 25, yBottom: 35 } }),
+      row('cor:two-way', {
+        via: 'body', depth: 0, parent: null, envName: 'Corollary', number: '3.3', page: 23, line: 30,
+        clip: { page: 23, yTop: 40, yBottom: 80 },
+        lean: {
+          pairing: 'paired',
+          fields: [],
+          hiddenFields: [{ structure: 'TwoWayRow', field: 'mV', comment: 'Lean convention (not printed)' }],
+          leanOnly: [{ name: 'MeasurableSelection', role: 'hypothesis', path: 'checks/Hypotheses.lean', line: 1146, doc: 'Kuratowski-Ryll-Nardzewski' }],
+          blocks: [
+            {
+              kind: 'theorem', name: 'corollary32', path: 'checks/Corollaries.lean', startLine: 35, part: null, source: '', declaration: null,
+              check: {
+                status: 'checked', name: 'PanelRevision.Checks.corollary32', assumes: [],
+                statement: '∀ {Ω : ℕ → Type u_1} [inst : MeasurableSpace (Ω 0)]\n  (M : PanelRevision.Checks.TwoWayRow), PanelRevision.Checks.MeasurableSelection → True',
+              },
+            },
+            {
+              kind: 'structure', name: 'TwoWayRow', path: 'checks/Hypotheses.lean', startLine: 919, part: null, source: '',
+              declaration: {
+                line: 919,
+                text: 'structure TwoWayRow where\n  -- ---- \\ref{cor:two-way} (b) ----\n  -- > $1/C \\le |\\psi| \\le C$\n  ψ : ℝ\n  mV : Measurable V -- Lean convention (not printed)',
+              },
+              fields: [{ name: 'ψ' }, { name: 'mV' }],
+            },
+          ],
+        },
+      }),
+    ],
+  }
+  const [section] = paperLeanSections(richRecord)
+  const md = section.markdown
+  // Unbacked equations are compacted into one quiet line with anchors preserved.
+  assert.match(md, /No separate Lean block: <span id="lean-label-eq-one" data-lean-label="eq:one">Eq\. \(3\.14\)<\/span>, <span id="lean-label-eq-two" data-lean-label="eq:two">Eq\. \(3\.15\)<\/span>/)
+  assert.ok(!md.includes('### <span id="lean-label-eq-one"'))
+  // External hypothesis surfaced with clickable file:line and hover docstring.
+  assert.match(md, /assumed in Lean, not proved:.*data-lean-file="checks\/Hypotheses\.lean" data-lean-line="1146" title="Kuratowski-Ryll-Nardzewski \(checks\/Hypotheses\.lean:1146\)".*>MeasurableSelection<\/span>/)
+  // Wrapped Lean code, shortened prefixes with full-name hover tooltips, hover-revealed boilerplate lines.
+  assert.match(md, /white-space: pre-wrap; overflow-wrap: anywhere;/)
+  assert.match(md, /<span class="lean-ns" title="PanelRevision\.Checks\.TwoWayRow">TwoWayRow<\/span>/)
+  assert.match(md, /<span class="line lean-bp" data-source-line="\d+" title="Lean typeclass \/ implicit-variable plumbing \(hover to read clearly\)">.*MeasurableSpace/)
+  // Bundled structure folded inline with raw TeX quote lines stripped and Lean convention field hover-dimmed.
+  assert.match(md, /<summary><strong>TwoWayRow<\/strong> · bundled hypotheses · 2 fields<\/summary>/)
+  assert.ok(!md.includes('-- > $1/C'))
+  assert.match(md, /<span class="line lean-bp" data-source-line="\d+" title="Lean convention not printed in the paper \(hover to read clearly\)">.*mV/)
+  // Hidden Lean conventions folded in <details>.
+  assert.match(md, /<summary>1 Lean convention not printed in paper<\/summary>/)
+})
+
+test('claims show clickable Uses chips to referenced assumptions on other pages and render theorem docstrings', async () => {
+  const { paperLeanSections } = await import('./paper-lean.mjs')
+  const multiPage = {
+    revision: 'c'.repeat(40),
+    targets: [{ target: 'main', root: 'main.tex' }],
+    reached: 2,
+    rows: [
+      row('thm:main', {
+        via: 'body', depth: 0, parent: null, envName: 'Theorem', number: '3.1', page: 17, line: 100,
+        clip: { page: 17, yTop: 10, yBottom: 60 },
+        lean: {
+          pairing: 'paired', fields: [], leanOnly: [], hiddenFields: [],
+          blocks: [{
+            kind: 'theorem', name: 'theorem31', path: 'checks/Main.lean', startLine: 40, part: null, source: '',
+            declaration: { line: 39, text: '/-- Linear representation for the positive-part dual estimator. -/\ntheorem theorem31 : True := trivial' },
+            check: { status: 'checked', name: 'Demo.Checks.theorem31', statement: 'have x := ⋯;\nTrue', assumes: [] },
+          }],
+        },
+      }),
+      row('as:dgp', {
+        via: 'statement', depth: 1, parent: 'thm:main', kind: 'assumption', envName: 'Assumption', number: '2.2', page: 8, line: 20,
+        clip: { page: 8, yTop: 10, yBottom: 40 },
+        lean: { pairing: 'paired', fields: [], leanOnly: [], hiddenFields: [], blocks: [{ kind: 'structure', name: 'OutcomeRow', path: 'checks/H.lean', startLine: 10, source: '', declaration: { line: 10, text: 'structure OutcomeRow where\n  x : Nat' }, fields: [] }] },
+      }),
+    ],
+  }
+  const sections = paperLeanSections(multiPage)
+  const p17 = sections.find(s => s.page === 17)
+  assert.ok(p17)
+  assert.match(p17.markdown, /data-lean-jump-label="as:dgp" data-lean-jump-target="main" data-lean-jump-page="8"[^>]*>Assumption 2\.2 · p\. 8<\/span>/)
+  assert.match(p17.markdown, /<p class="lean-doc">Linear representation for the positive-part dual estimator\.<\/p>/)
+  assert.match(p17.markdown, /class="line lean-bp" data-source-line="\d+" title="Lean proof-term witness abbreviated by the pretty-printer \(hover to read clearly\)"/)
 })

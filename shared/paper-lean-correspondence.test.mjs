@@ -162,3 +162,82 @@ test('a stale record is reported as stale, not checked', () => {
   }).rows
   assert.equal(at(rows, 'thm:main').lean.blocks.find(b => b.kind === 'theorem').check.status, 'stale')
 })
+
+test('borrowed hypotheses after a /-! section divider and parenthesized premises surface as leanOnly, while paper-labelled bundles and return-type conclusions do not', () => {
+  const borrowedLean = `import Mathlib
+
+-- ---- \\ref{as:b} ----
+-- > Second.
+structure Second : Prop where
+  pos : 0 < 1
+
+/-! ## Borrowed results -/
+
+/-- Published selection theorem. -/
+def MeasurableSelection (p : ℕ → ℕ) : Prop := ∀ n, 0 ≤ p n
+
+/-- Published VC dimension bound. -/
+def HalfspaceVC (p : ℕ → ℕ) : Prop := ∀ n, 0 ≤ p n
+
+/-- Bundle of app:conds conditions. -/
+structure CondsBundle : Prop where
+  ok : True
+
+/-- Return-type conclusion structure. -/
+structure MainConclusions.{u} : Prop where
+  done : True
+
+-- ---- \\ref{thm:main} ----
+-- > Then $X = Y$.
+theorem main (b : CondsBundle) (s : Second) : MainConclusions := ⟨trivial⟩
+`
+  const comp = { file: 'checks/Borrowed.lean', content: borrowedLean }
+  const bSha = createHash('sha256').update(borrowedLean).digest('hex')
+  const bRec = JSON.stringify({
+    version: 1,
+    toolchain: 'leanprover/lean4:v4.36.0',
+    file: comp.file,
+    sha256: bSha,
+    ok: true,
+    checkedAt: '2026-12-01T00:00:00Z',
+    endpoints: [{
+      label: 'thm:main',
+      name: 'Demo.Checks.main',
+      statement: '∀ (b : Demo.Checks.CondsBundle), (Demo.Checks.MeasurableSelection fun n => n + 1) → (Demo.Checks.HalfspaceVC fun n => n + 1) → Demo.Checks.MainConclusions',
+      axioms: ['propext'],
+      sorry: false,
+    }],
+  })
+  const rows = paperLeanCorrespondence({
+    targets: [{ target: 'main', root: 'paper/main.tex', read, theoremMap, body: true }],
+    companions: [comp],
+    records: new Map([[comp.file, bRec]]),
+  }).rows
+  const main = at(rows, 'thm:main')
+  assert.deepEqual(
+    main.lean.leanOnly.map(item => [item.name, item.role]),
+    [['MeasurableSelection', 'hypothesis'], ['HalfspaceVC', 'hypothesis']],
+  )
+})
+
+test('indented field ref headers inside a structure do not truncate its fields or declaration text', () => {
+  const indentedLean = `import Mathlib
+
+-- ---- \\ref{as:b} ----
+-- > Second.
+structure FullRow where
+  a : ℕ
+  -- ---- \\ref{as:b} (b) ----
+  -- > Second.
+  b : ℕ
+  c : ℕ
+`
+  const rows = paperLeanCorrespondence({
+    targets: [{ target: 'main', root: 'paper/main.tex', read, theoremMap, body: true }],
+    companions: [{ file: 'checks/Indented.lean', content: indentedLean }],
+  }).rows
+  const second = at(rows, 'as:b')
+  const struct = second.lean.blocks.find(b => b.kind === 'structure')
+  assert.deepEqual(struct.fields.map(f => f.name), ['a', 'b', 'c'])
+  assert.match(struct.declaration.text, /c : ℕ/)
+})

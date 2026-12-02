@@ -36,9 +36,16 @@ export function parseSymbolicBlocks(content) {
   const blocks = []
   for (let i = 0; i < visible.length; i++) {
     const header = /^\s*--\s*-{4,}\s*\\ref\{([^{}]+)\}\s*(.*?)\s*-{4,}\s*$/.exec(visible[i])
-    if (!header) continue
-    if (blocks.length) blocks.at(-1).endLine = i
-    blocks.push({ label: header[1].trim(), part: header[2].trim(), heading: lines[i].trim(), startLine: i + 1, endLine: lineCount, quotes: [] })
+    if (header) {
+      if (blocks.length) blocks.at(-1).endLine = Math.min(blocks.at(-1).endLine, i)
+      blocks.push({ label: header[1].trim(), part: header[2].trim(), heading: lines[i].trim(), startLine: i + 1, endLine: lineCount, quotes: [] })
+      continue
+    }
+    // A top-level Lean module-doc section header (`/-! ... -/`) starts a new
+    // section of the companion and closes any open reading block before it.
+    if (blocks.length && /^\/-!/.test(lines[i])) {
+      blocks.at(-1).endLine = Math.min(blocks.at(-1).endLine, i)
+    }
   }
   return blocks.map(block => ({ ...block,
     text: lines.slice(block.startLine - 1, block.endLine).join('\n'),

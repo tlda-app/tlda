@@ -5,6 +5,7 @@ import { ColumnHandle } from './hooks/columnHandle'
 import { createPageColumnHandleSurfaceRequest, pageColumnHandleShapeMeta } from './wm/page-column-surface'
 import { requestManagedSurface } from './wm/managed-surfaces'
 import { getDeviceId, getHumanId, isDeviceReady, whenDeviceReady } from './fleet/fleet-data.mjs'
+import { isPaperLeanVisible, registerPaperLeanEditor, subscribePaperLeanVisibility } from './paperLeanVisibility'
 
 // The paper's Lean sections, kept beside their pages. They grow to their
 // content once they render; when one does, the sections below it move down so
@@ -58,6 +59,31 @@ export function watchBesidePaper(editor: Editor, parts: SvgPage[], paper: SvgPag
 
   let handle: ColumnHandle | null = null
   let disposed = false
+  const handleId = createShapeId(`paper-lean-handle-${project}`)
+  const unregisterEditor = registerPaperLeanEditor(editor, project)
+
+  // Local-only visibility & drag-rail hover styling: never mutates shared Yjs shapes.
+  const styleEl = typeof window !== 'undefined' && window.document?.head
+    ? (() => {
+        const el = window.document.createElement('style')
+        el.dataset.paperLeanVisibility = project
+        window.document.head.appendChild(el)
+        return el
+      })()
+    : null
+
+  const applyLocalVisibility = () => {
+    if (!styleEl || disposed) return
+    if (!isPaperLeanVisible(project)) {
+      const selectors = [...ids, handleId].map(id => `[data-shape-id="${id}"]`).join(',\n')
+      styleEl.textContent = `${selectors} {\n  visibility: hidden !important;\n  opacity: 0 !important;\n  pointer-events: none !important;\n}\n`
+      return
+    }
+    // Visible state: give the drag rail a discoverable hover cue and grab cursor.
+    styleEl.textContent = `[data-shape-id="${handleId}"] {\n  cursor: grab;\n  transition: opacity 0.15s ease;\n}\n[data-shape-id="${handleId}"]:hover {\n  opacity: 0.78 !important;\n}\n`
+  }
+  const unsubVisibility = subscribePaperLeanVisibility(applyLocalVisibility)
+  applyLocalVisibility()
 
   const syncHandleX = (x: number) => {
     if (!handle) return
@@ -111,7 +137,8 @@ export function watchBesidePaper(editor: Editor, parts: SvgPage[], paper: SvgPag
     const owner = { userId: getHumanId(), deviceId: getDeviceId() }
     const source = `paper-lean:${project}`
     handle = new ColumnHandle(editor, {
-      id: createShapeId(`paper-lean-handle-${project}`),
+      id: handleId,
+      opacity: 0.3,
       meta: bounds => pageColumnHandleShapeMeta(requestManagedSurface(window, createPageColumnHandleSurfaceRequest({ columnKey: `paper-lean-${project}`, bounds, owner, source }))),
       onDrag: (dx, dy) => {
         offset.dx += dx
@@ -127,6 +154,13 @@ export function watchBesidePaper(editor: Editor, parts: SvgPage[], paper: SvgPag
   if (isDeviceReady()) createHandle()
   else void whenDeviceReady().then(createHandle)
 
-  watched.set(editor, () => { disposed = true; stops.forEach(s => s()); handle?.destroy() })
+  watched.set(editor, () => {
+    disposed = true
+    stops.forEach(s => s())
+    unsubVisibility()
+    unregisterEditor()
+    styleEl?.remove()
+    handle?.destroy()
+  })
   restack()
 }

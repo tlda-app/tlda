@@ -1,6 +1,7 @@
 import type { Editor, TLShape, TLShapeId } from 'tldraw'
 import { paperLeanAnchor } from '../shared/paper-lean-anchor.mjs'
 import { htmlIframeElements } from './htmlIframeRegistry'
+import { revealPaperLeanForEditor } from './paperLeanVisibility'
 import type { LeanCheck, ReadingEntry } from './leanReading'
 
 export const PAPER_LEAN_URL_RE = /-paper-lean\//
@@ -165,13 +166,15 @@ export function jumpToPaperLeanEntry(
     target: string
     page: number
     label: string
-    paperShapeId: TLShapeId
-    paperOffsetY: number
+    paperShapeId?: TLShapeId
+    paperOffsetY?: number
     getHeadingY?: (shapeId: string, anchor: string) => number | undefined
   },
 ): boolean {
   const sections = paperLeanShapes(editor)
   if (!sections.length) return false
+  // If the viewer locally hid the Paper ⇄ Lean column, reveal it so the link lands visibly.
+  revealPaperLeanForEditor(editor)
 
   const anchor = paperLeanAnchor(label)
   let match: { shape: TLShape; offsetY: number; element?: HTMLElement } | null =
@@ -202,7 +205,7 @@ export function jumpToPaperLeanEntry(
   const leanW = (match.shape.props as { w?: number } | undefined)?.w ?? 800
   const leanY = match.shape.y + match.offsetY
 
-  const paperBounds = editor.getShapePageBounds(paperShapeId)
+  const paperBounds = paperShapeId ? editor.getShapePageBounds(paperShapeId) : null
   const vp = editor.getViewportPageBounds()
   const leanVisible = vp
     && leanX + Math.min(260, leanW) <= vp.maxX
@@ -212,12 +215,18 @@ export function jumpToPaperLeanEntry(
 
   if (!leanVisible) {
     // Frame the midpoint between the paper's right half and the Lean column's left
-    // half so both remain readable side by side.
+    // half so both remain readable side by side. When jumping from one Paper ⇄ Lean
+    // section to another (no paperShapeId), preserve the current horizontal framing
+    // if the column is already horizontally in view.
+    const horizontalOk = vp && leanX + Math.min(260, leanW) <= vp.maxX && leanX >= vp.minX
     const focusX = paperBounds
       ? (paperBounds.x + paperBounds.w * 0.55 + (leanX + Math.min(leanW, 600) * 0.45)) / 2
-      : leanX + leanW / 2
-    const focusY = paperBounds && Math.abs(leanY - (paperBounds.y + paperOffsetY)) < 240
-      ? (leanY + paperBounds.y + paperOffsetY) / 2 + 80
+      : horizontalOk && vp
+        ? (vp.minX + vp.maxX) / 2
+        : leanX + Math.min(leanW, 600) * 0.25
+    const offset = paperOffsetY ?? 0
+    const focusY = paperBounds && Math.abs(leanY - (paperBounds.y + offset)) < 240
+      ? (leanY + paperBounds.y + offset) / 2 + 80
       : leanY + 120
     editor.centerOnPoint({ x: focusX, y: focusY }, { animation: { duration: 220 } })
   }
@@ -227,15 +236,33 @@ export function jumpToPaperLeanEntry(
 }
 
 /**
- * Click/Enter handler on quiet file:line references inside Paper ⇄ Lean
- * sections: opens the real Lean source file at that exact line on demand.
+ * Click/Enter handler inside Paper ⇄ Lean sections:
+ * - quiet file:line references (`[data-lean-file][data-lean-line]`) open the
+ *   real Lean source file at that exact line on demand;
+ * - "Uses" chips (`[data-lean-jump-label]`) jump smoothly within the Paper ⇄ Lean
+ *   column to the referenced assumption/definition.
  */
 export function attachPaperLeanSourceClick(
   doc: Document,
   projectName: string,
   openFile: (project: string, file: string, line: number, column?: number, alternate?: boolean) => unknown,
+  onJumpLabel?: (target: string, page: number, label: string) => void,
 ) {
   const activate = (target: EventTarget | null, shiftKey: boolean, event: Event) => {
+    const jumpEl = onJumpLabel
+      ? (target as Element | null)?.closest?.<HTMLElement>('[data-lean-jump-label]')
+      : null
+    if (jumpEl && onJumpLabel) {
+      const label = jumpEl.dataset.leanJumpLabel
+      const docTarget = jumpEl.dataset.leanJumpTarget || ''
+      const page = Number(jumpEl.dataset.leanJumpPage) || 0
+      if (label) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        onJumpLabel(docTarget, page, label)
+        return
+      }
+    }
     const el = (target as Element | null)?.closest?.<HTMLElement>('[data-lean-file][data-lean-line]')
     if (!el) return
     const file = el.dataset.leanFile

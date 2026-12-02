@@ -123,6 +123,7 @@ import { SyncErrorPill } from './pills/SyncErrorPill'
 import { SyncBlockedOverlay } from './pills/SyncBlockedOverlay'
 import { RecorderErrorPill } from './pills/RecorderErrorPill'
 import { BuildProgressPill } from './pills/BuildProgressPill'
+import { PaperLeanTogglePill } from './pills/PaperLeanTogglePill'
 import { BookLayersSlot } from './classroom/BookLayersSlot'
 import { FollowingBadge } from './pills/FollowingBadge'
 import { initRole, getRole, toggleRole, subscribeRole } from './viewerRole'
@@ -1433,6 +1434,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
         <BuildWarningPill warnings={pillWarnings}>
           <BuildProgressPill document={document} />
         </BuildWarningPill>
+        <PaperLeanTogglePill projectName={document.name} />
         {controls.pills(controlState)}
         {/* Build errors: red BuildErrorPill (reads errorsJson from the doc-version sentinel) */}
       </div>

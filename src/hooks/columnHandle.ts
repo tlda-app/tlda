@@ -23,6 +23,10 @@ export interface ColumnHandleOptions {
   meta: (bounds: Bounds) => TLShape['meta']
   /** A drag, axis-locked, after the handle has moved to (x, y). Runs outside the store listener. */
   onDrag: (dx: number, dy: number, at: { x: number; y: number }) => void
+  /** Resting opacity of the vertical rail (defaults to 0.05). */
+  opacity?: number
+  /** Line weight of the vertical rail (defaults to 's'). */
+  size?: 's' | 'm' | 'l' | 'xl'
 }
 
 export class ColumnHandle {
@@ -44,13 +48,13 @@ export class ColumnHandle {
     return {
       id: this.options.id,
       type: 'line',
-      x, y, isLocked: false, opacity: 0.05,
+      x, y, isLocked: false, opacity: this.options.opacity ?? 0.05,
       props: {
         points: {
           a1: { id: 'a1', index: 'a1' as IndexKey, x: 0, y: 0 },
           a2: { id: 'a2', index: 'a2' as IndexKey, x: 0, y: COLUMN_HANDLE_HEIGHT },
         },
-        color: 'grey', dash: 'solid', size: 's', spline: 'line', scale: 1,
+        color: 'grey', dash: 'solid', size: this.options.size ?? 's', spline: 'line', scale: 1,
       },
       meta: this.options.meta({ x, y, w: 1, h: COLUMN_HANDLE_HEIGHT }),
     }

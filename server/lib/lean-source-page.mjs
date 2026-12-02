@@ -54,21 +54,46 @@ function escapeAttribute(text) {
 // How the app draws Lean code: flat, in the official grammar's colours.
 export const LEAN_CODE_STYLE = "margin: 0; font: 0.8rem/1.55 'SF Mono', 'Fira Mono', monospace; white-space: pre; overflow-x: auto;"
 
+function renderTokenContent(text, tooltips) {
+  if (!tooltips?.size || !text) return escapeText(text)
+  const parts = text.split(/([A-Za-z_][A-Za-z0-9_'.]*)/)
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1 && tooltips.has(part)) {
+      return `<span class="lean-ns" title="${escapeAttribute(tooltips.get(part))}">${escapeText(part)}</span>`
+    }
+    return escapeText(part)
+  }).join('')
+}
+
 /** Lean source as coloured line spans. `anchors` gives each line its
- *  `id="L<n>"` and `data-source-line`, for a page that is the file itself. */
-export function leanLinesHtml(source, { anchors = true } = {}) {
+ *  `id="L<n>"` and `data-source-line`, for a page that is the file itself.
+ *  `dimLines` optionally marks boilerplate line indices (0-based) with class
+ *  `lean-bp` and an optional hover tooltip (when a Map of index → title).
+ *  `tooltips` optionally annotates shortened identifiers with full names on hover. */
+export function leanLinesHtml(source, { anchors = true, dimLines = null, tooltips = null } = {}) {
   const lines = leanTokens(source)
   if (source.endsWith('\n') || !source) lines.pop()
-  return lines.map((tokens, index) => `<span class="line"${anchors ? ` id="L${index + 1}" data-source-line="${index + 1}"` : ''}>${tokens.map(token => {
-    const italic = token.fontStyle & 1 ? ';font-style:italic' : ''
-    return `<span style="color:${escapeAttribute(String(token.color || ''))}${italic}">${escapeText(token.content)}</span>`
-  }).join('')}</span>`).join('\n')
+  return lines.map((tokens, index) => {
+    const isDim = dimLines instanceof Map ? dimLines.has(index) : Boolean(dimLines?.has(index))
+    const tip = dimLines instanceof Map ? dimLines.get(index) : null
+    const cls = isDim ? 'line lean-bp' : 'line'
+    const titleAttr = tip ? ` title="${escapeAttribute(tip)}"` : ''
+    return `<span class="${cls}"${anchors ? ` id="L${index + 1}" data-source-line="${index + 1}"` : ''}${titleAttr}>${tokens.map(token => {
+      const italic = token.fontStyle & 1 ? ';font-style:italic' : ''
+      return `<span style="color:${escapeAttribute(String(token.color || ''))}${italic}">${renderTokenContent(token.content, tooltips)}</span>`
+    }).join('')}</span>`
+  }).join('\n')
 }
 
 /** A Lean excerpt inside another page (a Markdown section): the same drawing,
- *  with no box behind it whatever that page's own code style is. */
-export function leanCodeBlockHtml(source) {
-  return `<pre style="${LEAN_CODE_STYLE} background: transparent; padding: 0;"><code class="language-lean">${leanLinesHtml(source, { anchors: false })}</code></pre>`
+ *  with no box behind it whatever that page's own code style is. Pass
+ *  `wrap: true` for narrow side-by-side columns so long lines wrap instead of
+ *  clipping. */
+export function leanCodeBlockHtml(source, { wrap = false, dimLines = null, tooltips = null } = {}) {
+  const style = wrap
+    ? LEAN_CODE_STYLE.replace('white-space: pre; overflow-x: auto;', 'white-space: pre-wrap; overflow-wrap: anywhere;')
+    : LEAN_CODE_STYLE
+  return `<pre style="${style} background: transparent; padding: 0;"><code class="language-lean">${leanLinesHtml(source, { anchors: false, dimLines, tooltips })}</code></pre>`
 }
 
 export function renderLeanDocumentHtml({ source, title }) {
