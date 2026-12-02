@@ -7418,8 +7418,12 @@ app.use('/docs', async (req, res, next) => {
             // A TeX root of a project whose record format is another: its built
             // pages when the last build compiled it, else its live source, unbuilt.
             const { renderBuiltTexHtml, renderUnbuiltSourceHtml } = await import('./lib/unbuilt-source-page.mjs')
+            // The document's own synctex lookup lays its source bands over the pages.
+            const lookup = column.built
+              ? await fs.promises.readFile(join(PROJECTS_DIR, name, 'output', `${column.built.texBase}-lookup.json`), 'utf8').then(JSON.parse, () => null)
+              : null
             const page = column.built
-              ? renderBuiltTexHtml({ title: column.title, sourceFile: column.sourceFile, texBase: column.built.texBase, pages: column.built.pages })
+              ? renderBuiltTexHtml({ title: column.title, sourceFile: column.sourceFile, texBase: column.built.texBase, pages: column.built.pages, lookup })
               : renderUnbuiltSourceHtml({ source, title: column.title, sourceFile: column.sourceFile, builder: column.builder })
             const html = injectBridge(page, `/docs/${name}/`)
             res.set('Cache-Control', 'no-cache')

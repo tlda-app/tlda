@@ -156,7 +156,14 @@ export function ProjectTab({ query = '' }: { query?: string }) {
     const url = `/docs/${encodeURIComponent(project.projectName)}/${document.outputFile}`
     const identity = spatialDocumentIdentity(document.title, url, { materializedFile: document.outputFile })
     const shapeId = spatialDocumentShapeId(identity)
-    if (!editor.getShape(shapeId)) {
+    // The page names its source file, as every other document page does: notes
+    // anchored to source read it (annotationSourceAnchor). A page opened before
+    // it was set gets it now.
+    const existing = editor.getShape(shapeId) as { props?: { source?: string } } | undefined
+    if (existing && document.sourceFile && !existing.props?.source) {
+      editor.run(() => editor.updateShape({ id: shapeId, type: 'html-page', props: { source: document.sourceFile } } as never), { ignoreShapeLock: true })
+    }
+    if (!existing) {
       const bounds = placeSpatialDocument(editor, identity, source, { w: 800, h: 1200 }, editor.getViewportPageBounds().center)
       editor.createShape({
         id: shapeId,
@@ -164,7 +171,7 @@ export function ProjectTab({ query = '' }: { query?: string }) {
         x: bounds.x,
         y: bounds.y,
         isLocked: true,
-        props: { w: 800, h: 1200, url },
+        props: { w: 800, h: 1200, url, ...(document.sourceFile ? { source: document.sourceFile } : {}) },
         meta: {
           spatialWorldDocument: true,
           spatialWorldIdentity: identity,
