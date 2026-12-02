@@ -21,6 +21,14 @@ import { snapHighlighterToText, restoreHighlightsFromShapes, showSourceContextCa
 import { snapHtmlHighlightToText } from './htmlSelection'
 import { placeBesidePaper } from './loaders/besidePaper'
 import { watchBesidePaper } from './besidePaperRestack'
+import { checkLeanLinks, installLeanLinks } from './leanLinks'
+
+const leanLinksInstalled = new WeakSet<Editor>()
+async function readProjectSource(project: string, file: string) {
+  const res = await fetch(`/api/projects/${encodeURIComponent(project)}/source/${encodeURIComponent(file)}`)
+  if (!res.ok) throw new Error(`${project}:${file} answered HTTP ${res.status}`)
+  return res.text()
+}
 import { yankHighlightSource } from './highlightYank'
 import { log } from './logger'
 import { processHighlightFeedback } from './highlightFeedback'
@@ -652,6 +660,8 @@ async function refreshSvgProjectParts(editor: Editor, document: SvgDocument) {
     document.partPages = partsDoc.pages
     createHtmlShapes(editor, { ...document, name: partsName, pages: partsDoc.pages, format: 'html' }, { reuseDefaultPage: false })
     watchBesidePaper(editor, partsDoc.pages, document.pages, document.name)
+    // A paper or Lean end that no longer reads as it did lapses its pair.
+    void checkLeanLinks(editor, file => readProjectSource(document.name, file))
   } catch (e) {
     console.warn('[Parts] refresh failed:', (e as Error).message)
   }
@@ -1068,6 +1078,9 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
   refreshPageShapes: () => void
 } {
   syncDocumentShapes(editor, document)
+
+  // Correspondences between the paper and its Lean (leanLinks.ts), once per editor.
+  if (!leanLinksInstalled.has(editor)) { leanLinksInstalled.add(editor); installLeanLinks(editor) }
 
   // Markdown parts (scratch/notes) attached to this project, if any. It
   // decides for itself which formats have parts to read.
