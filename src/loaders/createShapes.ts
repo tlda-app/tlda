@@ -3,6 +3,7 @@
  * Each function checks if shapes already exist (from Yjs sync),
  * creates them if not, and returns the set of page shape IDs.
  */
+import { BESIDE_PAPER_ROLE } from './besidePaper'
 import type { Editor, TLPageId, TLShapeId } from 'tldraw'
 import type { SvgDocument } from './types'
 import { sameDocumentIgnoringReloadToken } from '../html-page-navigation-helpers'
@@ -360,7 +361,10 @@ export function createHtmlShapes(
     const w = isSingleSlide
       ? page.bounds.w
       : Math.max(page.bounds.w, existing.props.w)
-    const h = isSingleSlide
+    // A section of the paper's Lean is stacked by its real height
+    // (besidePaperRestack.ts): it starts from its estimate and grows to its
+    // content, never stretched to the viewport or kept taller than it is.
+    const h = isSingleSlide || page.tldaRole === BESIDE_PAPER_ROLE
       ? page.bounds.h
       : isBookDeck
         ? Math.max(page.bounds.h, existing.props.h)
