@@ -59,3 +59,31 @@ test('normal server admission works without a bearer and a gated server still re
     previewCourse: 'index', fetchImpl: async () => { requests++; return new Response('Unauthorized', { status: 401 }) } }), /project read returned HTTP 401/)
   assert.equal(requests, 1, 'an admission refusal stops before reading any source')
 })
+
+// The course project was renamed (index -> qtm285-book) and `index` stayed as an
+// archived item under it. A member is named by its file, so the course's own
+// index.qmd resolved to that archived item and was dropped: every preview pass
+// refused "Course index differs" from Nov 21 on.
+test('the course project\'s own index.qmd is the course root, whatever the course project is called', async () => {
+  const records = [
+    { name: 'qtm285-book', mainFile: 'index.qmd', pickerParent: null },
+    { name: 'index', mainFile: 'index.qmd', pickerParent: 'qtm285-book', archived: true },
+    { name: 'validity-dec01', mainFile: 'decks/validity-dec01.qmd', pickerParent: 'qtm285-book' },
+  ]
+  for (const previewCourse of ['qtm285-book', 'index']) {
+    const calls = []
+    const fetchImpl = async url => {
+      const path = new URL(url).pathname
+      calls.push(path)
+      if (path === '/api/projects') return Response.json({ projects: records })
+      if (path.endsWith('/source-head')) return Response.json({ revision })
+      if (path.includes('/source/')) return new Response(`source of ${path}`, { headers: { 'x-tlda-source-revision': revision } })
+      throw new Error(`Unexpected request ${path}`)
+    }
+    const result = await readAcceptedCourseSources({ serverUrl: 'https://source.invalid', token: null, boundProjects: null, previewCourse, fetchImpl })
+    assert.equal(result.sources['index.qmd'], 'source of /api/projects/qtm285-book/source/index.qmd', `${previewCourse}: the course root comes from the course project`)
+    assert.ok(result.sources['decks/validity-dec01.qmd'])
+    assert.deepEqual(result.previewRoots, ['decks/validity-dec01.qmd'], `${previewCourse}: the course root is not a preview member`)
+    assert.ok(!calls.includes('/api/projects/index/source/index.qmd'), 'the archived item is not read')
+  }
+})

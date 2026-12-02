@@ -206,7 +206,10 @@ export async function deriveCourseBookSpec(courseDir, { sourceBindings = null, s
       throw new Error('Course preparation requires QMD source paths mapped to text or null')
     }
     if (sourceFiles !== null && sourceFiles['index.qmd'] !== readFileSync(join(root, 'index.qmd'), 'utf8')) {
-      throw new Error('Course index differs from the supplied current source bytes; nothing was prepared')
+      const supplied = sourceFiles['index.qmd']
+      throw new Error(typeof supplied === 'string'
+        ? `Course index ${join(root, 'index.qmd')} (${readFileSync(join(root, 'index.qmd'), 'utf8').length} chars) differs from the accepted index.qmd supplied (${supplied.length} chars); nothing was prepared`
+        : `The accepted sources supplied ${supplied === null ? 'no accepted revision for' : 'no'} index.qmd (they hold ${Object.keys(sourceFiles).length} files), so the course index at ${join(root, 'index.qmd')} has nothing to match; nothing was prepared`)
     }
     const running = execFileAsync('python3', [generator, '--book-spec',
       ...(sourceFiles ? ['--source-files-stdin'] : []), join(root, 'index.qmd')], {

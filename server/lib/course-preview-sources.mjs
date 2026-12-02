@@ -28,8 +28,14 @@ export async function readAcceptedCourseSources({
     let observedRevision
     for (const root of roots) {
       if (typeof root !== 'string' || !/\.qmd$/i.test(root)) continue
-      const owner = resolveBookMember(root, { records, boundProjects })
-      if (owner.name !== record.name || owner.state !== 'linked') continue
+      // The course's own roots are the course, not a member. A member is named
+      // by its file (`index.qmd` -> `index`), so once the course project was
+      // renamed (index -> qtm285-book, Nov 21) its index.qmd resolved to the
+      // archived item `index`, was dropped, and every preview pass refused.
+      if (!course || record.name !== course) {
+        const owner = resolveBookMember(root, { records, boundProjects })
+        if (owner.name !== record.name || owner.state !== 'linked') continue
+      }
       if (observedRevision === undefined) {
         const head = await fetchImpl(new URL(`/api/projects/${encodeURIComponent(record.name)}/source-head`, serverUrl), {
           headers, signal: AbortSignal.timeout(15000),
@@ -53,7 +59,7 @@ export async function readAcceptedCourseSources({
         throw new Error(`Ready-material source ${record.name}/${root} changed revision: observed ${observedRevision}, returned ${returnedRevision || '(unversioned)'}. Nothing was prepared.`)
       }
       sources[root] = await response.text()
-      if (previewCourse && record.name !== previewCourse && !/(?:[.-]solutions)\.qmd$/i.test(root)) previewRoots.push(root)
+      if (previewCourse && record.name !== previewCourse && record.name !== course && !/(?:[.-]solutions)\.qmd$/i.test(root)) previewRoots.push(root)
     }
   }
   return previewCourse ? { sources, previewRoots } : sources
