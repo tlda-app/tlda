@@ -82,7 +82,7 @@ test('recolouring one end judges the pair; deleting one end frees the other; hov
 test('a pair lapses when either end no longer reads as it did, and recolouring confirms it again', async () => {
   const editor = fakeEditor()
   installLeanLinks(editor)
-  highlight(editor, 'shape:p', 'blue', { pageShapeId: 'shape:paper', highlightText: 'bounded', sourceLines: [{ file: 'main.tex', line: 3, text: 'is bounded' }] })
+  highlight(editor, 'shape:p', 'blue', { pageShapeId: 'shape:paper', highlightText: 'bounded', sourceLines: [{ anchored: true, file: '/srv/projects/p/source/main.tex', line: 3, content: 'is bounded' }] })
   highlight(editor, 'shape:l', 'blue', { htmlPageShapeId: 'shape:lean', highlightText: 'periods : Tendsto' })
   htmlIframeElements.set('shape:lean', { contentDocument: { body: { innerText: 'periods  :\n Tendsto (reciprocal z o)' } } } as any)
   assert.equal(await checkLeanLinks(editor, async () => 'T_e → ∞ and V[ε] is bounded.'), 0)

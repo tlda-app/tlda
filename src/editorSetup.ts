@@ -24,8 +24,12 @@ import { watchBesidePaper } from './besidePaperRestack'
 import { checkLeanLinks, installLeanLinks } from './leanLinks'
 
 const leanLinksInstalled = new WeakSet<Editor>()
+// A source line's file as the snap records it can be the server's own path
+// (`…/<project>/source/<path>`); the source route takes the project path.
 async function readProjectSource(project: string, file: string) {
-  const res = await fetch(`/api/projects/${encodeURIComponent(project)}/source/${encodeURIComponent(file)}`)
+  const root = `/${project}/source/`
+  const relative = file.includes(root) ? file.slice(file.lastIndexOf(root) + root.length) : file
+  const res = await fetch(`/api/projects/${encodeURIComponent(project)}/source/${encodeURIComponent(relative)}`)
   if (!res.ok) throw new Error(`${project}:${file} answered HTTP ${res.status}`)
   return res.text()
 }

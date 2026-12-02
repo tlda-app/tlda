@@ -148,11 +148,15 @@ export async function checkLeanLinks(editor: Editor, readSource: (file: string) 
   for (const shape of linked) {
     const link = linkOf(shape)!
     if (link.side === 'paper') {
-      const lines = (metaOf(shape).sourceLines || []) as Array<{ file?: string; text?: string }>
+      // The source lines the snap attributed: the highlighted ones where it
+      // marked any, each line's text as `content` (older entries: `text`).
+      const all = (metaOf(shape).sourceLines || []) as Array<{ file?: string; content?: string; text?: string; highlighted?: boolean }>
+      const lines = all.some(line => line.highlighted) ? all.filter(line => line.highlighted) : all
       for (const line of lines) {
-        if (!line.file || !line.text?.trim()) continue
+        const wanted = line.content ?? line.text
+        if (!line.file || !wanted?.trim()) continue
         const text = await source(line.file)
-        if (text !== null && !squash(text).includes(squash(line.text))) { lapsed.add(link.pair); break }
+        if (text !== null && !squash(text).includes(squash(wanted))) { lapsed.add(link.pair); break }
       }
     } else {
       const page = metaOf(shape).htmlPageShapeId as string | undefined
