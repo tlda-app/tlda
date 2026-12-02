@@ -226,50 +226,25 @@ body.tlda-pan-mode iframe {
   border-color: rgba(15, 23, 42, 0.22);
 }
 
-.index-settings-drawer {
-  position: fixed;
+/* The settings drawer IS the workspace's settings panel (.doc-panel
+   .doc-panel-open, DocumentPanel.css): same surface, type and contrast. Only
+   where it sits differs: under the index's settings button. */
+.doc-panel.index-settings-drawer {
   top: 52px;
   right: 16px;
   bottom: 16px;
-  z-index: 900;
   width: min(300px, calc(100vw - 32px));
-  display: flex;
-  flex-direction: column;
-  border: 1px solid rgba(15, 23, 42, 0.12);
+  max-height: none;
+  z-index: 900;
   border-radius: 10px;
-  background: var(--tl-color-panel, rgba(255, 255, 255, 0.96));
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  overflow: hidden;
+  user-select: auto;
+  -webkit-user-select: auto;
 }
 
-.index-settings-drawer-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px 8px;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
-}
-
-.index-settings-drawer-title {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: rgba(15, 23, 42, 0.55);
-  flex-shrink: 0;
-}
-
-.index-settings-search {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  padding: 3px 7px;
-  border: 1px solid rgba(15, 23, 42, 0.14);
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
+/* The workspace panel's right-edge hover strip has no job here. */
+.doc-panel.index-settings-drawer::after {
+  display: none;
 }
 
 .index-settings-drawer .prefs-tab {
@@ -291,22 +266,8 @@ body.tlda-pan-mode iframe {
   border-color: rgba(255, 255, 255, 0.24);
 }
 
-.tl-theme__dark .index-settings-drawer {
-  border-color: rgba(255, 255, 255, 0.12);
-  background: var(--tl-color-panel, rgba(24, 24, 32, 0.96));
+.tl-theme__dark .doc-panel.index-settings-drawer {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-}
-
-.tl-theme__dark .index-settings-drawer-header {
-  border-bottom-color: rgba(255, 255, 255, 0.08);
-}
-
-.tl-theme__dark .index-settings-drawer-title {
-  color: rgba(255, 255, 255, 0.55);
-}
-
-.tl-theme__dark .index-settings-search {
-  border-color: rgba(255, 255, 255, 0.16);
 }
 
 /* Every standalone chat panel is a positioning context: tldraw's HTMLContainer

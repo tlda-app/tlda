@@ -2043,13 +2043,15 @@ function DocumentPicker({
         </svg>
       </button>
       {settingsOpen && (
-        <aside ref={settingsDrawerRef} className="index-settings-drawer" aria-label="Settings">
-          <div className="index-settings-drawer-header">
-            <span className="index-settings-drawer-title">Settings</span>
+        // The workspace's own settings panel, open: its surface, type and
+        // contrast come from the same `.doc-panel-open` rules, and PrefsTab's
+        // content (a `.doc-panel-content`) is at full strength only inside it.
+        <aside ref={settingsDrawerRef} className="doc-panel doc-panel-open index-settings-drawer" aria-label="Settings">
+          <div className="search-input-wrap">
             <input
               type="search"
-              className="index-settings-search"
-              placeholder="Filter settings…"
+              className="search-input"
+              placeholder="Search settings..."
               value={settingsQuery}
               onChange={e => setSettingsQuery(e.target.value)}
             />

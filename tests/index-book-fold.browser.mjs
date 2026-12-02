@@ -97,3 +97,18 @@ for (const phone of [false, true]) {
     assert.ok(await link.isVisible(), 'the link is on screen')
   })
 }
+
+// Skip, 2026-12-02 (chat#11040653): the index's settings menu was "powdery, with zero
+// contrast". PrefsTab's content is a `.doc-panel-content`, which the workspace panel
+// ghosts to 8% unless it is inside an open panel; the index drawer was not one.
+test('the index settings menu is the workspace settings panel, at full strength', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await openIndex(t, browser, { phone: false })
+  await page.locator('.index-settings-btn').click()
+  const drawer = page.locator('.index-settings-drawer')
+  await drawer.locator('.prefs-tab').waitFor()
+  assert.equal(await drawer.evaluate(el => el.classList.contains('doc-panel') && el.classList.contains('doc-panel-open')), true)
+  assert.equal(await drawer.locator('.prefs-tab').evaluate(el => getComputedStyle(el).opacity), '1', 'the settings are not ghosted')
+  assert.equal(await drawer.locator('.search-input').count(), 1, 'the workspace panel\'s own search box')
+})
