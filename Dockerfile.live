@@ -70,8 +70,8 @@ ARG R_CRAN_SUITE=cran46
 # fetch a key that does not sign these packages.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates gnupg curl \
     && gpg --keyserver keyserver.ubuntu.com \
-         --recv-key '95C0FAF38DB3CCAD0C080A7BDC78B2DDEABC47B7' \
-    && gpg --armor --export '95C0FAF38DB3CCAD0C080A7BDC78B2DDEABC47B7' \
+         --recv-key 'BA4EE5DE858FFFA7CFD8563908FC7B745769E9E4' \
+    && gpg --armor --export 'BA4EE5DE858FFFA7CFD8563908FC7B745769E9E4' \
          > /etc/apt/trusted.gpg.d/cran_debian_key.asc \
     && . /etc/os-release \
     && echo "deb https://cloud.r-project.org/bin/linux/debian ${VERSION_CODENAME}-${R_CRAN_SUITE}/" \
