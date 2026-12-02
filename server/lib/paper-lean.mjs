@@ -93,23 +93,69 @@ function itemName(row) {
 // A block's code without its header and quote lines: what Lean reads.
 const leanCode = source => String(source).split('\n').filter(line => !/^\s*--\s*(-{4,}|>)/.test(line)).join('\n').trim()
 
+/** One item: what Lean states for it, its status and where the block is. */
+function itemMarkdown(row, note = '') {
+  const out = []
+  const lean = row.lean
+  const theorem = lean.blocks.find(b => b.kind === 'theorem')
+  const pairs = row.kind === 'claim' ? lean.blocks.filter(b => b.kind === 'theorem') : lean.blocks.filter(b => b.kind === 'structure' || b.kind === 'def')
+  const marks = [
+    theorem?.check ? STATUS[theorem.check.status] || theorem.check.status : null,
+    theorem?.check?.assumes?.length ? `assumes ${theorem.check.assumes.join(', ')}` : null,
+    PAIRING[lean.pairing] || null,
+    ...lean.leanOnly.filter(item => item.role === 'hypothesis').map(item => `assumed in Lean, not proved: ${item.name}`),
+  ].filter(Boolean)
+  const where = row.page ? ` · p. ${row.page}` : ''
+  out.push(`### ${itemName(row)}${row.title && row.kind !== 'equation' ? ` · ${row.title}` : ''}${note ? `${where} · ${note}` : ''}`, '')
+  if (marks.length) out.push(marks.map(mark => `**${mark}**`).join(' · '), '')
+  for (const block of pairs) {
+    out.push(`\`${block.name || 'header only'}\` · ${block.kind} · \`${block.path}:${block.startLine}\`${block.part ? ` · ${block.part}` : ''}`, '')
+    const text = block.check?.statement || block.declaration?.text || leanCode(block.source)
+    if (text) out.push(code(text), '')
+  }
+  if (row.kind === 'claim') for (const block of lean.blocks.filter(b => b.kind === 'structure')) {
+    out.push(`Hypotheses bundled under this label: \`${block.name}\` · \`${block.path}:${block.startLine}\``, '')
+  }
+  if (lean.fields.length) {
+    out.push('Fields that name it:', '')
+    for (const field of lean.fields) out.push(`- ${field.part ? `(${field.part}) ` : ''}\`${field.structure}.${field.field}\` · \`${field.path}:${field.line}\``)
+    out.push('')
+  }
+  if (lean.hiddenFields.length) {
+    out.push('Lean conventions the paper does not print:', '')
+    for (const field of lean.hiddenFields) out.push(`- \`${field.structure}.${field.field}\` · ${field.comment}`)
+    out.push('')
+  }
+  return out
+}
+
 /**
  * The paper's Lean, as one document read beside the paper: the items the
- * body results reach, grouped by the paper page they are printed on, in the
- * order they appear there. Each item gives what Lean states for it (the
- * checked statement, or the source of a structure or def), its status, and
- * where the block is.
+ * body results' statements reach, grouped by the paper page they are printed
+ * on, in the order they appear there. What a proof needs beyond that is
+ * listed, folded, under the item whose proof needs it.
  */
 export function paperLeanMarkdown(record) {
-  // Items reached only through a proof are left out: the statement side is
-  // what is compared here. They stay in the JSON record.
-  const shown = record.rows.slice(0, record.reached).filter(row => !row.repeat)
-  const byKey = new Map(shown.map(row => [row.key, row]))
-  const viaProof = row => { for (let at = row; at; at = at.parent ? byKey.get(at.parent) : null) if (at.via === 'proof') return true; return false }
-  const rows = shown.filter(row => row.kind !== 'section' && !viaProof(row))
-  const proofOnly = shown.filter(row => row.kind !== 'section' && viaProof(row)).length
+  const reached = record.rows.slice(0, record.reached).filter(row => !row.repeat)
+  const byKey = new Map(reached.map(row => [row.key, row]))
+  // The item a proof-only row is folded under: the nearest ancestor reached
+  // without a proof edge, at the proof edge that first leaves it.
+  const owner = row => {
+    let found = null
+    for (let at = row; at && at.parent; at = byKey.get(at.parent)) if (at.via === 'proof') found = at.parent
+    return found
+  }
+  const folded = new Map()
+  const shown = []
+  for (const row of reached) {
+    if (row.kind === 'section') continue
+    const by = owner(row)
+    if (by === null) { shown.push(row); continue }
+    if (!folded.has(by)) folded.set(by, [])
+    folded.get(by).push(row)
+  }
   const byPage = new Map()
-  for (const row of rows) {
+  for (const row of shown) {
     const key = row.clip ? `${row.target}\u0000${row.clip.page}` : `${row.target}\u0000`
     if (!byPage.has(key)) byPage.set(key, [])
     byPage.get(key).push(row)
@@ -119,7 +165,8 @@ export function paperLeanMarkdown(record) {
     const ia = record.targets.findIndex(t => t.target === ta), ib = record.targets.findIndex(t => t.target === tb)
     return ia - ib || (Number(pa) || Infinity) - (Number(pb) || Infinity)
   })
-  const out = [`# Paper ⇄ Lean`, '', `What the body results' statements use, by the page it is printed on. Build ${record.revision.slice(0, 7)}.${proofOnly ? ` ${proofOnly} items reached only through proofs are not shown.` : ''}`, '']
+  const proofCount = [...folded.values()].reduce((n, rows) => n + rows.length, 0)
+  const out = [`# Paper ⇄ Lean`, '', `What the body results use, by the page it is printed on. Build ${record.revision.slice(0, 7)}.${proofCount ? ` ${proofCount} items used only in proofs are folded under the result whose proof uses them.` : ''}`, '']
   const primary = record.targets[0]?.target
   for (const key of order) {
     const [target, page] = key.split('\u0000')
@@ -127,35 +174,12 @@ export function paperLeanMarkdown(record) {
     // Source order within one file; a label's extent can be the whole page.
     const items = byPage.get(key).sort((a, b) => a.file && a.file === b.file ? a.line - b.line : (a.clip?.yTop ?? 0) - (b.clip?.yTop ?? 0))
     for (const row of items) {
-      const lean = row.lean
-      const theorem = lean.blocks.find(b => b.kind === 'theorem')
-      const pairs = row.kind === 'claim' ? lean.blocks.filter(b => b.kind === 'theorem') : lean.blocks.filter(b => b.kind === 'structure' || b.kind === 'def')
-      const marks = [
-        theorem?.check ? STATUS[theorem.check.status] || theorem.check.status : null,
-        theorem?.check?.assumes?.length ? `assumes ${theorem.check.assumes.join(', ')}` : null,
-        PAIRING[lean.pairing] || null,
-        ...lean.leanOnly.filter(item => item.role === 'hypothesis').map(item => `assumed in Lean, not proved: ${item.name}`),
-      ].filter(Boolean)
-      out.push(`### ${itemName(row)}${row.title && row.kind !== 'equation' ? ` · ${row.title}` : ''}`, '')
-      if (marks.length) out.push(marks.map(mark => `**${mark}**`).join(' · '), '')
-      for (const block of pairs) {
-        out.push(`\`${block.name || 'header only'}\` · ${block.kind} · \`${block.path}:${block.startLine}\`${block.part ? ` · ${block.part}` : ''}`, '')
-        const text = block.check?.statement || block.declaration?.text || leanCode(block.source)
-        if (text) out.push(code(text), '')
-      }
-      if (row.kind === 'claim') for (const block of lean.blocks.filter(b => b.kind === 'structure')) {
-        out.push(`Hypotheses bundled under this label: \`${block.name}\` · \`${block.path}:${block.startLine}\``, '')
-      }
-      if (lean.fields.length) {
-        out.push('Fields that name it:', '')
-        for (const field of lean.fields) out.push(`- ${field.part ? `(${field.part}) ` : ''}\`${field.structure}.${field.field}\` · \`${field.path}:${field.line}\``)
-        out.push('')
-      }
-      if (lean.hiddenFields.length) {
-        out.push('Lean conventions the paper does not print:', '')
-        for (const field of lean.hiddenFields) out.push(`- \`${field.structure}.${field.field}\` · ${field.comment}`)
-        out.push('')
-      }
+      out.push(...itemMarkdown(row))
+      const proof = folded.get(row.key)
+      if (!proof?.length) continue
+      out.push('<details>', `<summary>Used in the proof of ${itemName(row)} · ${proof.length} items</summary>`, '')
+      for (const used of proof) out.push(...itemMarkdown(used, 'used in proof'))
+      out.push('</details>', '')
     }
   }
   return out.join('\n')

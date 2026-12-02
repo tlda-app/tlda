@@ -1,4 +1,4 @@
-import { Box } from 'tldraw'
+import type { Box } from 'tldraw'
 import type { SvgPage } from './types'
 
 // A part whose role is to be read beside the paper (the paper's Lean) goes on
@@ -18,7 +18,9 @@ export function placeBesidePaper(parts: SvgPage[], paper: SvgPage[], paperPageId
   let y = first.y
   return parts.map(part => {
     if (part.tldaRole !== BESIDE_PAPER_ROLE) return part
-    const placed = { ...part, tldrawPageId: paperPageId, bounds: new Box(x, y, part.bounds.w, part.bounds.h) }
+    // The bounds' own class: this module stays free of tldraw at runtime.
+    const BoundsOf = part.bounds.constructor as new (x: number, y: number, w: number, h: number) => Box
+    const placed = { ...part, tldrawPageId: paperPageId, bounds: new BoundsOf(x, y, part.bounds.w, part.bounds.h) }
     y += part.bounds.h + BESIDE_PAPER_GAP
     return placed
   })

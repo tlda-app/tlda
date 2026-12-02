@@ -1,0 +1,32 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { paperLeanMarkdown } from './paper-lean.mjs'
+
+const row = (key, extra) => ({ key, target: 'main', label: key, kind: 'claim', envName: 'Theorem', number: key, page: 1, file: 'main.tex', line: 1,
+  clip: { page: 1, yTop: 0, yBottom: 10 }, lean: { pairing: 'none', blocks: [], fields: [], leanOnly: [], hiddenFields: [] }, ...extra })
+
+const record = {
+  revision: 'a'.repeat(40), targets: [{ target: 'main', root: 'main.tex' }], reached: 5,
+  rows: [
+    row('A', { via: 'body', depth: 0, parent: null, line: 1 }),
+    row('S', { via: 'statement', depth: 1, parent: 'A', kind: 'assumption', envName: 'Assumption', line: 5 }),
+    row('P', { via: 'proof', depth: 1, parent: 'A', envName: 'Lemma', page: 9, clip: { page: 9, yTop: 0, yBottom: 5 }, line: 50 }),
+    row('Q', { via: 'statement', depth: 2, parent: 'P', envName: 'Lemma', page: 9, clip: { page: 9, yTop: 6, yBottom: 9 }, line: 60 }),
+    { key: 'S', via: 'lean', depth: 2, parent: 'P', repeat: true },
+    row('U', { via: 'unreached', depth: 0, parent: null }),
+  ],
+}
+
+test('what only a proof uses is folded under the result whose proof uses it', () => {
+  const text = paperLeanMarkdown(record)
+  const details = text.slice(text.indexOf('<details>'), text.indexOf('</details>'))
+  assert.match(details, /<summary>Used in the proof of Theorem A · 2 items<\/summary>/)
+  assert.match(details, /### Lemma P · p\. 9 · used in proof/)
+  assert.match(details, /### Lemma Q · p\. 9 · used in proof/)
+  // A statement dependency stays on its own page, outside the fold.
+  assert.ok(!details.includes('Assumption S'))
+  assert.match(text, /### Assumption S/)
+  // Nothing a body result does not reach is listed.
+  assert.ok(!text.includes('Theorem U'))
+  assert.match(text, /2 items used only in proofs are folded/)
+})
