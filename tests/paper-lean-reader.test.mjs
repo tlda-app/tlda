@@ -286,6 +286,7 @@ test('open and return through the ordinary card, with independent versions and s
     '../wm/page-column-surface': { createPageColumnSurfaceRequest: p => p, pageColumnShapeMeta: () => ({}),
       createPageColumnHandleSurfaceRequest: p => p, pageColumnHandleShapeMeta: () => ({}) },
     '../wm/managed-surfaces': { requestManagedSurface: (_window, request) => request },
+    './columnHandle': load('../src/hooks/columnHandle.ts', {}),
   })
   const metaReads = [], pageReads = []
   const { useShadowOverlay } = load('../src/hooks/useShadowOverlay.ts', {

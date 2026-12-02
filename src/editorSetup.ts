@@ -651,7 +651,7 @@ async function refreshSvgProjectParts(editor: Editor, document: SvgDocument) {
     partsDoc.pages = placeBesidePaper(partsDoc.pages, document.pages, paperShape ? String(paperShape.parentId) : null)
     document.partPages = partsDoc.pages
     createHtmlShapes(editor, { ...document, name: partsName, pages: partsDoc.pages, format: 'html' }, { reuseDefaultPage: false })
-    watchBesidePaper(editor, partsDoc.pages, document.pages)
+    watchBesidePaper(editor, partsDoc.pages, document.pages, document.name)
   } catch (e) {
     console.warn('[Parts] refresh failed:', (e as Error).message)
   }

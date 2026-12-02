@@ -6,6 +6,7 @@
  * imperative (outside React render cycles) to avoid TLDraw hooks crashes.
  */
 
+import { ColumnHandle } from './columnHandle'
 import { useRef, useCallback } from 'react'
 import { createShapeId } from 'tldraw'
 import type { Editor, TLShapeId } from 'tldraw'
@@ -183,8 +184,6 @@ function visiblePageRange(
 
 // ── Imperative column manager ──────────────────────────────────────────────
 
-const AXIS_RATIO = 3  // must exceed this ratio for horizontal movement
-const HANDLE_HEIGHT = 99999
 
 class PageColumn {
   editor: Editor
@@ -195,9 +194,9 @@ class PageColumn {
   destroyed = false
   columnX: number
   private yOffset: number
-  handleId: TLShapeId | null = null
-  private handlePos: { x: number; y: number } | null = null
-  private handleUnsub: (() => void) | null = null
+  // The column's handle: drag it to move the column (src/hooks/columnHandle.ts).
+  private handle: ColumnHandle | null = null
+  get handleId(): TLShapeId | null { return this.handle?.id ?? null }
   private textLeftMarginPx: number | null = null  // set from page-1 SVG; null = use fallback
 
   constructor(editor: Editor, options: PageColumnOptions) {
@@ -255,27 +254,12 @@ class PageColumn {
     }
   }
 
-  private updateHandleMeta(x: number, y: number) {
-    if (!this.handleId) return
-    const h = this.editor.getShape(this.handleId)
-    if (!h) return
-    this.editor.updateShape({
-      id: this.handleId,
-      type: h.type,
-      meta: {
-        ...h.meta,
-        ...this.handleMeta({ x, y, w: 1, h: HANDLE_HEIGHT }),
-      },
-    })
-  }
-
   /** Create a draggable handle line near the left text edge of the shadow column */
   createHandle(_mainRightEdge: number) {
     const handleX = this.handleXFromMargin()
 
     // Deterministic ID based on source ref — stable across sessions so Yjs doesn't accumulate
     const hash7 = (this.options.source.ref || 'live').slice(0, 7)
-    this.handleId = createShapeId(`shadow-col-handle-${hash7}`)
 
     // Sweep ALL existing shadow column handles (any hash7, any session) before creating new one
     for (const s of this.editor.getCurrentPageShapes()) {
@@ -285,109 +269,43 @@ class PageColumn {
       }
     }
 
-    // Render as a TLDraw line — line shapes hide their selection bounds by default,
-    // so clicking the handle won't show a bounding box.
-    const handleH = HANDLE_HEIGHT
-    const handleY = this.yOffset - handleH / 2
-    const handleSurface = createPageColumnHandleSurfaceRequest({
-      columnKey: this.columnId,
-      bounds: { x: handleX, y: handleY, w: 1, h: handleH },
-      owner: this.options.owner,
-      source: sourceKey(this.options.source),
-    })
-    this.editor.createShape({
-      id: this.handleId,
-      type: 'line' as any,
-      x: handleX, y: handleY,
-      isLocked: false, opacity: 0.05,
-      props: {
-        points: {
-          a1: { id: 'a1', index: 'a1', x: 0, y: 0 },
-          a2: { id: 'a2', index: 'a2', x: 0, y: handleH },
-        },
-        color: 'grey', dash: 'solid', size: 's', spline: 'line', scale: 1,
+    // A drag moves the column: up or down by default, sideways when strongly horizontal.
+    this.handle = new ColumnHandle(this.editor, {
+      id: createShapeId(`shadow-col-handle-${hash7}`),
+      meta: bounds => this.handleMeta(bounds),
+      onDrag: (applyDx, applyDy) => {
+        if (this.destroyed) return
+        // Apply Y offset to all column pages
+        if (Math.abs(applyDy) > 0.5) {
+          this.yOffset += applyDy
+          for (const p of this.loaded) {
+            const shapeId = makeShapeId(this.columnId, p)
+            const shape = this.editor.getShape(shapeId)
+            if (shape) {
+              if (shape.isLocked) this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: false })
+              const nextY = shape.y + applyDy
+              this.editor.updateShape({ id: shapeId, type: shape.type, y: nextY, meta: this.updatePageMeta(p, shape, { y: nextY }) })
+              this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: true })
+            }
+          }
+        }
+        // Apply X gap change to all column pages
+        if (Math.abs(applyDx) > 0.5) {
+          this.columnX += applyDx
+          for (const p of this.loaded) {
+            const shapeId = makeShapeId(this.columnId, p)
+            const shape = this.editor.getShape(shapeId)
+            if (shape) {
+              if (shape.isLocked) this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: false })
+              this.editor.updateShape({ id: shapeId, type: shape.type, x: this.columnX, meta: this.updatePageMeta(p, shape, { x: this.columnX }) })
+              this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: true })
+            }
+          }
+        }
+        this.options.onDragPosition?.(this.columnX, this.yOffset)
       },
-      meta: pageColumnHandleShapeMeta(handleSurface),
     })
-    this.handlePos = { x: handleX, y: handleY }
-
-    // Listen for handle drag — apply Y offset (default) or X gap (if strongly horizontal)
-    // Also recreate the handle if it gets accidentally deleted (eraser, etc.)
-    this.handleUnsub = this.editor.store.listen(({ changes }) => {
-      if (this.destroyed || !this.handleId) return
-
-      // Handle deleted — recreate it
-      for (const rec of Object.values(changes.removed)) {
-        const r = rec as any
-        if (r.typeName !== 'shape' || r.id !== this.handleId) continue
-        const pos = this.handlePos || { x: r.x, y: r.y }
-        setTimeout(() => {
-          // No loaded-empty exception: a live column rebuilds its handle
-          // after any out-of-band deletion (startup sweep, eraser).
-          // Post-destroy safety is listener removal + handleId nulling.
-          if (this.destroyed) return
-          this.editor.createShape({
-            id: this.handleId!, type: 'line' as any,
-            x: pos.x, y: pos.y, isLocked: false, opacity: 0.05,
-            props: {
-              points: { a1: { id: 'a1', index: 'a1', x: 0, y: 0 }, a2: { id: 'a2', index: 'a2', x: 0, y: HANDLE_HEIGHT } },
-              color: 'grey', dash: 'solid', size: 's', spline: 'line', scale: 1,
-            },
-            meta: this.handleMeta({ x: pos.x, y: pos.y, w: 1, h: HANDLE_HEIGHT }),
-          })
-        }, 50)
-      }
-
-      for (const [, to] of Object.values(changes.updated)) {
-        const rec = to as any
-        if (rec.typeName !== 'shape' || rec.id !== this.handleId) continue
-        const prev = this.handlePos
-        if (!prev) { this.handlePos = { x: rec.x, y: rec.y }; return }
-
-        const dx = rec.x - prev.x
-        const dy = rec.y - prev.y
-        this.handlePos = { x: rec.x, y: rec.y }
-        if (Math.abs(dy) < 0.5 && Math.abs(dx) < 0.5) return
-
-        // Axis lock: vertical by default, horizontal only if strongly horizontal
-        const applyDx = Math.abs(dx) > Math.abs(dy) * AXIS_RATIO ? dx : 0
-        const applyDy = dy
-
-        // Defer store mutations (can't write inside a listener)
-        setTimeout(() => {
-          if (this.destroyed) return
-          this.updateHandleMeta(rec.x, rec.y)
-          // Apply Y offset to all column pages
-          if (Math.abs(applyDy) > 0.5) {
-            this.yOffset += applyDy
-            for (const p of this.loaded) {
-              const shapeId = makeShapeId(this.columnId, p)
-              const shape = this.editor.getShape(shapeId)
-              if (shape) {
-                if (shape.isLocked) this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: false })
-                const nextY = shape.y + applyDy
-                this.editor.updateShape({ id: shapeId, type: shape.type, y: nextY, meta: this.updatePageMeta(p, shape, { y: nextY }) })
-                this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: true })
-              }
-            }
-          }
-          // Apply X gap change to all column pages
-          if (Math.abs(applyDx) > 0.5) {
-            this.columnX += applyDx
-            for (const p of this.loaded) {
-              const shapeId = makeShapeId(this.columnId, p)
-              const shape = this.editor.getShape(shapeId)
-              if (shape) {
-                if (shape.isLocked) this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: false })
-                this.editor.updateShape({ id: shapeId, type: shape.type, x: this.columnX, meta: this.updatePageMeta(p, shape, { x: this.columnX }) })
-                this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: true })
-              }
-            }
-          }
-          this.options.onDragPosition?.(this.columnX, this.yOffset)
-        }, 0)
-      }
-    })
+    this.handle.create(handleX, this.yOffset)
   }
 
   private removePages(pages: number[]) {
@@ -510,14 +428,8 @@ class PageColumn {
         const minX = parseSvgTextMinX(svgText)
         if (minX !== null) {
           this.textLeftMarginPx = minX * (TARGET_WIDTH / dims.width)
-          if (this.handleId) {
-            const h = this.editor.getShape(this.handleId)
-            if (h) {
-              const x = this.handleXFromMargin()
-              this.handlePos = { x, y: h.y }
-              this.editor.updateShape({ id: this.handleId, type: h.type, x, meta: { ...h.meta, ...this.handleMeta({ x, y: h.y, w: 1, h: HANDLE_HEIGHT }) } })
-            }
-          }
+          const h = this.handle && this.editor.getShape(this.handle.id)
+          if (h) this.handle!.moveTo(this.handleXFromMargin(), h.y)
         }
       }
       svgViewBoxStore.set(shapeId as string, dims.viewBox)
@@ -601,18 +513,9 @@ class PageColumn {
     this.destroyed = true
     // Clear compare ref from chat metadata
     delete (window as any).__tlda_compare_ref__
-    // Stop listening for handle drags
-    this.handleUnsub?.()
-    this.handleUnsub = null
-    // Remove handle shape
-    if (this.handleId) {
-      const h = this.editor.getShape(this.handleId)
-      if (h) {
-        if (h.isLocked) this.editor.updateShape({ id: this.handleId, type: h.type, isLocked: false })
-        this.editor.deleteShapes([this.handleId])
-      }
-      this.handleId = null
-    }
+    // Stop following drags and remove the handle
+    this.handle?.destroy()
+    this.handle = null
     // Clean up orphan handles from old session-counter-based naming scheme
     for (const s of this.editor.getCurrentPageShapes()) {
       if (/^shape:col-\d+.*-handle$/.test(s.id as string)) {
@@ -669,14 +572,7 @@ class PageColumn {
   }
 
   private moveHandle(dx: number, dy: number) {
-    if (!this.handleId || !this.handlePos) return
-    const handle = this.editor.getShape(this.handleId)
-    if (!handle) return
-    const x = handle.x + dx
-    const y = handle.y + dy
-    // Update before writing so the drag listener does not apply this move twice.
-    this.handlePos = { x, y }
-    this.editor.updateShape({ id: handle.id, type: handle.type, x, y, meta: { ...handle.meta, ...this.handleMeta({ x, y, w: 1, h: HANDLE_HEIGHT }) } })
+    this.handle?.moveBy(dx, dy)
   }
 }
 
