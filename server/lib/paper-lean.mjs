@@ -5,7 +5,7 @@
 // as the paper's Lean readings are.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
-import { paperLeanCorrespondence } from '../../shared/paper-lean-correspondence.mjs'
+import { paperLeanAnchor, paperLeanCorrespondence } from '../../shared/paper-lean-correspondence.mjs'
 import { isCompanionPath } from '../../shared/tex-deps.mjs'
 import { leanCheckRecordPath } from '../../shared/lean-check-record.mjs'
 import { leanCodeBlockHtml } from './lean-source-page.mjs'
@@ -89,12 +89,22 @@ export function estimateSectionHeight(markdown) {
     if (/^<details>/.test(line)) { folded = true; height += 30; continue }
     if (/^<\/details>/.test(line)) { folded = false; continue }
     if (folded) continue
-    if (/^`{3,}/.test(line)) { code = !code; if (code) height += 24; continue }
-    if (code) { height += 19 * Math.max(1, Math.ceil(line.length / 95)); continue }
-    if (!line.trim()) continue
-    if (/^## /.test(line)) { height += 50; continue }
-    if (/^### /.test(line)) { height += 40; continue }
-    height += 25 * Math.max(1, Math.ceil(line.length / 95))
+    const trimmed = line.trim()
+    if (!trimmed || trimmed === '<main>' || trimmed === '</main>') continue
+    if (/^`{3,}/.test(line)) { code = !code; if (code) height += 20; continue }
+    if (code) { height += 20 * Math.max(1, Math.ceil(line.length / 95)); continue }
+    // Syntax-highlighted Lean code blocks use white-space: pre with one
+    // <span class="line"> per visual line; HTML markup must not inflate wrapping.
+    if (line.includes('<span class="line"')) {
+      if (line.includes('<pre')) height += 16
+      height += 20
+      continue
+    }
+    if (/^## /.test(line)) { height += 48; continue }
+    if (/^### /.test(line)) { height += 36; continue }
+    const visible = line.replace(/<[^>]+>/g, '').trim()
+    if (!visible) continue
+    height += 24 * Math.max(1, Math.ceil(visible.length / 95))
   }
   return Math.round(height)
 }
@@ -118,9 +128,9 @@ function writePaperLeanSections(outDir, primary, sections) {
 // one HTML block: markdown-it ends an HTML block at a blank line, and an
 // empty Lean line is a span, never a blank line.
 const code = text => leanCodeBlockHtml(String(text).replace(/\s+$/, ''))
-// A file and line, quietly: where the Lean is, not a thing to read.
-const escapeHtml = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-const fileLine = (path, line) => `<span style="color: #6a737d; font-size: 0.85em;">${escapeHtml(path)}:${line}</span>`
+// A file and line, quietly: where the Lean is, clickable to open that source line on demand.
+const escapeHtml = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+const fileLine = (path, line) => `<span role="button" tabindex="0" data-lean-file="${escapeHtml(path)}" data-lean-line="${line}" title="Open ${escapeHtml(path)}:${line}" style="color: #6a737d; font-size: 0.85em; cursor: pointer; border-bottom: 1px dotted #8b949e;">${escapeHtml(path)}:${line}</span>`
 const STATUS = { checked: '✓ checked', partial: '◐ partial', stale: '↻ stale', 'check-failed': '✗ check failed', 'not-checked': '○ not checked' }
 const PAIRING = { 'kind-mismatch': 'kind mismatch', fields: 'no block of its own: fields only', 'empty-header': 'Lean header with no declaration', none: 'no Lean counterpart' }
 
@@ -146,7 +156,8 @@ function itemMarkdown(row, note = '') {
     ...lean.leanOnly.filter(item => item.role === 'hypothesis').map(item => `assumed in Lean, not proved: ${item.name}`),
   ].filter(Boolean)
   const where = row.page ? ` · p. ${row.page}` : ''
-  out.push(`### ${itemName(row)}${row.title && row.kind !== 'equation' ? ` · ${row.title}` : ''}${note ? `${where} · ${note}` : ''}`, '')
+  const anchor = row.label ? `<span id="${paperLeanAnchor(row.label)}" data-lean-label="${escapeHtml(row.label)}"></span>` : ''
+  out.push(`### ${anchor}${itemName(row)}${row.title && row.kind !== 'equation' ? ` · ${row.title}` : ''}${note ? `${where} · ${note}` : ''}`, '')
   if (marks.length) out.push(marks.map(mark => `**${mark}**`).join(' · '), '')
   for (const block of pairs) {
     out.push(`**${escapeHtml(block.name || 'header only')}** · ${block.kind}${block.part ? ` · ${block.part}` : ''} · ${fileLine(block.path, block.startLine)}`, '')

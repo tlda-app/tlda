@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import type { Editor, TLShapeId } from 'tldraw'
+import { useValue, type Editor, type TLShapeId } from 'tldraw'
 import { insertPreviewEyes, bindPreviewEyes } from '../previewEye'
 import { paperLink, pinnedSourceUrl, readingFraction, readingPage, type ReadingPage } from '../leanReading'
 import { dispatchManagedAnnotationViewerHide, dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
 import { createReadingCard } from './InlineDocShape'
+import { getHtmlHeadingY } from './HtmlPageShape'
 import { CitationGroup, CitationLink } from '../classroom/paperLeanCitation'
 import { fetchCrefNames } from '../docInfoCache'
+import { CHECK_BADGE, collapsePaperLeanLinks, hasPaperLeanColumn, jumpToPaperLeanEntry } from '../paperLeanJump'
 
 export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, width, height, editor, content }: {
   project: string; shapeId: TLShapeId; svgText: string; columnVersion?: string; width: number; height: number; editor: Editor
@@ -15,6 +17,7 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
   const page = useMemo(() => readingPage(project, svgText, columnVersion), [project, svgText, columnVersion])
   const overlay = useRef<HTMLDivElement>(null)
   const [layout, setLayout] = useState<{ page: ReadingPage; points: ({ x: number; y: number } | null)[] } | null>(null)
+  const useReadableColumn = useValue('has paper-lean column', () => !columnVersion && hasPaperLeanColumn(editor), [editor, columnVersion])
   // What \Cref prints for each label, from the current build's theorem map. A
   // comparison column shows another build, whose names that map does not give.
   const [named, setNamed] = useState<{ page: ReadingPage; names: Record<string, string> } | null>(null)
@@ -50,7 +53,9 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
 
   useEffect(() => {
     const root = overlay.current
-    if (!root || !page || layout?.page !== page) return
+    // When the readable Paper ⇄ Lean column is beside the paper, positions in
+    // the text link directly into that column instead of spawning hover cards.
+    if (!root || !page || layout?.page !== page || useReadableColumn) return
     insertPreviewEyes(root, '[data-block]')
     let showing = false
     const close = () => { if (showing) { showing = false; dispatchManagedAnnotationViewerHide() } }
@@ -77,8 +82,37 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
       close(_a, _eye, related) { if (related?.closest('.annotation-viewer')) return false; close() },
     })
     return () => { unbind(); close() }
-  }, [page, layout, shapeId])
+  }, [page, layout, shapeId, useReadableColumn])
   if (!page || layout?.page !== page) return null
+  if (useReadableColumn) {
+    const items = collapsePaperLeanLinks(page.entries, layout.points)
+    return <div ref={overlay} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+      {items.map(item => {
+        const displayName = names[item.label] || null
+        const badge = item.checkStatus ? CHECK_BADGE[item.checkStatus] : null
+        const labelText = [displayName, badge].filter(Boolean).join(' ') || null
+        return <div key={item.label} onPointerDown={e => e.stopPropagation()} onPointerUp={e => e.stopPropagation()}>
+          <CitationGroup left={item.point.x} top={item.point.y - 10} viewportWidth={Infinity}>
+            <CitationLink entry={item.entry} name={labelText} refusal={null} tabbable
+              onOpen={() => {
+                const jumped = jumpToPaperLeanEntry(editor, {
+                  target: page.target,
+                  page: page.page,
+                  label: item.label,
+                  paperShapeId: shapeId,
+                  paperOffsetY: item.point.y,
+                  getHeadingY: getHtmlHeadingY,
+                })
+                if (!jumped) {
+                  editor.markHistoryStoppingPoint()
+                  editor.select(createReadingCard(editor, paperLink(page, item.entry, shapeId), item.point.y))
+                }
+              }} />
+          </CitationGroup>
+        </div>
+      })}
+    </div>
+  }
   const rows = new Map<number, { x: number; blocks: number[] }>()
   layout.points.forEach((point, index) => {
     if (!point) return

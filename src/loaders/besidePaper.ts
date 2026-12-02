@@ -3,12 +3,13 @@ import type { SvgPage } from './types'
 
 // The paper's Lean is read beside the paper: its sections go on the paper's
 // own canvas page, to the right of it, instead of on a page of their own.
-// Every other part keeps its own page. The column starts past the slot the
-// version comparison uses (one page width and its gap), so the two never
-// overlap, and never at x = 0, where an iframe would lie over the paper and
-// take its pointer events. Each section is a paper page's Lean: its top sits
-// level with that page's top, unless the section above runs past it, in which
-// case it starts just below.
+// Every other part keeps its own page. By default the column sits right beside
+// the paper (the same gap the history column uses); when a history/compare
+// column is open, it shifts just past that column so the two never overlap, and
+// never at x = 0, where an iframe would lie over the paper and take its pointer
+// events. Each section is a paper page's Lean: its top sits level with that
+// page's top, unless the section above runs past it, in which case it starts
+// just below.
 export const BESIDE_PAPER_ROLE = 'paper-lean'
 export const BESIDE_PAPER_GAP = 48
 
@@ -32,15 +33,23 @@ export function paperPageTop(paper: SvgPage[], section: SvgPage['paperPage']): n
   return page ? page.bounds.y : null
 }
 
-export function besidePaperX(paper: SvgPage[]) {
+export function besidePaperX(paper: SvgPage[], { compareColumnRight = null }: { compareColumnRight?: number | null } = {}) {
   const right = Math.max(...paper.map(page => page.bounds.x + page.bounds.w))
-  return right + BESIDE_PAPER_GAP + paper[0].bounds.w + BESIDE_PAPER_GAP
+  const anchor = compareColumnRight !== null && Number.isFinite(compareColumnRight)
+    ? Math.max(right, compareColumnRight)
+    : right
+  return anchor + BESIDE_PAPER_GAP
 }
 
-export function placeBesidePaper(parts: SvgPage[], paper: SvgPage[], paperPageId: string | null): SvgPage[] {
+export function placeBesidePaper(
+  parts: SvgPage[],
+  paper: SvgPage[],
+  paperPageId: string | null,
+  options: { compareColumnRight?: number | null } = {},
+): SvgPage[] {
   if (!paperPageId || !paper.length) return parts
   const sections = parts.filter(part => part.tldaRole === BESIDE_PAPER_ROLE)
-  const x = besidePaperX(paper)
+  const x = besidePaperX(paper, options)
   const ys = stackBesidePaper(sections.map(part => paperPageTop(paper, part.paperPage)), sections.map(part => part.bounds.h), paper[0].bounds.y)
   return parts.map(part => {
     const i = sections.indexOf(part)

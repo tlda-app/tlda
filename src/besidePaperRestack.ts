@@ -1,4 +1,4 @@
-import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
+import { createShapeId, type Editor, type TLShape, type TLShapeId } from 'tldraw'
 import type { SvgPage } from './loaders/types'
 import { BESIDE_PAPER_ROLE, besidePaperX, paperPageTop, stackBesidePaper } from './loaders/besidePaper'
 import { ColumnHandle } from './hooks/columnHandle'
@@ -28,6 +28,21 @@ function writeOffset(project: string, offset: Offset) {
   try { localStorage.setItem(offsetKey(project), JSON.stringify(offset)) } catch { /* this visit only */ }
 }
 
+function isCompareColumnShape(shape: TLShape | undefined): boolean {
+  return (shape?.meta as { managedKind?: string } | undefined)?.managedKind === 'page-column'
+}
+
+export function compareColumnRightEdge(editor: Editor): number | null {
+  let maxRight: number | null = null
+  for (const shape of editor.getCurrentPageShapes()) {
+    if (!isCompareColumnShape(shape)) continue
+    const w = (shape.props as { w?: number } | undefined)?.w ?? 0
+    const right = shape.x + w
+    if (Number.isFinite(right)) maxRight = maxRight === null ? right : Math.max(maxRight, right)
+  }
+  return maxRight
+}
+
 const watched = new WeakMap<Editor, () => void>()
 
 export function watchBesidePaper(editor: Editor, parts: SvgPage[], paper: SvgPage[], project: string) {
@@ -38,27 +53,59 @@ export function watchBesidePaper(editor: Editor, parts: SvgPage[], paper: SvgPag
   const ids = sections.map(part => part.shapeId as TLShapeId)
   const tops = sections.map(part => paperPageTop(paper, part.paperPage))
   const start = paper[0].bounds.y
-  const baseX = besidePaperX(paper)
   const offset = readOffset(project)
+  const currentX = () => besidePaperX(paper, { compareColumnRight: compareColumnRightEdge(editor) }) + offset.dx
+
+  let handle: ColumnHandle | null = null
+  let disposed = false
+
+  const syncHandleX = (x: number) => {
+    if (!handle) return
+    const shape = editor.getShape(handle.id)
+    const targetX = x - 10
+    if (shape && Math.abs(shape.x - targetX) > 0.5) {
+      handle.moveTo(targetX, shape.y)
+    }
+  }
 
   const restack = () => {
+    if (disposed) return
     const shapes = ids.map(id => editor.getShape(id))
     if (shapes.some(shape => !shape)) return
     const ys = stackBesidePaper(tops.map(top => top === null ? null : top + offset.dy), shapes.map(shape => (shape!.props as { h: number }).h), start + offset.dy)
-    const x = baseX + offset.dx
+    const x = currentX()
     const moves = shapes.flatMap((shape, i) => shape!.y === ys[i] && shape!.x === x ? [] : [{ id: shape!.id, type: shape!.type, x, y: ys[i] }])
     if (moves.length) editor.run(() => editor.updateShapes(moves), { history: 'ignore', ignoreShapeLock: true })
+    syncHandleX(x)
   }
 
-  const stop = editor.store.sideEffects.registerAfterChangeHandler('shape', (before, after) => {
-    if (!ids.includes(after.id)) return
-    if ((before.props as { h?: number }).h !== (after.props as { h?: number }).h) restack()
-  })
+  let scheduled = false
+  const scheduleRestack = () => {
+    if (scheduled || disposed) return
+    scheduled = true
+    queueMicrotask(() => { scheduled = false; restack() })
+  }
+
+  const stops = [
+    editor.store.sideEffects.registerAfterChangeHandler('shape', (before, after) => {
+      if (ids.includes(after.id)) {
+        if ((before.props as { h?: number }).h !== (after.props as { h?: number }).h) restack()
+        return
+      }
+      if (isCompareColumnShape(after) && (before.x !== after.x || (before.props as { w?: number }).w !== (after.props as { w?: number }).w)) {
+        scheduleRestack()
+      }
+    }),
+    editor.store.sideEffects.registerAfterCreateHandler('shape', shape => {
+      if (isCompareColumnShape(shape)) scheduleRestack()
+    }),
+    editor.store.sideEffects.registerAfterDeleteHandler('shape', shape => {
+      if (isCompareColumnShape(shape)) scheduleRestack()
+    }),
+  ]
 
   // The handle needs its viewer's identity, as the history column's does;
   // identity can resolve after the parts are laid out.
-  let handle: ColumnHandle | null = null
-  let disposed = false
   const createHandle = () => {
     if (disposed || handle || !isDeviceReady() || !getHumanId() || !getDeviceId()) return
     const owner = { userId: getHumanId(), deviceId: getDeviceId() }
@@ -75,11 +122,11 @@ export function watchBesidePaper(editor: Editor, parts: SvgPage[], paper: SvgPag
     })
     const existing = editor.getShape(handle.id)
     if (existing) editor.deleteShapes([existing.id])
-    handle.create(baseX + offset.dx - 10, start + offset.dy)
+    handle.create(currentX() - 10, start + offset.dy)
   }
   if (isDeviceReady()) createHandle()
   else void whenDeviceReady().then(createHandle)
 
-  watched.set(editor, () => { disposed = true; stop(); handle?.destroy() })
+  watched.set(editor, () => { disposed = true; stops.forEach(s => s()); handle?.destroy() })
   restack()
 }

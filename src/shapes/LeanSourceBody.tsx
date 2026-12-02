@@ -4,7 +4,7 @@ import { getSvgText, subscribeSvgText } from '../stores/svgTextStore'
 import { readCompanion, readQuote, readingFraction, readingPage, returnEntry, type PaperLink } from '../leanReading'
 import { requestReading } from '../leanReadingRequest'
 import { renderReadingPassage } from '../readingQuoteMath'
-import { LEAN_HEADER, LEAN_LINE, leanPage } from '../classroom/paperLeanSource'
+import { LEAN_HEADER, LEAN_LINE, leanCheckSummary, leanPage } from '../classroom/paperLeanSource'
 import { textWidth } from '../classroom/paperLeanCard'
 import { fetchCrefNames } from '../docInfoCache'
 
@@ -107,7 +107,7 @@ export function LeanSourceBody({ link, height }: { link: PaperLink; height: numb
     <div><PaperReturn link={link} timestamp={source?.timestamp} /></div>
     {problem && <div role="status">{problem}</div>}
     {!source && !problem && <div role="status">Opening file…</div>}
-    {source && <div>No compilation recorded</div>}
+    {source && <div>{link.entry.check ? leanCheckSummary(link.entry.check).text : 'No compilation recorded'}</div>}
     {quote?.status === 'matched' && <div>Quoted text matches</div>}
     {link.entry.passageLine !== undefined && link.entry.passageLine !== link.entry.paperLine &&
       <div>The rendered position of source line {link.entry.passageLine} is unavailable. Back to paper opens the heading on page {link.page}.</div>}

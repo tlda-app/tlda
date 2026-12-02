@@ -1,0 +1,116 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { attachPaperLeanSourceClick, collapsePaperLeanLinks, jumpToPaperLeanEntry } from '../src/paperLeanJump.ts'
+import { htmlIframeElements } from '../src/htmlIframeRegistry.ts'
+import type { ReadingEntry } from '../src/leanReading.ts'
+
+const entry = (overrides: Partial<ReadingEntry> = {}): ReadingEntry => ({
+  path: 'checks/Hypotheses.lean',
+  sha256: '0'.repeat(64),
+  file: 'estimator.tex',
+  paperSha256: '1'.repeat(64),
+  label: 'cor:two-way',
+  part: '',
+  startLine: 1,
+  endLine: 10,
+  paperLine: 190,
+  y: 385,
+  anchor: 'a',
+  status: 'matched',
+  ...overrides,
+})
+
+test('collapsePaperLeanLinks collapses repeated per-block entries for the same label into one checked link', () => {
+  const entries = [
+    entry({ path: 'checks/Hypotheses.lean', part: '(e)', startLine: 824, y: -16 }),
+    entry({
+      path: 'checks/Corollaries.lean', part: '', startLine: 35, y: 385,
+      check: { status: 'checked', label: 'cor:two-way', name: 'corollary32', statement: 'True', assumes: [], admitted: false, part: null, error: null, toolchain: null, checkedRevision: null, checkedSha256: null, checkedAt: null, currentSha256: '0'.repeat(64), currentRevision: null },
+    }),
+    entry({ path: 'checks/Hypotheses.lean', part: '(d)', startLine: 839, y: 614 }),
+    entry({ path: 'checks/Objects.lean', label: 'eq:twfe_exm', part: '', startLine: 10, y: 120 }),
+  ]
+  const points = [{ x: 700, y: -16 }, { x: 720, y: 385 }, { x: 740, y: 614 }, { x: 710, y: 120 }]
+  const collapsed = collapsePaperLeanLinks(entries, points)
+  assert.equal(collapsed.length, 2)
+  assert.equal(collapsed[0].label, 'eq:twfe_exm')
+  assert.equal(collapsed[1].label, 'cor:two-way')
+  assert.equal(collapsed[1].count, 3)
+  assert.equal(collapsed[1].checkStatus, 'checked')
+  assert.equal(collapsed[1].entry.path, 'checks/Corollaries.lean')
+  assert.deepEqual(collapsed[1].point, { x: 720, y: 385 })
+})
+
+test('jumpToPaperLeanEntry locates the exact anchor, unfolds proof details, and pans side by side', () => {
+  const centered: Array<{ x: number; y: number }> = []
+  const shapes = new Map<string, any>([
+    ['shape:paper-p23', { id: 'shape:paper-p23', type: 'svg-page', x: 0, y: 23480, props: { w: 800, h: 1035 } }],
+    ['shape:lean-p23', { id: 'shape:lean-p23', type: 'html-page', x: 848, y: 23480, props: { w: 800, h: 2026, url: '/docs/idio/manuscript-paper-lean/manuscript-p23.html' } }],
+  ])
+  const details = { tagName: 'DETAILS', open: false, parentElement: null }
+  const heading = { style: { backgroundColor: '', transition: '', borderRadius: '' } }
+  const anchorEl = {
+    offsetTop: 420,
+    offsetParent: null,
+    parentElement: details,
+    closest: () => heading,
+  }
+  htmlIframeElements.set('shape:lean-p23', {
+    contentDocument: {
+      getElementById: (id: string) => id === 'lean-label-cor-two-way' ? anchorEl : null,
+      querySelectorAll: () => [],
+    },
+  } as any)
+
+  const editor: any = {
+    getCurrentPageShapes: () => [...shapes.values()],
+    getShapePageBounds: (id: string) => {
+      const s = shapes.get(id)
+      return s ? { x: s.x, y: s.y, w: s.props.w, h: s.props.h } : null
+    },
+    getViewportPageBounds: () => ({ minX: -50, maxX: 900, minY: 23200, maxY: 24500 }),
+    centerOnPoint: (pt: { x: number; y: number }) => centered.push(pt),
+  }
+  const origWindow = globalThis.window
+  ;(globalThis as any).window = { setTimeout: () => 0 }
+  try {
+    const ok = jumpToPaperLeanEntry(editor, {
+      target: 'manuscript',
+      page: 23,
+      label: 'cor:two-way',
+      paperShapeId: 'shape:paper-p23' as any,
+      paperOffsetY: 385,
+    })
+    assert.equal(ok, true)
+    assert.equal(details.open, true, 'closed proof <details> unfolded when targeted')
+    assert.equal(centered.length, 1, 'camera panned to bring Lean column into side-by-side view')
+    assert.ok(centered[0].x > 400 && centered[0].x < 1200, `expected side-by-side x, got ${centered[0].x}`)
+    assert.equal(heading.style.backgroundColor, 'rgba(255, 201, 64, 0.45)')
+  } finally {
+    htmlIframeElements.delete('shape:lean-p23')
+    ;(globalThis as any).window = origWindow
+  }
+})
+
+test('attachPaperLeanSourceClick opens the clicked Lean file at its exact line', () => {
+  const opened: Array<[string, string, number, boolean | undefined]> = []
+  const listeners = new Map<string, Function>()
+  const doc: any = {
+    addEventListener: (type: string, fn: Function) => listeners.set(type, fn),
+    removeEventListener: (type: string) => listeners.delete(type),
+  }
+  const detach = attachPaperLeanSourceClick(doc, 'idio', (project, file, line, _col, alt) => {
+    opened.push([project, file, line, alt])
+  })
+  let prevented = false
+  listeners.get('click')!({
+    button: 0, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
+    target: { closest: () => ({ dataset: { leanFile: 'checks/Corollaries.lean', leanLine: '35' } }) },
+    preventDefault: () => { prevented = true },
+    stopImmediatePropagation: () => {},
+  })
+  assert.equal(prevented, true)
+  assert.deepEqual(opened, [['idio', 'checks/Corollaries.lean', 35, false]])
+  detach()
+  assert.equal(listeners.size, 0)
+})

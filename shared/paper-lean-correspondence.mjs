@@ -11,6 +11,9 @@ import { leanCheckRecordPath, leanCheckStatus, parseLeanCheckRecord } from './le
 
 const digest = text => createHash('sha256').update(text).digest('hex')
 
+/** Stable HTML anchor id for a paper label inside Paper ⇄ Lean sections. */
+export const paperLeanAnchor = label => `lean-label-${String(label || '').replace(/[^A-Za-z0-9_-]+/g, '-')}`
+
 // ---------------------------------------------------------------- the paper
 
 /** A TeX root with its \input/\include files spliced in place, comments blanked.

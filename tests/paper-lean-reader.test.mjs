@@ -111,7 +111,12 @@ test('open and return through the ordinary card, with independent versions and s
     '../shapes/document-pages': { sendCanvasPageShapesToBack() {} }, '../wm/fleet-hud-state': { suppressFleetHudCameraTracking() {} },
     '../spatialDocumentWorld': { spatialWorldDocuments: () => [], currentSpatialDocument: () => null },
     '../placeStack': { recordPlaceDeparture() {} }, './annotation-viewer-event-ownership': { annotationViewerCanvasOwnsEvent: () => false } }, true)
-  const { LeanReadingLinks } = load('../src/shapes/LeanReadingLinks.tsx', { ...common, './InlineDocShape': doc, '../previewEye': eyes,
+  const paperLeanJump = load('../src/paperLeanJump.ts', {
+    '../shared/paper-lean-correspondence.mjs': await import('../shared/paper-lean-correspondence.mjs'),
+    './htmlIframeRegistry': { htmlIframeElements: new Map() },
+  })
+  const { LeanReadingLinks } = load('../src/shapes/LeanReadingLinks.tsx', { ...common, './InlineDocShape': doc, './HtmlPageShape': { getHtmlHeadingY: () => undefined },
+    '../paperLeanJump': paperLeanJump, '../previewEye': eyes,
     '../wm/annotation-viewer-surface': surface,
     '../fleet/fleet-data.mjs': { isDeviceReady: () => true, getHumanId: () => 'fixture-reader', getDeviceId: () => 'fixture-device' } })
   const paperEl = document.querySelector('#paper'), content = { current: paperEl }

@@ -67,9 +67,10 @@ export function fetchCrefNames(projectName: string, target: string): Promise<Rec
     _crefNamesCache.set(
       key,
       fetch(`${assetBase()}docs/${encodeURIComponent(projectName)}/${encodeURIComponent(target)}-theorem-map.json`)
-        .then(response => optionalJson<Record<string, { cref?: string; crefName?: string; number?: string }>>(response))
+        .then(response => optionalJson<Record<string, { cref?: string; crefName?: string; envName?: string; number?: string }>>(response))
         .then(map => Object.fromEntries(Object.entries(map || {}).flatMap(([label, record]) => {
           const name = crefDisplay({ type: record?.cref, name: record?.crefName, number: record?.number })
+            || (record?.envName && record?.number ? `${record.envName} ${record.number}` : null)
           return name ? [[label, name]] : []
         })))
         .catch(() => ({})),
