@@ -399,7 +399,12 @@ wss.on('connection', (browserWs) => {
 
   // Advance the epoch on the LIVE socket. This is the path that used to be a full
   // teardown and redial of Deepgram after every message Skip sent.
-  function advanceEpochOnLiveSocket(nextEpoch) {
+  //
+  // `edit` marks an advance caused by a tap or keystroke in the composer, not a
+  // message boundary. The client delivers the in-flight utterance at the new
+  // cursor (Skip, chat#11040210: never discard speech because of normal user
+  // actions), so its results take the new epoch and nothing is carried.
+  function advanceEpochOnLiveSocket(nextEpoch, { edit = false } = {}) {
     // A result describing audio he spoke BEFORE the send must not be stamped with the
     // epoch AFTER it — that is how the tail of one message reappeared as the head of the
     // next. Deepgram finishes the in-flight utterance a moment after the bump, both as
@@ -414,7 +419,7 @@ wss.on('connection', (browserWs) => {
     //
     // Only arm when an utterance is genuinely mid-flight. If nothing is pending there is
     // nothing to carry, and the common case costs nothing.
-    if (interimOutstanding && activeEpoch !== null) {
+    if (!edit && interimOutstanding && activeEpoch !== null) {
       carriedEpoch = carriedEpoch ?? activeEpoch
       clearTimeout(carryTimer)
       // Backstop only. If Deepgram never finalizes, release forward rather than keep
@@ -899,7 +904,7 @@ wss.on('connection', (browserWs) => {
         // which redialed Deepgram after every message he sent. Nothing about a new
         // epoch requires a new socket now that the epoch is session state.
         if (isDeepgramOpen()) {
-          advanceEpochOnLiveSocket(msg.epoch)
+          advanceEpochOnLiveSocket(msg.epoch, { edit: msg.edit === true })
           return
         }
         // No live upstream (first epoch of a session, or after an idle cutoff) — there

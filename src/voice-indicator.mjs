@@ -127,6 +127,19 @@ function transcriptWordTokens(text) {
   return tokens.filter(token => token.norm)
 }
 
+// The words of an interim already showing in the composer when he tapped, removed
+// from the start of the same utterance's later result so they are not written twice.
+// Only the leading words that match are removed; a revised word is kept.
+export function trimShownInterimFromDeepgramText(text, shownNorm) {
+  const shown = normalizeTranscriptText(shownNorm).split(' ').filter(Boolean)
+  const tokens = transcriptWordTokens(text)
+  let matched = 0
+  while (matched < shown.length && matched < tokens.length && tokens[matched].norm === shown[matched]) matched++
+  if (!matched) return { text, droppedWords: 0 }
+  if (matched === tokens.length) return { text: '', droppedWords: matched }
+  return { text: String(text || '').slice(tokens[matched].start), droppedWords: matched }
+}
+
 export function reclaimVoiceInterim(left, pendingInterim) {
   const value = String(left || '')
   const pending = normalizeTranscriptText(pendingInterim).split(' ').filter(Boolean)

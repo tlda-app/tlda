@@ -71,7 +71,7 @@ function noteBridgeTelemetry(bridge) {
 // The whisper bridge is a separate socket and a separate kind.
 const _whisperTransitions = createSocketTransitionTracker('voice-whisper')
 import { getPref, normalizeRadioSubtitleDwellSec, parseCsvPref, subscribePref, whenPrefsLoaded } from './preferences.ts'
-import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, externalMicSilentWarning, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmHasNonZeroSample, pcmInputLevel, reclaimVoiceInterim, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
+import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, externalMicSilentWarning, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, trimShownInterimFromDeepgramText, pcmHasNonZeroSample, pcmInputLevel, reclaimVoiceInterim, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
 import { agentKeytermNames } from './voice-keyterms.mjs'
 import { getFleetAgents, getFleetEvents } from './fleet/fleet-data.ts'
 import { getHumanId } from './fleet/fleet-data.mjs'
@@ -504,9 +504,14 @@ const CHROME_MIN_MISSINGNESS_MARKER_MS = 100
 // current value; onresult discards callbacks from an older generation.
 // Prevents stale in-flight results from writing to the textarea after a send.
 let _speechEpoch = 0
-// The epoch that queued speech was carried into at an edit. Its text was spoken
-// before the edit, so it is delivered even inside the edit-suppress window.
+// The epoch speech was carried into at an edit: queued audio, and the utterance
+// the recognizer was still finishing (the bridge stamps it with the new epoch when
+// told the advance is an edit). Its text was spoken before the edit, so it is
+// delivered at the cursor even inside the edit-suppress window.
 let _carriedSpeechEpoch = null
+// The interim that was showing when he tapped. It stays in the composer as text,
+// so the same words at the start of the carried utterance are not written again.
+let _editShownInterim = ''
 // A tap or keystroke in the composer, or an interim arriving while he edits.
 // These are normal user actions, not message boundaries.
 function isEditBoundary(reason) {
@@ -523,10 +528,14 @@ function advanceSpeechEpoch(reason) {
   const keep = isEditBoundary(reason)
   if (!keep) clearDeepgramAudioBacklog(reason)
   _speechEpoch++
-  if (keep) {
+  if (!keep) {
+    _carriedSpeechEpoch = null
+    _editShownInterim = ''
+  } else {
+    _carriedSpeechEpoch = _speechEpoch
+    if (_interim) _editShownInterim = _interim
     const { frames, bytes } = _deepgramAudioBacklog.retag(_speechEpoch)
     if (frames) {
-      _carriedSpeechEpoch = _speechEpoch
       vlog('carried queued speech into new epoch', {
         reason, frames, bytes, seconds: Math.round(bytes / PCM_BYTES_PER_SECOND * 100) / 100, epoch: _speechEpoch,
       })
@@ -542,7 +551,7 @@ function advanceSpeechEpoch(reason) {
   // the bridge still acked at the old one — speechEpoch 6, readyEpoch 3,
   // gateOpen false, 15777 frames dropped, not one word returned. The epoch is
   // the client's own state; announcing it belongs with the bump, once.
-  notifyBridgeOfSpeechEpoch()
+  notifyBridgeOfSpeechEpoch({ edit: keep })
 }
 
 // Every discard of queued speech goes through here, with the boundary that caused
@@ -565,13 +574,13 @@ function clearDeepgramAudioBacklog(reason) {
 // Tell the Deepgram bridge which epoch the client is now on, and reopen the
 // audio gate for it. The bridge answers with `epoch_ready`, which is what sets
 // `_deepgramReadyEpoch` and flushes the backlog.
-function notifyBridgeOfSpeechEpoch() {
+function notifyBridgeOfSpeechEpoch({ edit = false } = {}) {
   if (_backend !== 'deepgram' || _deepgramWs?.readyState !== WebSocket.OPEN) return
   _deepgramPcmPaused = false
   _deepgramReadyEpoch = null
   _deepgramRecognizerStatus = null
   try {
-    _deepgramWs.send(JSON.stringify({ type: 'speech_epoch', epoch: _speechEpoch }))
+    _deepgramWs.send(JSON.stringify({ type: 'speech_epoch', epoch: _speechEpoch, ...(edit ? { edit: true } : {}) }))
   } catch (err) {
     _deepgramPcmPaused = true
     _deepgramRecoveringEpoch = _speechEpoch
@@ -3951,6 +3960,22 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       }
     }
 
+    if (_editShownInterim && msg.epoch === _carriedSpeechEpoch) {
+      const trimmed = trimShownInterimFromDeepgramText(msg.text, _editShownInterim)
+      if (msg.is_final) _editShownInterim = ''
+      if (trimmed.droppedWords > 0) {
+        vlog('trimmed interim already in the composer from carried transcript', {
+          final: !!msg.is_final, droppedWords: trimmed.droppedWords,
+          original: msg.text.slice(0, 60), trimmed: trimmed.text.slice(0, 60),
+        })
+        if (!trimmed.text) {
+          markVoiceResult()
+          return
+        }
+        msg.text = trimmed.text
+      }
+    }
+
     markVoiceResult()
     dotAudioFlowing()
 
@@ -3974,7 +3999,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
 
     if (_state !== 'speech') {
       const sinceUserEdit = _lastUserEditAt ? Date.now() - _lastUserEditAt : Infinity
-      const carried = msg.epoch === _carriedSpeechEpoch && !msg.from_finalize
+      const carried = msg.epoch === _carriedSpeechEpoch
       if (!carried && (msg.from_finalize || sinceUserEdit < DEEPGRAM_EDIT_SUPPRESS_MS)) {
         vlog('DROPPED transcript (user editing)', {
           final: !!msg.is_final,
@@ -5649,6 +5674,8 @@ export const __test = {
     _speechEpoch = 0
     _lastUserEditAt = 0
     _carriedSpeechEpoch = null
+    _editShownInterim = ''
+    _asmPrevLeft = ''
     _lastVoiceRetargetTextarea = null
     _lastVoiceRetargetAt = 0
     _deepgramWs = null

@@ -45,7 +45,7 @@ function installBrowserGlobals() {
   return dom
 }
 
-test('Deepgram user edit accepts current transcript as-is and drops trailing speech from the interrupted utterance', async () => {
+test('Deepgram user edit accepts current transcript as-is and delivers the interrupted utterance at the cursor', async () => {
   installBrowserGlobals()
   const voice = await import('../src/voice.mjs')
   const { __test, setVoiceTarget } = voice
@@ -80,25 +80,35 @@ test('Deepgram user edit accepts current transcript as-is and drops trailing spe
     const nextEpoch = __test.state().speechEpoch
     assert.equal(nextEpoch, epoch + 1)
 
-    // Old-epoch trailing final is dropped
+    // A result still stamped with the old epoch is stale and is not written.
     __test.deepgramMessage({
       type: 'transcript',
       epoch,
-      text: 'This is just, like, vile behavior.',
+      text: 'stale words',
       is_final: true,
       speech_final: true,
     })
     assert.equal(textarea.value, 'like Alyssa,yo')
 
-    // In-flight speech arriving while the user is actively typing/backspacing on the new epoch is also dropped and retired
+    // The rule of Nov 6 (an edit retires the interrupted utterance's trailing
+    // speech) is replaced. Skip, chat#11040210: never discard speech because of
+    // normal user actions. The bridge stamps the utterance it was finishing with
+    // the edit's epoch, and its words land at the cursor, even mid-typing.
     __test.deepgramMessage({
       type: 'transcript',
       epoch: nextEpoch,
       text: 'like, vile behavior',
       is_final: false,
     })
-    assert.equal(textarea.value, 'like Alyssa,yo')
-    assert.equal(__test.state().speechEpoch, nextEpoch + 1)
+    __test.deepgramMessage({
+      type: 'transcript',
+      epoch: nextEpoch,
+      text: 'This is just, like, vile behavior.',
+      is_final: true,
+      speech_final: true,
+    })
+    assert.match(textarea.value, /^like Alyssa,yo ?This is just, like, vile behavior\.$/)
+    assert.equal(__test.state().speechEpoch, nextEpoch, 'no further epoch is retired')
   } finally {
     __test.setRecording(false)
   }

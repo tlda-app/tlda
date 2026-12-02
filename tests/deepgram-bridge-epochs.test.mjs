@@ -146,6 +146,32 @@ test('an interim released by the backstop does not make later epoch advances car
   })
 })
 
+// Skip, chat#11040210: never discard speech because of normal user actions. A tap in
+// the composer advances the epoch with `edit: true`; the utterance the recognizer was
+// finishing then belongs to the new epoch (the client writes it at the cursor). A
+// send still carries it on the old epoch, so a message's tail stays with that message.
+test('an edit advance stamps the in-flight utterance with the new epoch; a send advance still carries it', async () => {
+  await withBridge(async ({ ws, waitFor }) => {
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1)
+    ws.send(frame(1))
+    await waitFor(m => m.type === 'transcript' && m.text === 'held words' && m.epoch === 1)
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 2, edit: true }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 2)
+    ws.send(frame(2))
+    const edited = await waitFor(m => m.type === 'transcript' && m.text === 'Fresh words.')
+    assert.equal(edited.epoch, 2)
+
+    ws.send(frame(1))
+    await waitFor(m => m.type === 'transcript' && m.text === 'held words' && m.epoch === 2)
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 3 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 3)
+    ws.send(frame(2))
+    const sent = await waitFor(m => m.type === 'transcript' && m.text === 'Fresh words.' && m !== edited)
+    assert.equal(sent.epoch, 2, 'the tail of a sent message keeps its epoch')
+  })
+})
+
 test('a start after a stop reconnects with epoch_ready for the current epoch', async () => {
   await withBridge(async ({ ws, messages, waitFor, output }) => {
     ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))

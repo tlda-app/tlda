@@ -195,6 +195,34 @@ test('a final said while he was editing is reported, not silently dropped', asyn
   __test.resetForVoiceTest()
 })
 
+test('a tap mid-utterance tells the bridge it is an edit, and the utterance it finishes is written once, at the cursor', async () => {
+  __test.resetForVoiceTest()
+  __test.forceDeepgram()
+  __test.setRecording(true)
+  const textarea = attachTarget()
+  const control = []
+  __test.setRelaySocket({ readyState: 1, bufferedAmount: 0, send(data) { if (typeof data === 'string') control.push(JSON.parse(data)) } })
+  const first = __test.state().speechEpoch
+  __test.deepgramMessage({ type: 'transcript', epoch: first, text: 'Done.', is_final: true })
+  __test.deepgramMessage({ type: 'transcript', epoch: first, text: 'so the point', is_final: false })
+  // Interim words are shown a few at a time.
+  for (let i = 0; i < 100 && textarea.value !== 'Done. so the point'; i++) await new Promise(r => setTimeout(r, 20))
+  assert.equal(textarea.value, 'Done. so the point')
+  textarea.selectionStart = textarea.selectionEnd = textarea.value.length
+  __test.enterEdit({ type: 'click', isTrusted: true })
+  const next = __test.state().speechEpoch
+  assert.deepEqual(control.at(-1), { type: 'speech_epoch', epoch: next, edit: true })
+  __test.deepgramMessage({ type: 'epoch_ready', epoch: next })
+  // The bridge finishes the utterance under the new epoch, inside the edit-suppress window.
+  __test.deepgramMessage({ type: 'transcript', epoch: next, text: 'so the point is clear', is_final: true })
+  assert.match(textarea.value, /^Done\. so the point ?is clear$/, 'the words already showing are not written twice')
+  assert.equal(__test.pendingSpeechText(), null)
+  // A send is a message boundary, not an edit.
+  __test.advanceSpeechEpoch('send')
+  assert.deepEqual(control.at(-1), { type: 'speech_epoch', epoch: __test.state().speechEpoch })
+  __test.resetForVoiceTest()
+})
+
 test('queued speech from an older epoch is reported when the queue drains', async () => {
   const { PcmBacklog } = await import('../src/voice-indicator.mjs')
   const backlog = new PcmBacklog()
