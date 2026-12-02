@@ -203,3 +203,51 @@ test('merge alone refuses diverged content and preserves both active branches', 
   assert.equal(git(i.checkout, 'rev-parse', 'HEAD'), i.itemHead)
   assert.equal(i.bindings.get('chapter'), i.checkout)
 })
+
+// As on the real course: the book's checkout is on its own work branch
+// tlda/book, and course main is checked out in another worktree.
+function bookOnItsBranch(t, i) {
+  git(i.course, 'checkout', '-q', '-b', 'tlda/book')
+  writeFileSync(join(i.course, 'book.yml'), 'title: Book\n')
+  git(i.course, 'add', 'book.yml'); git(i.course, 'commit', '-qm', 'book-only setting')
+  const mainWorktree = mkdtempSync(join(tmpdir(), 'completed-book-main-'))
+  rmSync(mainWorktree, { recursive: true })
+  git(i.course, 'worktree', 'add', '-q', mainWorktree, 'main')
+  t.after(() => rmSync(mainWorktree, { recursive: true, force: true }))
+  return mainWorktree
+}
+const completeAndMerge = i => inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: i.acceptedRevision,
+  sourceSync: i.sourceSync, mergeIntoMain: true })
+
+test('completion carries course main into the book\'s own branch, so the book builds the completed item', async t => {
+  const i = item(t)
+  bookOnItsBranch(t, i)
+  await completeAndMerge(i)
+  assert.equal(git(i.course, 'merge-base', '--is-ancestor', i.itemHead, 'refs/heads/main'), '')
+  assert.equal(git(i.course, 'symbolic-ref', '--short', 'HEAD'), 'tlda/book', 'the book stays on its work branch')
+  assert.equal(git(i.course, 'merge-base', '--is-ancestor', 'refs/heads/main', 'HEAD'), '', 'the book carries course main')
+  assert.equal(readFileSync(join(i.course, 'chapter.qmd'), 'utf8'), '# Finished chapter\n', 'the book checkout has the completed item')
+  assert.equal(readFileSync(join(i.course, 'book.yml'), 'utf8'), 'title: Book\n', 'the book keeps its own commits')
+  // A second completion finds both done and changes nothing.
+  const head = git(i.course, 'rev-parse', 'HEAD')
+  await completeAndMerge(i)
+  assert.equal(git(i.course, 'rev-parse', 'HEAD'), head)
+})
+
+test('the book is not merged over uncommitted changes or a conflict, and its branch is left as it was', async t => {
+  const i = item(t)
+  bookOnItsBranch(t, i)
+  writeFileSync(join(i.course, 'book.yml'), 'title: Unsaved\n')
+  const before = git(i.course, 'rev-parse', 'HEAD')
+  await assert.rejects(completeAndMerge(i), /course main was not merged into the book, because .* has uncommitted changes/)
+  assert.equal(git(i.course, 'rev-parse', 'HEAD'), before)
+  assert.equal(readFileSync(join(i.course, 'book.yml'), 'utf8'), 'title: Unsaved\n')
+  git(i.course, 'checkout', '-q', '--', 'book.yml')
+
+  writeFileSync(join(i.course, 'chapter.qmd'), '# The book edited this chapter itself\n')
+  git(i.course, 'commit', '-qam', 'book-side chapter edit')
+  const conflicted = git(i.course, 'rev-parse', 'HEAD')
+  await assert.rejects(completeAndMerge(i), /conflicts with the book's branch tlda\/book/)
+  assert.equal(git(i.course, 'rev-parse', 'HEAD'), conflicted)
+  assert.equal(git(i.course, 'status', '--porcelain', '--untracked-files=no'), '')
+})

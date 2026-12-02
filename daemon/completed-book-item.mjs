@@ -128,6 +128,30 @@ async function mergeItemBranchIntoCourseMain({ project, course, branch, revision
   }
 }
 
+// The book is built from its own work branch in the course checkout
+// (tlda/<book>), while items merge into course main in its own worktree. Without
+// this step the book never saw a completed item: qtm285-book was built from Nov
+// 19's source for 13 days while course main moved on (fleet task
+// fleet:8bb1-mx6a8kw7). An ordinary merge, never a reset or a forced one; a
+// course checkout that is itself on main already carries it.
+async function mergeCourseMainIntoBook({ book, course }) {
+  const branch = await git(course.sourceDir, 'symbolic-ref', '--short', 'HEAD')
+  if (branch === 'main') return
+  if (branch !== `tlda/${book}`) {
+    throw new Error(`${book}: course main was not merged into the book, because ${course.sourceDir} is on ${branch}, not its work branch tlda/${book}`)
+  }
+  const carried = await git(course.sourceDir, 'merge-base', '--is-ancestor', 'refs/heads/main', 'HEAD').then(() => true, () => false)
+  if (carried) return
+  const status = await git(course.sourceDir, 'status', '--porcelain', '--untracked-files=no')
+  if (status) throw new Error(`${book}: course main was not merged into the book, because ${course.sourceDir} has uncommitted changes: ${status}`)
+  await git(course.sourceDir, 'merge-tree', '--write-tree', 'HEAD', 'refs/heads/main').catch(() => {
+    throw new Error(`${book}: course main conflicts with the book's branch tlda/${book} in ${course.sourceDir} and was not merged automatically`)
+  })
+  await git(course.sourceDir, 'merge', '--no-edit', 'main').catch(error => {
+    throw new Error(`${book}: merging course main into tlda/${book} in ${course.sourceDir} failed: ${String(error.stderr || error.message).trim()}`)
+  })
+}
+
 /** Audit (and optionally merge into course main) the item branch before completing it. */
 export async function inspectCompletedBookItem({ project, book, acceptedRevision, sourceSync, mergeIntoMain = false }) {
   const course = await courseCheckout(sourceSync, book)
@@ -159,6 +183,7 @@ export async function inspectCompletedBookItem({ project, book, acceptedRevision
   }
   if (mergeIntoMain) {
     await mergeItemBranchIntoCourseMain({ project, course, branch, revision })
+    await mergeCourseMainIntoBook({ book, course })
   }
   await git(sourceDir, 'merge-base', '--is-ancestor', revision, 'refs/heads/main')
     .catch(() => { throw new Error(`${project}: item branch ${branch} at ${revision} has not been merged into course main`) })
