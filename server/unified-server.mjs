@@ -80,6 +80,7 @@ import { createFleetFrameStallTracker, resolveStallMs } from './lib/fleet-frame-
 import { createClientLogHandler } from './lib/client-log-sink.mjs'
 import { createRuntimeErrorCardFanin } from './lib/runtime-error-card-fanin.mjs'
 import { createClientProfileWindowHandler } from './lib/client-profile-window-sink.mjs'
+import { startProfileDigestSchedule } from './lib/profile-digest-schedule.mjs'
 import { createClientEvidenceStore, DEFAULT_MIN_FREE_BYTES } from './lib/client-evidence-store.mjs'
 import { archiveServedSourceMaps, createSourceMapArchiveGate } from './lib/source-map-archive.mjs'
 import { profileIdentity } from '../shared/client-profile-metadata.mjs'
@@ -5103,6 +5104,15 @@ const CLIENT_LOG_FILE = join(homedir(), '.config', 'tlda', 'client.log')
 const CLIENT_PROFILE_FILE = join(homedir(), '.config', 'tlda', 'client-profile.jsonl')
 const clientEvidence = createClientEvidenceStore({ baseDir: CONFIG_DIR })
 clientEvidence.start()
+// Once a day, off-peak, the day's browser profiles are summarized into a digest
+// for the app lane; a summarized day's raw windows are then what the evidence
+// store prunes first (Skip, 2026-12-02: the profiles were generated and never used).
+const profileDigest = startProfileDigestSchedule({
+  baseDir: CONFIG_DIR,
+  repo: join(__dirname, '..'),
+  script: join(__dirname, '..', 'bin', 'client-profile-digest.mjs'),
+  send: (text, metadata) => tellAppLane(text, metadata),
+})
 const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,
   config: serverRuntimeConfig.diskHealth,
@@ -5360,6 +5370,7 @@ app.get('/api/diagnostics/live-perf', requireRead, async (req, res) => {
     },
     activityDelivery: activityDeliverySnapshot(),
     clientEvidence: clientEvidence.snapshot(),
+    profileDigest: profileDigest.status(),
     sourceMaps: sourceMapArchive,
   })
 })

@@ -179,7 +179,7 @@ test('existing legacy windows are left in place when the store takes over', asyn
   } finally { rmSync(base, { recursive: true, force: true }) }
 })
 
-test('log sink: live-perf split by audience and build, unresolved returned; a failed pool write leaves client.log untouched and unacknowledged', async () => {
+test('log sink: live-perf split by audience and build, unresolved returned; a refused pool write is reported and client.log still gets the batch', async () => {
   const base = mkdtempSync(join(tmpdir(), 'evidence-'))
   try {
     const appended = []
@@ -208,13 +208,18 @@ test('log sink: live-perf split by audience and build, unresolved returned; a fa
       clientLogFile: join(base, 'client.log'), append: async text => { appended.push(text) },
       evidenceStore: full, resolveAudience: async () => 'human', log: silent,
     })
-    const fail = fakeRes()
-    await handler2({ body: { ...batch, deliveryId: 'd2' } }, fail)
-    assert.equal(fail.statusCode, 507)
-    assert.equal(appended.length, 1, 'client.log must not receive a batch whose retention failed')
+    // The text log is never blocked by evidence retention: the refused live-perf
+    // segment is reported, and the batch's lines are still appended and acknowledged.
+    const full_ = fakeRes()
+    await handler2({ body: { ...batch, deliveryId: 'd2' } }, full_)
+    assert.equal(full_.statusCode, 200)
+    assert.equal(full_.body.ok, true)
+    assert.equal(appended.length, 2, 'client.log receives the batch even when retention is refused')
+    assert.match(appended[1], /not retained in the pools/)
+    assert.equal(full_.body.liveRetentionRefused?.[0]?.code, 'CLIENT_EVIDENCE_DISK_FLOOR')
     const retry = fakeRes()
     await handler2({ body: { ...batch, deliveryId: 'd2' } }, retry)
-    assert.notEqual(retry.body?.duplicate, true, 'the failed delivery was not acknowledged')
+    assert.equal(retry.body?.duplicate, true, 'the delivery was acknowledged, so a retry is not appended twice')
   } finally { rmSync(base, { recursive: true, force: true }) }
 })
 
@@ -267,5 +272,63 @@ test('startup scan derives totals from files already on disk and trims them olde
     assert.equal(left.length, 4)
     assert.ok(left[0].includes('-a6'))
     assert.equal(store.snapshot().pools.agent.bytes, diskBytes(dir))
+  } finally { rmSync(base, { recursive: true, force: true }) }
+})
+
+
+// Raw windows are summarized into a daily digest and then pruned first: a
+// raw-profile budget, oldest first, never a day without its digest; and at the
+// disk floor a window write frees summarized raw windows before it is refused.
+const writeDigest = (base, audience, day) => {
+  const dir = join(clientEvidenceDirFor(base), 'digests', audience)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, `${day}.json`), '{}')
+}
+const rawWindow = (dir, day, i, bytes) => {
+  mkdirSync(dir, { recursive: true })
+  const name = `${day}T0${i}-00-00-000Z-cpu-nosha-t.cpuprofile`
+  writeFileSync(join(dir, name), 'x'.repeat(bytes))
+  return name
+}
+
+test('raw windows over their budget are pruned oldest first, only from days already summarized', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'evidence-'))
+  try {
+    const dir = pool(base, 'human')
+    const oldSummarized = [0, 1, 2].map(i => rawWindow(dir, '2026-11-29', i, 1000))
+    const unsummarized = [0, 1, 2].map(i => rawWindow(dir, '2026-11-30', i, 1000))
+    writeFileSync(join(dir, '2026-11-29T00-live-nosha.jsonl'), 'l'.repeat(500))
+    writeDigest(base, 'human', '2026-11-29')
+    const store = createClientEvidenceStore({ baseDir: base, budgets: { human: 1e9, agent: 1e9 }, rawProfileBudgetBytes: 2500, minFreeBytes: 0, recentWriteMs: 0, fs: fsWith(), log: silent })
+    store.start()
+    await store.settle()
+    const left = readdirSync(dir)
+    assert.deepEqual(oldSummarized.filter(n => left.includes(n)), [], 'every summarized window went before any unsummarized one')
+    assert.deepEqual(unsummarized.filter(n => left.includes(n)), unsummarized, 'a day without its digest is never pruned')
+    assert.ok(left.includes('2026-11-29T00-live-nosha.jsonl'), 'text evidence is not a raw window')
+    assert.equal(store.snapshot().pools.human.rawDropped, 3)
+  } finally { rmSync(base, { recursive: true, force: true }) }
+})
+
+test('at the disk floor a window write frees summarized raw windows first; with none summarized it is refused', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'evidence-'))
+  try {
+    const dir = pool(base, 'human')
+    const olds = [0, 1, 2, 3].map(i => rawWindow(dir, '2026-11-29', i, 1000))
+    let freeBytes = 100
+    const fs = fsWith({
+      statfs: async () => ({ bavail: freeBytes, bsize: 1 }),
+      rm: async (path, opts) => { freeBytes += statSync(path).size; return realFs.rm(path, opts) },
+    })
+    const store = createClientEvidenceStore({ baseDir: base, budgets: { human: 1e9, agent: 1e9 }, rawProfileBudgetBytes: 4000, minFreeBytes: 1500, recentWriteMs: 0, fs, log: silent })
+    const handler = createClientProfileWindowHandler({ baseDir: base, evidenceStore: store, resolveAudience: async () => 'human', log: silent })
+    const refused = fakeRes()
+    await handler({ body: windowBody('human', 1) }, refused)
+    assert.equal(refused.statusCode, 507, 'nothing summarized: nothing may be pruned to make room')
+    writeDigest(base, 'human', '2026-11-29')
+    const ok = fakeRes()
+    await handler({ body: windowBody('human', 2) }, ok)
+    assert.equal(ok.statusCode, 200, `the write succeeds after summarized windows made room: ${JSON.stringify(ok.body)}`)
+    assert.ok(olds.some(n => !existsSync(join(dir, n))), 'summarized raw windows were pruned')
   } finally { rmSync(base, { recursive: true, force: true }) }
 })

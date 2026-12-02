@@ -53,6 +53,11 @@ export const DEFAULT_BUDGETS = Object.freeze({
   human: envNumber('TLDA_CLIENT_EVIDENCE_HUMAN_MAX_BYTES', 30 * GiB),
   agent: envNumber('TLDA_CLIENT_EVIDENCE_AGENT_MAX_BYTES', 256 * MiB),
 })
+// Raw CPU windows of a day are summarized into a daily digest
+// (client-profile-digest.mjs) and are then the first thing to go: they are
+// kept under this budget, oldest first, and a window whose day has no digest
+// yet is never deleted by it. 3 GiB is about two days of one person's windows.
+export const DEFAULT_RAW_PROFILE_BUDGET_BYTES = envNumber('TLDA_CLIENT_PROFILE_RAW_MAX_BYTES', 3 * GiB)
 // The legacy reserve anchors the server-data warning and defaults browser recording.
 export const DEFAULT_MIN_FREE_BYTES = envNumber('TLDA_CLIENT_EVIDENCE_MIN_FREE_BYTES', 40 * GiB)
 
@@ -61,6 +66,14 @@ const recordingMinFreeBytes = envNumber('TLDA_BROWSER_RECORDING_MIN_FREE_BYTES',
 export function clientEvidenceDirFor(baseDir) {
   return join(baseDir, 'client-evidence')
 }
+
+/** Where the daily aggregates of an audience's profiles live: <root>/digests/<audience>/<YYYY-MM-DD>.json */
+export function clientProfileDigestDir(baseDir, audience) {
+  return join(clientEvidenceDirFor(baseDir), 'digests', audience)
+}
+
+const isRawWindow = name => name.endsWith('.cpuprofile')
+const dayOf = name => name.slice(0, 10)
 
 const stampOf = date => date.toISOString().replace(/[:.]/g, '-')
 const hourOf = date => stampOf(date).slice(0, 13)
@@ -91,12 +104,23 @@ export function createClientEvidenceStore({
   budgets = DEFAULT_BUDGETS,
   minFreeBytes = recordingMinFreeBytes,
   recentWriteMs = 60_000,
+  rawProfileBudgetBytes = DEFAULT_RAW_PROFILE_BUDGET_BYTES,
   fs = fsp,
   now = () => Date.now(),
   log = console,
 } = {}) {
   if (!baseDir) throw new Error('client evidence store requires a base directory')
   const root = clientEvidenceDirFor(baseDir)
+  // Days already summarized, per audience: read from the digest files.
+  async function summarizedDays(audience) {
+    try {
+      return new Set((await fs.readdir(clientProfileDigestDir(baseDir, audience))).filter(n => /^\d{4}-\d{2}-\d{2}\.json$/.test(n)).map(n => n.slice(0, 10)))
+    } catch (error) {
+      if (error?.code === 'ENOENT') return new Set()
+      throw error
+    }
+  }
+  const rawBytes = pool => { let n = 0; for (const [name, size] of pool.files) if (isRawWindow(name)) n += size; return n }
   const pools = {}
   for (const audience of AUDIENCES) {
     const max = Number(budgets[audience] ?? DEFAULT_BUDGETS[audience])
@@ -107,7 +131,7 @@ export function createClientEvidenceStore({
       lastWrite: new Map(),   // name -> ms of this process's last write
       locks: new Map(),       // name -> tail promise of that file's operations
       total: 0, scanned: false, scanning: null, starting: null, trimming: null,
-      written: 0, dropped: 0, refused: 0, lastError: null, lastTrimAt: null,
+      written: 0, dropped: 0, rawDropped: 0, refused: 0, lastError: null, lastTrimAt: null,
     }
   }
   let free = { checkedAt: 0, bytes: null, error: null }
@@ -184,7 +208,7 @@ export function createClientEvidenceStore({
     await fs.mkdir(pool.dir, { recursive: true })
   }
 
-  const trimmable = pool => pool.total > pool.maxBytes && pool.files.size > 1
+  const trimmable = pool => (pool.total > pool.maxBytes && pool.files.size > 1) || rawBytes(pool) > rawProfileBudgetBytes
 
   function scheduleTrim(pool) {
     if (!trimmable(pool) || pool.trimming) return
@@ -199,10 +223,42 @@ export function createClientEvidenceStore({
       })
   }
 
+  async function dropFile(pool, name) {
+    let done = false
+    await withFile(pool, name, async () => {
+      if (now() - (pool.lastWrite.get(name) ?? -Infinity) < recentWriteMs) return
+      await fs.rm(join(pool.dir, name), { force: true })
+      const known = pool.files.get(name) ?? 0
+      if (pool.files.delete(name)) { pool.total -= known; pool.dropped += 1; done = true }
+      pool.lastWrite.delete(name)
+    })
+    return done
+  }
+
+  // Raw windows over their budget (or, under disk pressure, down to `target`):
+  // oldest first, and only those whose day has been summarized.
+  async function trimRaw(pool, target = rawProfileBudgetBytes) {
+    let raw = rawBytes(pool)
+    if (raw <= target) return 0
+    // Over budget with nothing summarized yet is the normal state until the
+    // day's digest runs; look again at most once a minute, not on every write.
+    if (target === rawProfileBudgetBytes && now() - (pool.lastRawTrimAt ?? -Infinity) < 60_000) return 0
+    pool.lastRawTrimAt = now()
+    const summarized = await summarizedDays(pool.audience)
+    let dropped = 0
+    for (const name of [...pool.files.keys()].filter(isRawWindow).sort()) {
+      if (raw <= target) break
+      if (!summarized.has(dayOf(name))) continue
+      const size = pool.files.get(name) ?? 0
+      if (await dropFile(pool, name)) { raw -= size; dropped += 1; pool.rawDropped += 1 }
+    }
+    return dropped
+  }
+
   async function trim(pool) {
     await scan(pool)
+    let dropped = await trimRaw(pool)
     const names = [...pool.files.keys()].sort()
-    let dropped = 0
     // Never the newest, and never one written in the last recentWriteMs.
     for (const name of names.slice(0, -1)) {
       if (pool.total <= pool.maxBytes) break
@@ -251,9 +307,22 @@ export function createClientEvidenceStore({
   return {
     root,
     /** One rolled CPU window. A retry of the same window rewrites the same file. */
-    writeProfileWindow({ audience, at, tab, loadedSha, serialized }) {
+    async writeProfileWindow({ audience, at, tab, loadedSha, serialized }) {
       const name = `${stampOf(at)}-cpu-${shaToken(loadedSha)}-${safeToken(tab, 'tab')}.cpuprofile`
-      return put(audience, name, Buffer.byteLength(serialized), file => fs.writeFile(file, serialized))
+      const bytes = Buffer.byteLength(serialized)
+      try {
+        return await put(audience, name, bytes, file => fs.writeFile(file, serialized))
+      } catch (error) {
+        if (error?.code !== 'CLIENT_EVIDENCE_DISK_FLOOR') throw error
+        // Raw windows are what fills the disk, so they make room first: the
+        // summarized ones go, down to half their budget, and the free space is
+        // measured again before this write is tried once more.
+        const pool = poolFor(audience)
+        await scan(pool)
+        if (await trimRaw(pool, rawProfileBudgetBytes / 2) === 0) throw error
+        free = { checkedAt: 0, bytes: null, error: null }
+        return put(audience, name, bytes, file => fs.writeFile(file, serialized))
+      }
     },
     /** Live-perf lines (serialized, newline-terminated) of ONE client build. */
     appendLive: appendSegment('live'),
@@ -299,7 +368,8 @@ export function createClientEvidenceStore({
         free: { bytes: free.bytes, checkedAt: free.checkedAt ? new Date(free.checkedAt).toISOString() : null, error: free.error },
         pools: Object.fromEntries(Object.values(pools).map(p => [p.audience, {
           dir: p.dir, maxBytes: p.maxBytes, bytes: p.total, files: p.files.size, scanned: p.scanned,
-          written: p.written, dropped: p.dropped, refused: p.refused, lastError: p.lastError, lastTrimAt: p.lastTrimAt,
+          rawProfileBytes: rawBytes(p), rawProfileBudgetBytes,
+          written: p.written, dropped: p.dropped, rawDropped: p.rawDropped, refused: p.refused, lastError: p.lastError, lastTrimAt: p.lastTrimAt,
         }])),
       }
     },

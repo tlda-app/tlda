@@ -67,6 +67,13 @@ export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = ()
       lines.push(JSON.stringify(obj))
     }
 
+    // The text log is never held hostage to evidence retention. A live-perf
+    // segment the evidence store refuses (a disk floor, a write error) is
+    // reported in the answer and in this process's log, and the batch's lines
+    // still go to client.log and are acknowledged: on 2026-12-02 a full volume
+    // turned every /api/log batch carrying a perf sample into a 507, and the
+    // client logs about voice and the S11 keyboard were lost with them.
+    const retention = []
     if (evidenceStore) {
       const at = new Date()
       for (const [key, group] of live) {
@@ -74,9 +81,8 @@ export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = ()
         try {
           await evidenceStore.appendLive({ audience, at, loadedSha: loadedSha || null, text: group.join('\n') + '\n' })
         } catch (error) {
-          log.log?.(`[client-log] ${audience} live-perf retention failed: ${error.message}`)
-          return res.status(String(error?.code).startsWith('CLIENT_EVIDENCE_DISK') ? 507 : 500)
-            .json({ ok: false, error: `live-perf retention failed: ${error.message}`, audience, unresolved })
+          log.log?.(`[client-log] ${audience} live-perf retention refused ${group.length} entries; the text log keeps them: ${error.message}`)
+          retention.push({ audience, entries: group.length, code: error?.code || null, error: error.message })
         }
       }
     }
@@ -89,7 +95,7 @@ export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = ()
           acknowledgedBatches.delete(acknowledgedBatches.values().next().value)
         }
       }
-      res.json({ ok: true, n: lines.length, ...(evidenceStore ? { unresolved } : {}) })
+      res.json({ ok: true, n: lines.length, ...(evidenceStore ? { unresolved } : {}), ...(retention.length ? { liveRetentionRefused: retention } : {}) })
     } catch (error) {
       console.log(`[client-log] append failed: ${error.message}`)
       res.status(500).json({ ok: false, error: 'client log append failed' })
