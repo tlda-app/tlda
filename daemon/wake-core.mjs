@@ -275,7 +275,14 @@ export function createDaemonWakeCore({
     if (!resumed) {
       return { ok: true, alreadyAlive: true, ...facts }
     }
-    const current = store.updateProcessState(facts.mintId, resumed)
+    let current = store.updateProcessState(facts.mintId, resumed)
+    // When a wake moved the transcript (e.g. a seat move between Claude lanes),
+    // the launch result reports the new session_path; carry it into the mint
+    // row too so daemon_mints.session_path stays aligned with the ledger.
+    const resumedSessionPath = resumed.session_path || resumed.sessionPath || null
+    if (resumedSessionPath && resumedSessionPath !== current?.sessionPath && typeof store.updateSessionFacts === 'function') {
+      current = store.updateSessionFacts(facts.mintId, { sessionPath: resumedSessionPath })
+    }
     return {
       ok: true,
       resumed: true,
