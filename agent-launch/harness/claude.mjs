@@ -17,6 +17,7 @@ import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 import { agentHookCommand, writeHookAuthHeader } from './agent-hook-command.mjs'
+import { hookNodePath } from './lane-hooks.mjs'
 
 // Marked as a system message: the daemon types this into the terminal at spawn,
 // and an unmarked line there reads back as something Skip typed — 328 rows of
@@ -188,7 +189,7 @@ export function buildCmd({
   const modeHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/agent-mode-hook.mjs')
   const modeHookEntry = {
     matcher: '',
-    hooks: [{ type: 'command', command: `${process.execPath} ${modeHook}`, timeout: 5 }],
+    hooks: [{ type: 'command', command: `${hookNodePath()} ${modeHook}`, timeout: 5 }],
   }
   // Every hook is one curl to the server's /api/fleet/agent-hook
   // (agent-hook-command.mjs, server/lib/agent-hook.mjs). The status edges

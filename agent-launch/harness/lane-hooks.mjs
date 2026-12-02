@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,7 +19,18 @@ function sq(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`
 }
 
-export function agentModeHookCommand(execPath = process.execPath) {
+// The Node that runs hooks: the nodejs.org build in ~/.local/node-hooks when
+// this machine has it, else the daemon's own. Homebrew's Node is built without
+// the startup snapshot, so every hook paid ~330 ms of CPU just to start
+// (measured on the Mini, 2026-12-02; the nodejs.org build pays ~150 ms), and
+// the mode hook runs on every tool call. A machine without the install runs its
+// hooks on the daemon's Node, as before; no hook stops running.
+export function hookNodePath(home = os.homedir(), fallback = process.execPath) {
+  const installed = path.join(home, '.local', 'node-hooks', 'bin', 'node')
+  try { fs.accessSync(installed, fs.constants.X_OK); return installed } catch { return fallback }
+}
+
+export function agentModeHookCommand(execPath = hookNodePath()) {
   return `${sq(execPath)} ${sq(agentModeHookPath())}`
 }
 
@@ -27,7 +39,7 @@ export function laneHookBridgeCommand({
   harness,
   agentConfigDir = null,
   codexComplementOnly = false,
-  execPath = process.execPath,
+  execPath = hookNodePath(),
 } = {}) {
   const parts = [
     sq(execPath),
