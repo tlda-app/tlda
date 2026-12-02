@@ -88,7 +88,14 @@ export function fleetShapesUnderPointer(
 ): LayerHit<TLShape>[] {
   if (!frame.layerId) return []
   const wm = getEditorWMCore(editor)
-  return wm.hitTest(pagePoint, frame.layerId, candidates, shape => {
+  // The document frame names `document-page`, which only the workspace editor
+  // defines (installTldaShapeLayers). The index page's editor and a standalone
+  // chat's deliberately have no document layer: every shape in them resolves to
+  // their core's root, so that is where their document is, and probing from it
+  // is exact. Asking such a core for `document-page` threw
+  // `Layer "document-page" is not defined` from a pill drop (Skip, 2026-12-02).
+  const probeLayerId = frame.resolution.kind === 'document' && !wm.hasLayer(frame.layerId) ? wm.rootLayerId : frame.layerId
+  return wm.hitTest(pagePoint, probeLayerId, candidates, shape => {
     const bounds = editor.getShapePageBounds(shape.id)
     return bounds ? { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h } : null
   })
