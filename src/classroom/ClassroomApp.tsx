@@ -177,16 +177,22 @@ export function ClassroomApp() {
       if (!await saveSticky()) return
       let destination = assignmentId
       const sourceFiles = unzipSync(new Uint8Array(await file.arrayBuffer()), { filter: entry => !entry.name.startsWith('__MACOSX/') && /\.qmd$/i.test(entry.name) })
-      const sources = Object.keys(sourceFiles)
-      if (sources.length === 1) {
-        const header = strFromU8(sourceFiles[sources[0]]).match(/^---\s*\r?\n([\s\S]*?)\r?\n---/)
-        const metadata = header ? parseYaml(header[1]) : null
-        if (metadata?.['tlda-classroom-assignment']) {
-          if (typeof metadata['tlda-classroom-assignment'] !== 'string') throw new Error('The built hand-in does not name one homework identifier.')
-          if (metadata['tlda-classroom-server'] && new URL(metadata['tlda-classroom-server']).origin !== new URL(DATABASE_HTTP).origin)
-            throw new Error('This built hand-in names a different Classroom server. Nothing was uploaded.')
-          destination = metadata['tlda-classroom-assignment']
-        }
+      // A handout folder carries more than its homework document (the shared
+      // code and style it includes are .qmd too), so the homework is the
+      // document whose front matter names one; the rest name nothing.
+      const named = Object.values(sourceFiles).flatMap(bytes => {
+        const header = strFromU8(bytes).match(/^---\s*\r?\n([\s\S]*?)\r?\n---/)
+        let metadata: Record<string, unknown> | null = null
+        try { metadata = header ? parseYaml(header[1]) : null } catch { metadata = null }
+        return metadata?.['tlda-classroom-assignment'] ? [metadata] : []
+      })
+      if (named.length > 1) throw new Error('The built hand-in has more than one document naming a homework. Nothing was uploaded.')
+      if (named.length === 1) {
+        const metadata = named[0]
+        if (typeof metadata['tlda-classroom-assignment'] !== 'string') throw new Error('The built hand-in does not name one homework identifier.')
+        if (metadata['tlda-classroom-server'] && new URL(String(metadata['tlda-classroom-server'])).origin !== new URL(DATABASE_HTTP).origin)
+          throw new Error('This built hand-in names a different Classroom server. Nothing was uploaded.')
+        destination = metadata['tlda-classroom-assignment']
       }
       if (!destination) throw new Error('The built hand-in does not name its homework. Choose the homework before uploading.')
       const next = identity?.role === 'instructor'

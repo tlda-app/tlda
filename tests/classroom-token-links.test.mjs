@@ -1,0 +1,32 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { carryClassroomTokenOnRelativeLinks } from '../server/lib/classroom-token-links.mjs'
+
+// A handed-in page opened with ?classroomToken= inside the course site's frame:
+// its own relative assets are refused unless they carry the same token.
+
+const T = 'abc123'
+
+test('relative stylesheet, script and figure links carry the token', () => {
+  const html = '<link href="hw_files/libs/bootstrap.min.css" rel="stylesheet"><script src="hw_files/libs/quarto.js"></script><img src="hw_files/figure-html/p-1.png">'
+  const out = carryClassroomTokenOnRelativeLinks(html, T)
+  assert.match(out, /href="hw_files\/libs\/bootstrap\.min\.css\?classroomToken=abc123"/)
+  assert.match(out, /src="hw_files\/libs\/quarto\.js\?classroomToken=abc123"/)
+  assert.match(out, /src="hw_files\/figure-html\/p-1\.png\?classroomToken=abc123"/)
+})
+
+test('absolute, root, fragment and data links are left alone', () => {
+  for (const link of ['https://cdn.jsdelivr.net/x.js', '//cdn.example/x.js', '/docs/x.css', '#ans-1', 'data:image/png;base64,AA', 'mailto:a@b', '?x=1']) {
+    assert.equal(carryClassroomTokenOnRelativeLinks(`<a href="${link}">`, T), `<a href="${link}">`)
+  }
+})
+
+test('an existing query and fragment are kept, and a link is never tokened twice', () => {
+  assert.equal(carryClassroomTokenOnRelativeLinks("<a href='a.html?x=1#s'>", T), "<a href='a.html?x=1&classroomToken=abc123#s'>")
+  const once = carryClassroomTokenOnRelativeLinks('<img src="a.png">', T)
+  assert.equal(carryClassroomTokenOnRelativeLinks(once, T), once)
+})
+
+test('no token, no change', () => {
+  assert.equal(carryClassroomTokenOnRelativeLinks('<img src="a.png">', ''), '<img src="a.png">')
+})

@@ -2,6 +2,7 @@ import { Router, urlencoded } from 'express'
 import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
 import { classroomReaderUrls, approvedReaderOrigins, requestOrigin, embeddedClassroomToken, installClassroomReaderSessionRoutes, sendClassroomReaderRefusal, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
 import { injectBridge } from '../lib/html-injector.mjs'
+import { carryClassroomTokenOnRelativeLinks } from '../lib/classroom-token-links.mjs'
 import { privatePageCapturePolicy, privatePageIdentityHeaders } from '../lib/private-page-policy.mjs'
 import { join, extname } from 'node:path'
 import { zipSync, unzipSync } from 'fflate'
@@ -304,7 +305,10 @@ export async function serveReceivedClassroomSubmission(req, res, next) {
     const capturePolicy = privatePageCapturePolicy({ store, principal, parentOrigins, documentKey: name,
       file: filePath, resolvedFile: filePath, bytes, pages: [{ ...page, file: filePath }] })
     res.set(privatePageIdentityHeaders(capturePolicy))
-    return res.type('html').send(injectBridge(bytes.toString('utf8'), `/docs/${encodeURIComponent(name)}/`, '', { privatePageCapture: capturePolicy }))
+    const html = classroomTokenCarrier(req) === 'query'
+      ? carryClassroomTokenOnRelativeLinks(bytes.toString('utf8'), String(req.query.classroomToken))
+      : bytes.toString('utf8')
+    return res.type('html').send(injectBridge(html, `/docs/${encodeURIComponent(name)}/`, '', { privatePageCapture: capturePolicy }))
   }
   return res.type(extname(entryPath) || 'application/octet-stream').send(Buffer.from(files[entryPath]))
 }
