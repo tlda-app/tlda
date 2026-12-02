@@ -130,7 +130,7 @@ test('bare human friendly names in prose stay plain English while fleet:handle a
   )
 })
 
-test('task, range, skill, file, version and project previews read their record and report failure inline', async () => {
+test('task, range, file, version and project previews read their record and report failure inline', async () => {
   const seen = []
   const fetcher = routes => async url => {
     seen.push(url)
@@ -152,13 +152,6 @@ test('task, range, skill, file, version and project previews read their record a
     '/api/events/range?start=1000011&end=1000012&type=chat': { events: [{ id: 1000011, type: 'chat', text: 'one', timestamp: '2026-11-14T10:00:00Z' }, { id: 1000012, type: 'chat', text: 'two', timestamp: '2026-11-14T10:01:00Z' }] },
   }))
   assert.match(range, /one.*reference-preview-divider.*two/s)
-
-  const skill = await preview.loadSkillReferencePreview('staffing', md => `<md>${md}</md>`, async url => {
-    assert.equal(url, '/api/projects/dot-claude/source/skills%2Fstaffing%2FSKILL.md')
-    return { ok: true, text: async () => '---\nname: staffing\ndescription: Load when you mint.\n---\n# Staffing\nbody' }
-  })
-  assert.match(skill, /Skill <strong>staffing<\/strong> — Load when you mint\./)
-  assert.match(skill, /<md># Staffing\nbody<\/md>/)
 
   const file = await preview.loadFileReferencePreview({ eventId: 77, path: 'a.mjs', line: 3, endLine: null }, fetcher({
     '/api/file-preview?event=77&path=a.mjs&line=3': { path: 'a.mjs', startLine: 2, endLineShown: 4, totalLines: 9, content: 'b\nc\nd' },

@@ -26,7 +26,7 @@ import { updateReferenceDocviews } from '../docviewReference'
 import { pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from '../synctexAnchor'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { followCommit, writeTransientPart } from './shared-transient-part'
-import { MARKDOWN_CHIP_SELECTOR, markdownChipSource, loadMarkdownChipPreview } from './markdown-chip-hover.mjs'
+import { MARKDOWN_CHIP_SELECTOR, markdownChipSource, markdownChipViewerContent, loadMarkdownChipPreview } from './markdown-chip-hover.mjs'
 
 export type OpenedDocument = { shapeId: TLShapeId; focusError?: string }
 
@@ -291,7 +291,7 @@ export async function openAnnotationFrame(editor: Editor, point: { x: number; y:
     opened = await openLiveMarkdownDocument({
       mainEditor: editor, clientPoint: point, title,
       sourcePath: source.path, sourceUrl: source.url, sourceShapeId: source.sourceShapeId,
-      sourceEvent: source.eventId ?? null,
+      sourceProject: source.sourceProject, sourceEvent: source.eventId ?? null,
       projectName: source.projectName, logPrefix: 'annotation-viewer',
     }, beforeCreate)
   } else {
@@ -440,6 +440,7 @@ type LiveMarkdownViewerOptions = {
   title: string
   sourcePath?: string
   sourceUrl?: string
+  sourceProject?: string
   sourceShapeId?: string
   /** The chat message carrying the chip, when the chip is in a message. */
   sourceEvent?: string | number | null
@@ -541,7 +542,7 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
   const projectName = openProjectName(options.projectName)
   const upload = uploadedMarkdownName(sourceUrl)
   if (!projectName) throw new Error('No open project for this Markdown file.')
-  const committing = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl, undefined, sourceEvent)
+  const committing = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl, options.sourceProject, sourceEvent)
   const eventId = Number(sourceEvent)
   const recordedMarkdown = !sourceUrl && Number.isSafeInteger(eventId) && eventId > 0
     && sourcePath && /\.(md|markdown)$/i.test(sourcePath)
@@ -551,7 +552,9 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
   const previewName = upload || (isRelativeFile ? relative : null)
   const meta = {
     ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
-    ...(sourcePath ? { materializedSourcePath: sourcePath } : {}),
+    ...(options.sourceProject && options.sourceProject !== projectName
+      ? { spatialWorldIdentity: JSON.stringify(['source', options.sourceProject, sourcePath]) }
+      : sourcePath ? { materializedSourcePath: sourcePath } : {}),
     // Only the checkout owner can name an absolute path's destination. Until
     // it does, the same recorded share should reopen the same reader.
     ...(absoluteMessage ? {
@@ -597,13 +600,28 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
 
 
 /** Open a clicked chip as a live document of the currently open project. */
-export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<void> {
+export async function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<void> {
   const { editor, sourceShapeId, title, sourceEl, placementEl, sourcePath, sourceUrl, logPrefix, showError } = options
   const sourceRect = sourceEl.getBoundingClientRect()
   const placement = (placementEl ?? sourceEl).getBoundingClientRect()
   const left = Math.max(12, placement.right + 16)
   const top = Math.max(12, sourceRect.top)
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+  const markdown = markdownChipSource(sourceEl)
+  if (markdown?.sourceProject) {
+    const content = await markdownChipViewerContent(mainEditor, sourceEl, markdown, {
+      projectName: openProjectName(options.projectName) || '', sourceShapeId, eventId: null,
+      base: window.location.href, signal: new AbortController().signal,
+    })
+    if (content) {
+      await whenDeviceReady()
+      dispatchManagedAnnotationViewerRequest({
+        ...content, label: title, chipRect: sourceRect, source: sourceShapeId, pinned: true, centerOnAnchor: true,
+        owner: { userId: getHumanId(), deviceId: getDeviceId() }, viewport: { w: window.innerWidth, h: window.innerHeight },
+      })
+    }
+    return
+  }
   // The chip's message, when it is in one: chips in search results or Go have
   // no enclosing message and keep resolving without it.
   const sourceEvent = sourceEl.closest('[data-msg-id]')?.getAttribute('data-msg-id') || null

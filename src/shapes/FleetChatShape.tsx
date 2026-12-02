@@ -91,7 +91,7 @@ import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequests } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
 import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventRangeReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
-import { autoDereferenceChatHtml, documentPreviewTarget, findReferencedAgent, loadCommitReferencePreview, loadDocumentLinkPreview, loadFileReferencePreview, loadGuidanceSkillNames, loadProjectLinkPreview, loadRangeReferencePreview, loadReferencePreview, loadSkillReferencePreview, loadTaskReferencePreview, parseFileReference, projectLinkTarget, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
+import { autoDereferenceChatHtml, documentPreviewTarget, findReferencedAgent, loadCommitReferencePreview, loadDocumentLinkPreview, loadFileReferencePreview, loadGuidanceSkillNames, loadProjectLinkPreview, loadRangeReferencePreview, loadReferencePreview, loadTaskReferencePreview, parseFileReference, projectLinkTarget, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent, visibleChatEvents } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
 import { FleetUsageLimitNotice } from './FleetUsageLimitNotice'
@@ -156,7 +156,7 @@ import {
 } from '../wm/annotation-viewer-surface'
 import { hideSlideUnlessIntoViewer, resolveCanvasPlaceHref, showAnySlidePreview } from '../sourceSlideHover'
 import { bindPreviewEyes, eyeOpenDelayMs, insertPreviewEyes } from '../previewEye'
-import { findMarkdownChipShape, loadMarkdownChipPreview, markdownChipLines, markdownChipSource } from './markdown-chip-hover.mjs'
+import { markdownChipSource, markdownChipViewerContent } from './markdown-chip-hover.mjs'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -5988,56 +5988,14 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
       const markdown = markdownChipSource(chip)
       if (markdown) {
         const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
-        const project = doc?.projectName || ''
-        let found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), markdown.path, project)
-        // Absolute chip paths name the author's checkout. Only its owning
-        // daemon can relate that root to this project's relative source paths.
-        if (!found && project && !markdown.url && markdown.path.startsWith('/')) {
-          try {
-            const response = await fetch(`/api/projects/${encodeURIComponent(project)}/directory`, { signal: controller.signal })
-            const directory = response.ok ? await response.json() : null
-            if (!stillHovered()) return
-            if (directory?.sourceDir) found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), markdown.path, project, directory.sourceDir)
-          } catch { /* Unavailable source binding keeps the existing click/file-preview path. */ }
-        }
-        const bounds = found && mainEditor.getShapePageBounds(found.id)
-        if (bounds && stillHovered()) {
-          dispatchManagedAnnotationViewerRequest({
-            surfaceKey: `${shape.id}:markdown:${found.id}`,
-            bounds: { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h },
-            shapeIds: [found.id],
-            label: chip.textContent?.trim() || markdown.path,
-            chipRect: chipBox(),
-            useFullBounds: true,
-            owner: currentManagedSurfaceOwner(),
-            source: `${shape.id}:markdown-chip`,
-            viewport: managedViewportSize(),
-          })
-          liveEye().addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
-          return
-        }
-        let html: string | undefined
-        let problem: string | undefined
-        try {
-          html = await loadMarkdownChipPreview({ path: markdown.path, url: markdown.url,
-            eventId: Number(msgId) || null,
-            base: window.location.href, signal: controller.signal })
-        } catch (error) {
-          if (controller.signal.aborted) return
-          problem = error instanceof Error ? error.message : String(error)
-        }
-        if (!stillHovered() || controller.signal.aborted) return
-        // A `path:N` or `path:N-M` chip opens at line N, its lines marked.
-        const lines = markdownChipLines(chip)
+        const content = await markdownChipViewerContent(mainEditor, chip, markdown, {
+          projectName: doc?.projectName || '', sourceShapeId: shape.id, eventId: Number(msgId) || null,
+          base: window.location.href, signal: controller.signal,
+        })
+        if (!content || !stillHovered() || controller.signal.aborted) return
         dispatchManagedAnnotationViewerRequest({
-          surfaceKey: `${shape.id}:markdown-preview:${markdown.path}`,
-          bounds: { x: 0, y: 0, w: 1, h: 1 },
-          label: chip.textContent?.trim() || markdown.path,
-          chipRect: chipBox(), owner: currentManagedSurfaceOwner(),
-          source: `${shape.id}:markdown-chip`, viewport: managedViewportSize(),
-          frame: { mode: 'section', path: '', href: markdown.url || '', at: null,
-            markdownSource: { path: markdown.path, url: markdown.url, projectName: project, sourceShapeId: shape.id, eventId: Number(msgId) || null },
-            place: lines ? { kind: 'line', ...lines } : { kind: 'slide', slideId: '' }, srcDoc: html, problem },
+          ...content, label: chip.textContent?.trim() || markdown.path, chipRect: chipBox(),
+          owner: currentManagedSurfaceOwner(), source: `${shape.id}:markdown-chip`, viewport: managedViewportSize(),
         })
         liveEye().addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
         return
@@ -6047,7 +6005,6 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
         const range = parseCanonicalEventRangeReference(ref.canonicalRangeRef)
         if (range) return showLoaded(loadRangeReferencePreview(range, ctxRef.current))
       }
-      if (ref.skillRef) return showLoaded(loadSkillReferencePreview(ref.skillRef, (md: string) => renderMarkdownUtil(md)))
       if (ref.commitRef) return showLoaded(loadCommitReferencePreview(ref.commitRef))
       if (ref.fileRef || chip.classList.contains('file-line-ref') || chip.classList.contains('md-file-card')) {
         const file = ref.fileRef ? parseFileReference(ref.fileRef)

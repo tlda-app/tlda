@@ -1,13 +1,16 @@
-export const MARKDOWN_CHIP_SELECTOR = '.ref-chip-doc[data-path], .md-file-card[data-path], .ref-chip[data-file-ref], .file-line-ref[data-file]'
+import { GUIDANCE_PROJECT, guidanceSkillPath } from '../../shared/guidance-project.mjs'
+
+export const MARKDOWN_CHIP_SELECTOR = '.ref-chip-doc[data-path], .md-file-card[data-path], .ref-chip[data-file-ref], .file-line-ref[data-file], .ref-chip[data-skill-ref]'
 
 /**
  * The Markdown file a chat chip names, whichever way the message wrote it: a
  * file card, a shared-document chip, a bare path (`data-file-ref`, possibly
- * with `:line`) or a `file:line` reference. Null for any other file.
+ * with `:line`), a `file:line` reference, or a skill in the guidance project.
  */
 export function markdownChipSource(chip) {
   if (!chip?.matches?.(MARKDOWN_CHIP_SELECTOR)) return null
   const data = chip.dataset
+  if (data.skillRef) return { path: guidanceSkillPath(data.skillRef), sourceProject: GUIDANCE_PROJECT }
   const path = data.path
     || (data.fileRef ? String(data.fileRef).trim().replace(/:\d+(?:-\d+)?$/, '') : '')
     || data.file || ''
@@ -54,10 +57,15 @@ export function findMarkdownChipShape(shapes, sourcePath, projectName, sourceDir
   return matches.length === 1 ? matches[0] : null
 }
 
-/** Read only through the existing uploaded-file or message-owner route. */
-export async function loadMarkdownChipPreview({ path, url, eventId, base, signal }, fetcher = fetch) {
+/** Read the rendered page from the project, upload or message that owns it.
+ * @param {{path: string, url?: string, sourceProject?: string, eventId?: string | number | null, base: string, signal: AbortSignal}} source
+ */
+export async function loadMarkdownChipPreview({ path, url, sourceProject, eventId, base, signal }, fetcher = fetch) {
   let route
-  if (url) {
+  if (sourceProject) {
+    route = new URL(`/api/projects/${encodeURIComponent(sourceProject)}/markdown-preview`, base)
+    route.searchParams.set('page', path)
+  } else if (url) {
     const target = new URL(url, base)
     if (target.origin === new URL(base).origin && target.pathname === '/api/file' && target.searchParams.has('path')) route = target
   }
@@ -67,7 +75,7 @@ export async function loadMarkdownChipPreview({ path, url, eventId, base, signal
     route.searchParams.set('event', String(eventId))
     route.searchParams.set('path', path)
   }
-  route.searchParams.set('render', 'markdown')
+  if (!sourceProject) route.searchParams.set('render', 'markdown')
   const response = await fetcher(route.href, { signal })
   if (!response.ok) {
     const body = (await response.text().catch(() => '')).trim()
@@ -80,4 +88,44 @@ export async function loadMarkdownChipPreview({ path, url, eventId, base, signal
   signal.throwIfAborted()
   if (typeof result.html !== 'string') throw new Error('This document could not be previewed: the server returned no rendered page. Click to open it.')
   return result.html
+}
+
+/** The same Markdown document backs an eye preview and a pinned skill chip.
+ * @returns {Promise<Pick<import('../wm/annotation-viewer-surface').AnnotationViewerSurfaceInput, 'surfaceKey' | 'bounds' | 'shapeIds' | 'useFullBounds' | 'frame'> | null>}
+ */
+export async function markdownChipViewerContent(editor, chip, markdown, { projectName, sourceShapeId, eventId, base, signal }, fetcher = fetch) {
+  const { path, url, sourceProject } = markdown
+  let found
+  if (!sourceProject || sourceProject === projectName) {
+    found = findMarkdownChipShape(editor.getCurrentPageShapes(), path, projectName)
+    // Only the owning daemon can match an absolute path to the project's checkout.
+    if (!found && projectName && !url && path.startsWith('/')) {
+      try {
+        const response = await fetcher(`/api/projects/${encodeURIComponent(projectName)}/directory`, { signal })
+        const directory = response.ok ? await response.json() : null
+        if (directory?.sourceDir) found = findMarkdownChipShape(editor.getCurrentPageShapes(), path, projectName, directory.sourceDir)
+      } catch { /* An unavailable binding leaves the message's file preview. */ }
+    }
+  }
+  if (signal.aborted) return null
+  const bounds = found && editor.getShapePageBounds(found.id)
+  if (bounds) return {
+    surfaceKey: `${sourceShapeId}:markdown:${found.id}`,
+    bounds: { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h }, shapeIds: [found.id], useFullBounds: true,
+  }
+  let html, problem
+  try {
+    html = await loadMarkdownChipPreview({ path, url, sourceProject, eventId, base, signal }, fetcher)
+  } catch (error) {
+    if (signal.aborted) return null
+    problem = error instanceof Error ? error.message : String(error)
+  }
+  const lines = markdownChipLines(chip)
+  return {
+    surfaceKey: `${sourceShapeId}:markdown-preview:${sourceProject ? sourceProject + ':' : ''}${path}`,
+    bounds: { x: 0, y: 0, w: 1, h: 1 },
+    frame: { mode: 'section', path: '', href: url || '', at: null, srcDoc: html, problem,
+      markdownSource: { path, url, projectName, sourceShapeId, ...(sourceProject ? { sourceProject } : { eventId }) },
+      place: lines ? { kind: 'line', ...lines } : { kind: 'slide', slideId: '' } },
+  }
 }

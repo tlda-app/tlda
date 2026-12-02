@@ -33,6 +33,7 @@ export interface AnnotationViewerSlideFrame {
 		path: string
 		url?: string
 		projectName?: string
+		sourceProject?: string
 		sourceShapeId?: string
 		eventId?: string | number | null
 	}

@@ -2,7 +2,7 @@ import { esc, renderChatLine, chatMessageVersion } from './chat-render.mjs'
 import { convertChatEvent } from './convert-chat-event.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { CANONICAL_RANGE_REFERENCE_SOURCE, CANONICAL_REFERENCE_SOURCE } from '../../shared/canonical-references.mjs'
-import { GUIDANCE_PROJECT, guidanceSkillPath, skillNamesFromManifest } from '../../shared/guidance-project.mjs'
+import { GUIDANCE_PROJECT, skillNamesFromManifest } from '../../shared/guidance-project.mjs'
 import { isTldaUrl } from './tldaUrl.mjs'
 
 /** A native chat reference used as a link, on this instance only. */
@@ -148,13 +148,6 @@ export function findReferencedAgent(ref, agents = []) {
   return (agents || []).find(a => a && (a.id === q || a.friendly_name === q || `fleet:${a.friendly_name}` === q)) || null
 }
 
-function splitFrontMatter(raw) {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw)
-  if (!match) return { name: '', description: '', body: raw }
-  const field = key => (new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(match[1])?.[1] || '').trim().replace(/^["']|["']$/g, '')
-  return { name: field('name'), description: field('description'), body: raw.slice(match[0].length) }
-}
-
 let skillNamesRequest = null
 
 /**
@@ -170,20 +163,6 @@ export function loadGuidanceSkillNames(fetcher = fetch) {
       throw error
     })
   return skillNamesRequest
-}
-
-export async function loadSkillReferencePreview(slug, renderMarkdown, fetcher = fetch) {
-  const file = guidanceSkillPath(slug)
-  try {
-    const raw = await (await fetchOk(fetcher, `/api/projects/${encodeURIComponent(GUIDANCE_PROJECT)}/source/${encodeURIComponent(file)}`)).text()
-    const { name, description, body } = splitFrontMatter(raw)
-    return `<div class="reference-preview-skill">`
-      + `<div class="reference-preview-time">Skill <strong>${esc(name || slug)}</strong>${description ? ` — ${esc(description)}` : ''}</div>`
-      + `<div class="chat-line">${renderMarkdown(excerpt(body, 3000))}</div>`
-      + `</div>`
-  } catch (error) {
-    return unavailableHtml(`Skill ${slug} (${GUIDANCE_PROJECT}/${file})`, error)
-  }
 }
 
 /** Split `path:12` or `path:12-20` into its path and line span. */

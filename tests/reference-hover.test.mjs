@@ -107,7 +107,7 @@ function loadPreviewEye(window, mode) {
 // converter. This is a DOM regression test, not native-app acceptance.
 // Previews open from the eye the effect puts before each link; `mode` is the
 // reader's Link previews setting.
-function mountHover(fetcher, events = [], previewBounds = null, slidePreview = async () => false, { html = '<a class="ref-chip" data-token="chat#101"><span>chat#101</span></a>', roster = [], tasks = [], openedChats = [], mode = 'hover', project = null, viewerRequests = [] } = {}) {
+function mountHover(fetcher, events = [], previewBounds = null, slidePreview = async () => false, { html = '<a class="ref-chip" data-token="chat#101"><span>chat#101</span></a>', roster = [], tasks = [], openedChats = [], mode = 'hover', project = null, viewerRequests = [], shapes = [] } = {}) {
   const source = readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
   const start = source.indexOf('    const logEl = chatLogEl', source.indexOf('const hoverTimerRef'))
   const end = source.indexOf('\n  }, [chatLogEl', start)
@@ -135,7 +135,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     dragCoordinator: { isActive: false }, hasActiveFleetPill: () => false,
     setTimeout: timer, clearTimeout: fn => { timers = timers.filter(t => t !== fn) },
     parseCanonicalEventReference, parseCanonicalSearchReference, liveEvents: events, liveEventsRef: { current: events }, ctxRef: { current: ctx }, w: 500,
-    refResolver: null, editor: { getCurrentPageShapes: () => [], getShapePageBounds: () => null }, shape: { id: 'shape:hover-test' },
+    refResolver: null, editor: { getCurrentPageShapes: () => shapes, getShapePageBounds: id => shapes.find(s => s.id === id)?.bounds }, shape: { id: 'shape:hover-test' },
     renderChatLine, convertChatEvent, fetch: fetcher,
     showAnySlidePreview: (...args) => slidePreview(...args), hideSlideUnlessIntoViewer: () => {},
     ...preview,
@@ -143,7 +143,6 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     loadDocumentLinkPreview: (...args) => preview.loadDocumentLinkPreview(...args, fetcher),
     loadTaskReferencePreview: (...args) => preview.loadTaskReferencePreview(...args, fetcher),
     loadRangeReferencePreview: (...args) => preview.loadRangeReferencePreview(...args, fetcher),
-    loadSkillReferencePreview: (...args) => preview.loadSkillReferencePreview(...args, fetcher),
     loadFileReferencePreview: (...args) => preview.loadFileReferencePreview(...args, fetcher),
     loadCommitReferencePreview: (...args) => preview.loadCommitReferencePreview(...args, fetcher),
     loadProjectLinkPreview: (...args) => preview.loadProjectLinkPreview(...args, fetcher),
@@ -156,9 +155,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     markdownChipSource: markdownHover.markdownChipSource,
     // The Markdown viewer branch: the canvas this chat is on, and the viewer
     // requests it makes.
-    findMarkdownChipShape: markdownHover.findMarkdownChipShape,
-    loadMarkdownChipPreview: input => markdownHover.loadMarkdownChipPreview(input, fetcher),
-    markdownChipLines: markdownHover.markdownChipLines,
+    markdownChipViewerContent: (...args) => markdownHover.markdownChipViewerContent(...args, fetcher),
     dispatchManagedAnnotationViewerRequest: request => viewerRequests.push(request),
     currentManagedSurfaceOwner: () => ({ kind: 'test' }), managedViewportSize: () => ({ w: 1200, h: 800 }),
   }
@@ -580,6 +577,45 @@ test("a file named in a message is read as its sender meant it, with that messag
   ui.enter(); await ui.tick(); await ui.tick()
   assert.match(ui.document.querySelector('.chip-hover-popover').textContent, /src\/a\.ts · lines 3–5 of 5/)
   ui.cleanup()
+})
+
+test("a skill's preview eye opens its canvas page or the full Markdown from the guidance project", async () => {
+  const { renderMarkdownColumnHtml } = await import('../server/lib/build-markdown.mjs')
+  const file = 'skills/staffing/SKILL.md'
+  const source = '# Staffing\n\n' + 'A paragraph from the skill.\n\n'.repeat(150) + 'The last instruction.'
+  const bounds = { x: 100, y: 200, w: 700, h: 1800 }
+  for (const project of ['dot-claude', 'other']) {
+    const requests = [], viewerRequests = []
+    // Both canvases have the same path. Only the guidance project's page qualifies.
+    const shapes = [{ id: 'shape:skill', type: 'html-page', bounds, props: { source: file, url: `/docs/${project}/skills/staffing/SKILL.html` } }]
+    const ui = mountHover(async url => {
+      requests.push(new URL(url))
+      return json({ html: renderMarkdownColumnHtml({ source, title: 'Staffing', isTaskDoc: false }) })
+    }, [], null, undefined, { html: preview.autoDereferenceChatHtml('[[staffing]]'), project, shapes, viewerRequests })
+    try {
+      ui.enter()
+      await ui.tick()
+      assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+      assert.equal(viewerRequests.length, 1)
+      const [viewer] = viewerRequests
+      if (project === 'dot-claude') {
+        assert.deepEqual(viewer.shapeIds, ['shape:skill'])
+        assert.deepEqual(viewer.bounds, bounds)
+        assert.equal(viewer.useFullBounds, true)
+        assert.equal(requests.length, 0)
+      } else {
+        assert.equal(requests.length, 1)
+        assert.equal(requests[0].pathname, '/api/projects/dot-claude/markdown-preview')
+        assert.equal(requests[0].searchParams.get('page'), file)
+        assert.equal(viewer.frame.markdownSource.projectName, project)
+        assert.equal(viewer.frame.markdownSource.sourceProject, 'dot-claude')
+        assert.equal(viewer.frame.markdownSource.eventId, undefined)
+        const page = new JSDOM(viewer.frame.srcDoc).window.document
+        assert.equal(page.querySelector('h1').textContent, 'Staffing')
+        assert.equal([...page.querySelectorAll('p')].at(-1).textContent.trim(), 'The last instruction.')
+      }
+    } finally { ui.cleanup() }
+  }
 })
 
 test('a whole-document link previews the document itself, not an availability line', async () => {

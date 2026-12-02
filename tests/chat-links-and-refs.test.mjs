@@ -152,29 +152,17 @@ test('preview Go opens nonlocal, historical slide/frame and section addresses th
 
 test('Markdown preview Go resolves the canvas document without creating a replacement panel', async () => {
   const h = setup()
-  const ast = ts.createSourceFile('FleetChatShape.tsx', chatSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-  let payload
-  const find = node => {
-    if (ts.isCallExpression(node) && node.expression.getText(ast) === 'dispatchManagedAnnotationViewerRequest'
-      && node.arguments[0]?.getText(ast).includes('markdown-preview:')) payload = node.arguments[0].getText(ast)
-    ts.forEachChild(node, find)
-  }
-  find(ast)
-  assert.ok(payload, 'exercise the actual absent-canvas Markdown hover payload')
   h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async () => { throw new Error('Go must not create a panel') }
-  const msgId = '10724100'
+  const eventId = 10724100
+  const chip = h.dom.window.document.createElement('span')
+  const editor = { getCurrentPageShapes: () => [], getShape: () => undefined }
   for (const url of ['/api/file?path=uploads/proposal.md', undefined]) {
-    const out = {}
-    runInNewContext(compile(`exports.payload = ${payload}`), { exports: out,
-      markdown: { path: '/author/proposal.md', url }, project: 'selected-project', shape: { id: 'shape:chat' },
-      chip: { textContent: 'proposal', getBoundingClientRect: () => ({ left: 1, top: 1 }) },
-      chipBox: () => ({ left: 1, top: 1 }),
-      lines: null, msgId,
-      currentManagedSurfaceOwner: () => ({ userId: 'reader', deviceId: 'device' }), managedViewportSize: () => ({ w: 1200, h: 900 }),
-      html: '<p>preview bytes</p>', problem: undefined, previewHref: url || '',
-    })
-    assert.equal(out.payload.frame.markdownSource.eventId, Number(msgId), 'the preview frame carries the message event through to open')
-    const result = await h.api.openAnnotationFrame({ getShape: () => undefined }, { x: 50, y: 60 }, out.payload.frame, 'proposal')
+    const content = await markdownChipHover.markdownChipViewerContent(editor, chip, { path: '/author/proposal.md', url }, {
+      projectName: 'selected-project', sourceShapeId: 'shape:chat', eventId,
+      base: h.dom.window.location.href, signal: new AbortController().signal,
+    }, async () => Response.json({ html: '<p>preview bytes</p>' }))
+    assert.equal(content.frame.markdownSource.eventId, eventId, 'the preview frame carries the message event through to open')
+    const result = await h.api.openAnnotationFrame(editor, { x: 50, y: 60 }, content.frame, 'proposal')
     assert.equal(result.shapeId, 'shape:document')
     assert.equal(h.markdownPanels.at(-1)[4].materializedDoc, 'selected-project')
     assert.equal(h.markdownPanels.at(-1)[4].materializedSourcePath, '/author/proposal.md')
@@ -187,6 +175,41 @@ test('Markdown preview Go resolves the canvas document without creating a replac
   ])
   assert.equal(h.opened.length, 0)
   h.dom.window.close()
+})
+
+test('clicking a skill pins its Markdown viewer; Go opens the guidance source in the reading project', async () => {
+  const file = 'skills/staffing/SKILL.md'
+  const calls = []
+  const fetcher = async (url, init) => {
+    calls.push({ url, body: init.body && JSON.parse(init.body) })
+    return Response.json(init.method === 'POST' ? { ok: true, outputFile: 'parts/skill.html' } : { html: '<h1>Staffing</h1>' })
+  }
+  const h = setup(autoDereferenceChatHtml('[[staffing]]'), {
+    './markdown-chip-hover.mjs': { ...markdownChipHover,
+      markdownChipViewerContent: (...args) => markdownChipHover.markdownChipViewerContent(...args, fetcher) },
+  }, fetcher)
+  const editor = { getCurrentPageShapes: () => [] }
+  try {
+    let opening
+    assert.equal(h.api.openMarkdownChipFromTarget({
+      target: h.target, stopPropagation() {},
+      openMarkdownColumn(title, sourceEl, source) {
+        opening = h.api.openChatMarkdownColumn({
+          title, editor, sourceEl, sourcePath: source.path, sourceShapeId: 'shape:chat', projectName: 'course',
+        })
+        return opening
+      },
+    }), true)
+    await Promise.resolve()
+    await opening
+    const [viewer] = h.opened
+    assert.ok(viewer.pinned)
+    assert.equal(viewer.frame.srcDoc, '<h1>Staffing</h1>')
+    assert.equal(calls.length, 1)
+    const opened = await h.api.openAnnotationFrame(editor, { x: 0, y: 0 }, viewer.frame, 'Staffing')
+    assert.equal(opened.shapeId, 'shape:document')
+    assert.deepEqual(calls.slice(1), [{ url: '/api/projects/course/parts', body: { sourcePath: file, sourceProject: 'dot-claude' } }])
+  } finally { h.dom.window.close() }
 })
 
 test('Go reports unresolved addresses, unavailable places and failed live-file resolution without another destination', async () => {
