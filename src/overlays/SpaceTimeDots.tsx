@@ -52,7 +52,10 @@ export function SpaceTimeDots({
         ? 1 - Math.log1p((1 - linearProgress) * LOG_AGE_CURVE) / Math.log1p(LOG_AGE_CURVE)
         : linearProgress
       const xPct = xProgress * 100
+      // Formatted once per changelog, not once per dot per render.
+      const time = formatTime(commit.timestamp)
       return commit.changedPages.map(page => ({
+        label: `Open page ${page} at ${time}`,
         xPct: Math.max(0, Math.min(100, xPct)),
         yPct: changelog.totalPages === 1
           ? 50
@@ -107,7 +110,7 @@ export function SpaceTimeDots({
               type="button"
               className={`spacetime-dot${dot.isMulti ? ' multi' : ''}`}
               style={{ left: `${dot.xPct}%`, top: `${dot.yPct}%` }}
-              aria-label={`Open page ${dot.page} at ${formatTime(dot.commit.timestamp)}`}
+              aria-label={dot.label}
               onPointerEnter={event => {
                 const rect = event.currentTarget.getBoundingClientRect()
                 setHoveredDot({
