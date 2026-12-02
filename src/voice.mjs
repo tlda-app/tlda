@@ -2565,12 +2565,18 @@ function maybeMarkFirstInterim(content) {
 // Apply one voice edit to a textarea. Voice owns the whole field here, so the
 // edit is a splice of its value; `_right` is simply whatever sits past the span
 // and is never inside [from, to).
+//
+// The field sizes itself: every composer a voice target can be is
+// `field-sizing: content` (and the radio and placement targets are hidden 1px
+// fields). Voice used to set `height: auto` and read `scrollHeight` here, which
+// forced a layout on every interim word and pinned an inline height over the
+// field's own sizing: in Skip's browser profiles this function led 1,144 long
+// tasks on Dec 1, and on a real chat composer 300 interims cost ~300 extra
+// layouts.
 function applyEditToTextarea(ta, { from, to, insert }) {
   const before = ta.value ?? ''
   const next = before.slice(0, from) + insert + before.slice(to)
   ta.value = next
-  ta.style.height = 'auto'
-  ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'
   const caret = from + insert.length
   if (_state === 'speech' && caret <= next.length) ta.setSelectionRange(caret, caret)
   ta.dispatchEvent(new Event('input', { bubbles: true }))
