@@ -87,6 +87,10 @@ function anchoredSourceLines(sourceLines: SourceLine[]): AnchoredSourceLine[] {
  * Attempt to extract text under a highlight shape and attach as metadata.
  * Call this after a highlight stroke is completed.
  */
+// The page's own SVG. A page shape also holds chrome with its own icons (the
+// download button, 24×24 and textless), which comes first in the DOM.
+export const PAGE_SVG = '.svg-page-content svg'
+
 export function snapHighlighterToText(editor: Editor, shapeId: string, projectName?: string, targets?: TargetInfo[]) {
   try {
     _snapHighlighterToText(editor, shapeId, projectName, targets)
@@ -124,7 +128,7 @@ function _snapHighlighterToText(editor: Editor, shapeId: string, projectName?: s
   const pageCandidates = document.querySelectorAll(`[data-shape-id="${pageShape.id}"]:not(.tl-shape-background)`)
   let svgEl: SVGSVGElement | null = null
   for (const cand of pageCandidates) {
-    const s = cand.querySelector('svg')
+    const s = cand.querySelector(PAGE_SVG)
     if (s) { svgEl = s as SVGSVGElement; break }
   }
   if (!svgEl) {
@@ -357,7 +361,7 @@ export function showGlow(editor: Editor, shapeId: string): (() => void) | null {
   const pageEl = document.querySelector(`[data-shape-id="${meta.pageShapeId}"]:not(.tl-shape-background)`)
   if (!pageEl) return null
 
-  const svgEl = pageEl.querySelector('svg')
+  const svgEl = pageEl.querySelector(PAGE_SVG)
   if (!svgEl) return null
 
   const tintColor = resolveTintColor(meta.glowColor)
@@ -595,7 +599,7 @@ function captureHighlightRegion(
 ): string | null {
   try {
     const pageEl = document.querySelector(`[data-shape-id="${pageShapeId}"]`) as HTMLElement | null
-    const svgEl = pageEl?.querySelector('svg')
+    const svgEl = pageEl?.querySelector(PAGE_SVG)
     if (!svgEl) return null
     const pageBounds = editor.getShapePageBounds(pageShapeId as any)
     if (!pageBounds) return null
@@ -672,7 +676,7 @@ function showUnresolvedCard(
   // Screenshot: crop the region around the highlight from the page SVG
   try {
     const pageEl = document.querySelector(`[data-shape-id="${pageShapeId}"]`) as HTMLElement | null
-    const svgEl = pageEl?.querySelector('svg')
+    const svgEl = pageEl?.querySelector(PAGE_SVG)
     if (svgEl) {
       const pageBounds = editor.getShapePageBounds(pageShapeId as any)
       if (pageBounds) {

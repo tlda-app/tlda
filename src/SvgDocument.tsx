@@ -1,4 +1,5 @@
 import { ReaderLoadingScreen } from './ReaderLoadingScreen'
+import { PAGE_SVG } from './highlighterSnap'
 import { useMemo, useEffect, useRef, useState, useCallback, useContext, createContext, useSyncExternalStore, Component } from 'react'
 import type { ReactNode, ErrorInfo } from 'react'
 import { createPortal } from 'react-dom'
@@ -1847,7 +1848,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                     if (!b) return
                     // Try to find text column bounds from DOM
                     const el = window.document.querySelector(`[data-shape-id="${first.id}"]:not(.tl-shape-background)`)
-                    const svg = el?.querySelector('svg')
+                    const svg = el?.querySelector<SVGSVGElement>(PAGE_SVG)
                     const vp = editor.getViewportScreenBounds()
                     if (svg?.viewBox?.baseVal?.width) {
                       const vb = svg.viewBox.baseVal
