@@ -31,7 +31,7 @@ test('HUD chrome measures for its own state, not for document or row churn', asy
   })
   let styleReads = 0
   class Observer { observe() {} unobserve() {} disconnect() {} }
-  Object.assign(globalThis, { window: dom.window, document: dom.window.document, MutationObserver: dom.window.MutationObserver, Element: dom.window.Element,
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, MutationObserver: dom.window.MutationObserver, Element: dom.window.Element, Node: dom.window.Node,
     ResizeObserver: Observer, IntersectionObserver: Observer, IS_REACT_ACT_ENVIRONMENT: true,
     getComputedStyle: (element: Element) => { styleReads++; return dom.window.getComputedStyle(element) },
     requestAnimationFrame: (fn: FrameRequestCallback) => setTimeout(fn, 0), cancelAnimationFrame: (id: number) => clearTimeout(id),
@@ -94,6 +94,26 @@ test('HUD chrome measures for its own state, not for document or row churn', asy
   console.log(`scroll measure: style reads=${styleReads - before} custom-property copies=${propertyCopies}`)
   assert.ok(styleReads - before > 0, 'a scroll must still measure the chrome')
   assert.equal(propertyCopies, 0, 'a geometry measure must not re-copy custom properties')
+
+  const oneMeasure = styleReads - before
+
+  // 4. Events in separate tasks between two frames measure once, in the frame.
+  // Each event used to schedule its own microtask measure: a forced layout per
+  // event, which made this measure a top main-thread hot spot in Skip's profiles.
+  const frames: FrameRequestCallback[] = []
+  const realFrame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = (fn: FrameRequestCallback) => frames.push(fn)
+  before = styleReads
+  for (let i = 0; i < 4; i++) {
+    await act(async () => { dom.window.dispatchEvent(new dom.window.Event(i % 2 ? 'scroll' : 'resize')) })
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  const beforeFrame = styleReads - before
+  await act(async () => { for (const fn of frames.splice(0)) fn(0) })
+  globalThis.requestAnimationFrame = realFrame
+  console.log(`four events, one frame: style reads before the frame=${beforeFrame}, after=${styleReads - before} (one measure=${oneMeasure})`)
+  assert.equal(beforeFrame, 0, 'no measure runs between frames')
+  assert.ok(styleReads - before <= oneMeasure + 2, 'the frame measures once for all four events')
 
   // Positive controls: what the chrome does depend on still reaches it.
   const input = document.querySelector('.fleet-chat-input')!

@@ -69,6 +69,10 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
   const editor = { getContainer: () => document.getElementById('action-editor')!, deleteShapes: () => { closes++ } }
   const root = createRoot(document.getElementById('root')!)
   const render = () => root.render(h(React.Fragment, null, h(FleetPanelButtonGroup, { editor: editor as never, shape: { id: 'shape:test' } as never }, h(StatefulAction)), h('div', { className: 'fleet-chat-body' }, h('div', { className: 'fleet-chat-log' }))))
+  // The chrome measures once per frame: run the frame an action scheduled,
+  // as the browser does before it paints.
+  const runFrames = () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(0) } }
+  const settle = async (fn: () => Promise<unknown> | unknown) => { await act(async () => { await fn() }); await act(async () => { runFrames() }) }
   try {
     await act(async () => render())
     const strip = document.querySelector<HTMLElement>('[data-fleet-chrome-owner]')!
@@ -95,57 +99,57 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
     const hud = document.querySelector<HTMLElement>('.fleet-hud-wrap')!
     const bottom = document.querySelector<HTMLElement>('.bottom-panels')!
     for (const ancestor of [hud, bottom]) {
-      await act(async () => { ancestor.style.opacity = '0' })
+      await settle(async () => { ancestor.style.opacity = '0' })
       assert.equal(strip.inert, true, 'escaped zero-alpha ancestry cannot leave active controls')
-      await act(async () => { ancestor.style.opacity = '.5' })
+      await settle(async () => { ancestor.style.opacity = '.5' })
       assert.equal(strip.style.opacity, '0.1')
-      await act(async () => { ancestor.setAttribute('inert', '') })
+      await settle(async () => { ancestor.setAttribute('inert', '') })
       assert.equal(strip.inert, true, 'escaped inert ancestry still disables the real buttons')
       assert.equal(strip.style.pointerEvents, 'none')
-      await act(async () => { ancestor.removeAttribute('inert') })
+      await settle(async () => { ancestor.removeAttribute('inert') })
       assert.equal(strip.inert, false)
-      await act(async () => { ancestor.style.visibility = 'hidden'; (anchor as HTMLElement).style.visibility = 'visible' })
+      await settle(async () => { ancestor.style.visibility = 'hidden'; (anchor as HTMLElement).style.visibility = 'visible' })
       assert.equal(strip.style.visibility, 'hidden', 'explicit child visibility cannot escape a hidden source ancestor')
       assert.equal(strip.inert, true)
-      await act(async () => { ancestor.style.visibility = ''; (anchor as HTMLElement).style.visibility = '' })
-      await act(async () => { ancestor.hidden = true })
+      await settle(async () => { ancestor.style.visibility = ''; (anchor as HTMLElement).style.visibility = '' })
+      await settle(async () => { ancestor.hidden = true })
       assert.equal(strip.style.visibility, 'hidden')
       assert.equal(strip.inert, true)
-      await act(async () => { ancestor.hidden = false })
+      await settle(async () => { ancestor.hidden = false })
       assert.equal(strip.inert, false)
     }
     document.getElementById('root')!.style.opacity = '0'
-    await act(async () => tick())
+    await settle(async () => tick())
     assert.equal(strip.style.pointerEvents, 'none', 'invisible chrome cannot steal a higher panel click')
     assert.equal(strip.inert, true, 'layout CSS cannot re-enable hidden descendants')
     document.getElementById('root')!.style.opacity = '.8'
     document.getElementById('root')!.style.display = 'none'
-    await act(async () => tick())
+    await settle(async () => tick())
     assert.equal(strip.style.visibility, 'hidden', 'a hidden source panel cannot leave floating controls')
     document.getElementById('root')!.style.display = ''
-    await act(async () => tick())
+    await settle(async () => tick())
     assert.equal(strip.style.pointerEvents, 'auto')
     assert.equal(strip.inert, false)
     const body = document.querySelector('.fleet-chat-body')!, log = document.querySelector('.fleet-chat-log')!
     const beforeMessages = styleReads, beforeCallbacks = filterCallbacks
-    await act(async () => { for (let i = 0; i < 50; i++) log.appendChild(document.createElement('div')) })
+    await settle(async () => { for (let i = 0; i < 50; i++) log.appendChild(document.createElement('div')) })
     assert.equal(filterCallbacks, beforeCallbacks, '50 nested message changes never call the filter observer')
     assert.equal(styleReads, beforeMessages, 'message DOM changes do not measure chrome')
-    await act(async () => body.classList.add('fleet-chat-body-filtering'))
+    await settle(async () => body.classList.add('fleet-chat-body-filtering'))
     assert.equal(filterCallbacks, beforeCallbacks + 1, 'the existing filter mount state updates chrome')
-    await act(async () => body.classList.remove('fleet-chat-body-filtering'))
+    await settle(async () => body.classList.remove('fleet-chat-body-filtering'))
     assert.equal(filterCallbacks, beforeCallbacks + 2, 'closing the filter updates chrome')
     const idleReads = styleReads
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    await settle(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     assert.equal(styleReads, idleReads, 'settled chrome does no idle style reads')
     assert.equal(frames.size, 0, 'no animation-frame polling is scheduled')
     const action = document.getElementById('stateful-action')!
-    await act(async () => action.click())
-    await act(async () => { window.dispatchEvent(new dom.window.Event('resize')); render() })
+    await settle(async () => action.click())
+    await settle(async () => { window.dispatchEvent(new dom.window.Event('resize')); render() })
     assert.equal(document.getElementById('stateful-action'), action)
     assert.equal(action.textContent, '1')
     assert.equal(mounts, 1, 'resize/re-render does not remount child actions')
-    await act(async () => strip.querySelector('.fleet-close-btn')!.dispatchEvent(new dom.window.Event('pointerup', { bubbles: true })))
+    await settle(async () => strip.querySelector('.fleet-close-btn')!.dispatchEvent(new dom.window.Event('pointerup', { bubbles: true })))
     assert.equal(closes, 1, 'one real button action, no duplicate owner write')
     const sources: Animation[] = []
     const mirrors: { cancelled: boolean; frames: Keyframe[]; cancel: () => void }[] = []
@@ -167,11 +171,11 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
         getTiming: () => ({ duration: 2000, easing: 'ease' }) },
     }) as unknown as Animation
     sources.push(source(0, 1))
-    await act(async () => anchor.dispatchEvent(new dom.window.Event('transitionrun', { bubbles: true })))
+    await settle(async () => anchor.dispatchEvent(new dom.window.Event('transitionrun', { bubbles: true })))
     assert.equal(mirrors.length, 1)
     assert.equal(mirrors[0].frames[1].opacity, .2, 'native fade retains every escaped ancestor alpha')
     sources[0] = source(.5, 0)
-    await act(async () => {
+    await settle(async () => {
       anchor.dispatchEvent(new dom.window.Event('transitioncancel', { bubbles: true }))
       anchor.dispatchEvent(new dom.window.Event('transitionrun', { bubbles: true }))
     })
@@ -179,31 +183,31 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
     assert.equal(mirrors[0].cancelled, true)
     sources.length = 0
     ;(anchor as HTMLElement).style.opacity = '0'
-    await act(async () => anchor.dispatchEvent(new dom.window.Event('transitionend', { bubbles: true })))
+    await settle(async () => anchor.dispatchEvent(new dom.window.Event('transitionend', { bubbles: true })))
     assert.equal(mirrors[1].cancelled, true)
     assert.equal(strip.inert, true, 'completed fade-out settles inactive')
     const settledReads = styleReads
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    await settle(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     assert.equal(styleReads, settledReads, 'finished transitions do not restart measurements')
     sources.push(source(0, 1))
-    await act(async () => anchor.dispatchEvent(new dom.window.Event('transitionrun', { bubbles: true })))
-    await act(async () => document.body.classList.add('phone-mode'))
+    await settle(async () => anchor.dispatchEvent(new dom.window.Event('transitionrun', { bubbles: true })))
+    await settle(async () => document.body.classList.add('phone-mode'))
     assert.equal(document.querySelector('[data-fleet-chrome-owner]'), null)
     assert.equal(document.querySelectorAll('#root .fleet-btn-group').length, 1, 'phone controls stay inline')
     assert.equal(frames.size, 0, 'portal measurement is stopped in phone mode')
     assert.ok(observers.every(observer => observer.disconnected), 'all geometry observers disconnect in phone mode')
     assert.equal(mirrors.at(-1)!.cancelled, true, 'changing to inline mode cancels native mirrors')
     sources.length = 0 // the real inline phone CSS cancels the old source transition
-    await act(async () => document.body.classList.remove('phone-mode'))
+    await settle(async () => document.body.classList.remove('phone-mode'))
     assert.ok(document.querySelector('[data-fleet-chrome-owner]'), 'desktop mode reattaches its event-driven portal')
-    await act(async () => document.body.classList.add('phone-mode'))
+    await settle(async () => document.body.classList.add('phone-mode'))
     hud.classList.remove('fleet-hud-wrap')
-    await act(async () => document.body.classList.remove('phone-mode'))
+    await settle(async () => document.body.classList.remove('phone-mode'))
     assert.equal(document.querySelector('[data-fleet-chrome-owner]'), null, 'ordinary non-HUD panels stay inline')
     assert.equal(document.querySelectorAll('#root .fleet-btn-group').length, 1)
   } finally {
     let unmountedReads = 0
-    await act(async () => {
+    await settle(async () => {
       window.dispatchEvent(new dom.window.Event('resize'))
       root.unmount()
       assert.equal(document.querySelector('.fleet-hud-chrome-context'), null)

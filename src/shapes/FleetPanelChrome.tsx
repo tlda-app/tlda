@@ -105,13 +105,20 @@ function useHudPanelChrome(editor: Editor) {
       contextQueued = true
       schedule()
     }
+    // At most one measure per frame, run before that frame's paint. Pointer,
+    // focus, scroll, resize, intersection and transition events each scheduled
+    // a microtask measure, so several events between two frames forced several
+    // layouts, each after the previous measure's writes: in Skip's browser
+    // profiles this measure was a top-3 main-thread hot spot. A frame callback
+    // still positions the strip in the same frame the browser paints.
     const schedule = () => {
       if (disposed || queued) return
       queued = true
-      queueMicrotask(() => {
+      const run = () => {
         queued = false
         if (!disposed) measure()
-      })
+      }
+      requestAnimationFrame(run)
     }
     const measure = () => {
       const contextClass = `${owner.className}${anchor.closest('.fleet-drag-mode') ? ' fleet-drag-mode' : ''} fleet-hud-chrome-context`
