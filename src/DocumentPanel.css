@@ -369,6 +369,18 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
   text-decoration: none;
 }
 
+/* Post — the item's quiet "post to the course site" control (CourseSitePost.tsx). */
+.doc-panel-tab--post {
+  flex: 0 0 auto;
+  padding-inline: 8px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.doc-panel-open .doc-panel-tab--post-confirm { color: rgba(180, 83, 9, 0.9); }
+.doc-panel-open .doc-panel-tab--post-live { color: rgba(21, 128, 61, 0.9); }
+.doc-panel-open .doc-panel-tab--post-failed { color: rgba(185, 28, 28, 0.9); }
+
 /* Gear tab — narrower, icon-only */
 .doc-panel-tab--gear {
   flex: 0 0 32px;

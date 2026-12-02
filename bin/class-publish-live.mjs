@@ -96,6 +96,16 @@ export async function checkServedPages({ base, sha, pages, expected, fetchImpl =
   return problems
 }
 
+/** The text of the book index's added lines (its new schedule rows), at most three. */
+export function changedIndexRows(diff) {
+  return diff.split('\n')
+    .filter(line => line.startsWith('+') && !line.startsWith('+++'))
+    .map(line => line.slice(1).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim())
+    .filter(text => /[A-Za-z]{3}/.test(text))
+    .slice(0, 3)
+    .map(text => text.length > 160 ? `${text.slice(0, 157)}...` : text)
+}
+
 export async function verifyLive({ checkout, pushUrl, before, after, api, siteBase, timeoutMs, pollMs, fetchImpl = fetch, log = console.log }) {
   const repo = githubRepository(pushUrl)
   // A destination outside GitHub (a local bare repository in a test, say) has
@@ -110,6 +120,10 @@ export async function verifyLive({ checkout, pushUrl, before, after, api, siteBa
   const pages = pagesToCheck(changed)
   const problems = await checkServedPages({ base, sha: after, pages, expected: path => git('show', `${after}:${path}`), fetchImpl })
   if (problems.length) return { ok: false, line: `NOT LIVE: the deploy succeeded but ${problems.length} page(s) do not serve the pushed content: ${problems.join('; ')}, run ${run.runUrl}` }
+  const rows = changed.includes('static/book/index.html')
+    ? changedIndexRows(String(git('diff', '-U0', before, after, '--', 'static/book/index.html')))
+    : []
+  for (const row of rows) log(`CHANGED ROW: ${row}`)
   return { ok: true, line: `LIVE: ${after.slice(0, 7)} deployed and ${pages.length} page(s) serve the pushed content${pages.length ? `: ${pages.map(path => new URL(path, base).href).join(' ')}` : ''}, run ${run.runUrl}` }
 }
 

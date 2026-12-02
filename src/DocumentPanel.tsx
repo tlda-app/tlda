@@ -6,6 +6,7 @@ import { useEditor, useValue, stopEventPropagation, DefaultColorStyle } from 'tl
 import { toolNameHud } from './overlays/ToolNameHud'
 import type { Editor, TLShapeId } from 'tldraw'
 import { ProjectContext } from './PanelContext'
+import { CourseSitePost } from './CourseSitePost'
 import { getRecorderState, isAppRecordingOn, setAppRecording, subscribeRecorder } from './recording/recorder'
 import { endStickySession, getStickySession, requestStickyWrap, startSticky, subscribeStickySession } from './sticky/stickySession'
 import { isSignalConnected, writeSignal, onAgentHeartbeat } from './useYjsSync'
@@ -102,12 +103,14 @@ function PanelSearch({
   )
 }
 
-export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref }: {
+export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref, coursePost }: {
   documentTab: (query: string) => ReactNode
   projectTab?: (query: string) => ReactNode
   prefsTab: (query: string) => ReactNode
   /** The app's index page, linked at the head of the tabs; absent, no link. */
   indexHref?: string
+  /** Offer "Post" for this document's project (shown only if the server allows this viewer). */
+  coursePost?: boolean
 }) {
   const doc = useContext(ProjectContext)
   const isHtml = HTML_PAGE_FORMATS.has(doc?.format || '')
@@ -252,6 +255,7 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref }: 
           {indexHref && <a className="doc-panel-tab doc-panel-tab--index" href={indexHref} title="All projects">
             Index
           </a>}
+          {coursePost && doc?.projectName && <CourseSitePost project={doc.projectName} />}
           <button className={`doc-panel-tab ${tab === 'document' ? 'active' : ''}`} onClick={() => setTab('document')}>
             Document
           </button>

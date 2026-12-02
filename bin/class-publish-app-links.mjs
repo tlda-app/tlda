@@ -83,7 +83,7 @@ try {
     else {
       siteGit(root, 'commit', '-m', 'Refresh published App-link controls')
       execFileSync('git', ['-C', root, '-c', 'http.postBuffer=524288000', 'push', remote, `HEAD:${ref}`], { stdio: 'inherit' })
-      console.log(`App-link controls posted via ${remote} to ${ref}`)
+      console.log(`App-link controls pushed via ${remote} to ${ref}; checking live…`)
     }
   }
 } catch (error) {

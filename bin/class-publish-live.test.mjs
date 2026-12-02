@@ -85,6 +85,7 @@ test('LIVE after the deploy succeeds and the changed pages serve the pushed byte
   assert.equal(code, 0, out)
   assert.match(out, /^LIVE: .* 2 page\(s\) serve the pushed content.*run https:\/\/github\.com\/example\/example\.github\.io\/actions\/runs\/42$/m)
   assert.ok(fake.polls() >= 3, 'it waited for the run to complete')
+  assert.match(out, /^CHANGED ROW: Dec 1: Why Was It So Hard to Prove Smoking Causes Cancer\?$/m, 'the new schedule row is named')
   assert.deepEqual(fake.seen.map(path => path.replace(/\?.*/, '')), ['static/book/index.html', 'static/book/decks/validity-dec01.html'],
     'the changed pages, the index first; unchanged pages and non-HTML files are not fetched')
   assert.ok(fake.seen.every(path => path.includes(`class-publish=${site.after.slice(0, 12)}`)), 'cache-busted')

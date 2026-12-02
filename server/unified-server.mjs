@@ -116,6 +116,7 @@ import { resolveServerIsolation } from '../shared/server-identity.mjs'
 import { declareMainFileRoots, initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, liveProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore, resolveProjectName, renameProjectFiles, serializeProjectStoreOperation } from './lib/project-store.mjs'
 import { createFormerNameRoutes } from './lib/former-name-routes.mjs'
 import { createProjectRenameOperation } from './lib/project-rename-operation.mjs'
+import { installCourseSitePostRoutes } from './routes/course-site-post.mjs'
 import { configuredArtifactStoreRoot } from './lib/build-artifacts.mjs'
 import { escapeSourcePartText, sourcePartHeader } from './lib/source-part-window.mjs'
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
@@ -6347,6 +6348,15 @@ app.post('/api/projects/:name/rename', requireOperatorWrite, express.json(), asy
   } catch (error) {
     res.status(409).json({ ok: false, error: error.message, resumable: error.resumable === true, ...(error.phase ? { phase: error.phase, report: error.report } : {}) })
   }
+})
+
+// An operator posts the item they are viewing to the class site (routes/course-site-post.mjs).
+installCourseSitePostRoutes(app, {
+  requireOperatorWrite,
+  projectName: name => docsProjectName(name),
+  bindingsFor: name => sourceBindingsForProject(name),
+  isConnected: daemonKey => daemonConnections.has(daemonKey),
+  sendDaemon: (daemonKey, operation, params) => sendDaemonEphemeral(daemonKey, operation, params, { timeoutMs: 30000 }),
 })
 
 // Every /docs HTML page assembled per request goes out gzipped (gzip-html-responses.mjs).

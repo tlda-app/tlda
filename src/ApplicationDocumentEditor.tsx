@@ -46,6 +46,7 @@ export function ApplicationDocumentEditor({ onEditorMount, studentWorkAssignment
     documentTab={query => <ClassroomTocTab query={query} studentWorkAssignment={studentWorkAssignment} />}
     projectTab={query => isClassroomSurface() ? null : <ProjectTab query={query} />}
     indexHref={isClassroomSurface() ? undefined : import.meta.env.BASE_URL}
+    coursePost={!isClassroomSurface()}
     prefsTab={query => <PrefsTab query={query}
       identityContent={() => isClassroomSurface() ? <ClassroomIdentitySettings /> : <WorkspaceIdentitySettings />}
       accountAdditions={<ClassroomDeviceTransferSettings />}

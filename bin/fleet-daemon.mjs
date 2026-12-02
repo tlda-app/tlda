@@ -66,6 +66,7 @@ import { createTransportProgress } from '../daemon/transport-progress.mjs'
 import { redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
 import { courseSourceLocation } from '../shared/course-source-location.mjs'
+import { createCourseSitePost } from '../daemon/course-site-post.mjs'
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs'
 import fs from 'fs'
 import path from 'path'
@@ -383,6 +384,8 @@ const http2Recovery = observeDaemonHttp2({ servers: [SERVER, getDaemonStoreUrl()
 // the goodbye and the refusal it reads all name this. RUNTIME_SHA is the
 // release it actually runs, which the declared path no longer says.
 const DAEMON_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+// One course item posted to the class site from the app (daemon/course-site-post.mjs).
+const courseSitePost = createCourseSitePost({ appRoot: DAEMON_ROOT, hasCheckout: project => Boolean(sourceSync.getSourceDir(project)) })
 const INSTALL_IDENTITY = (() => {
   const { runtimeRoot, declared } = getRuntimeRoot(ACTIVE_ENV, DAEMON_ROOT)
   return daemonInstallIdentity({ scriptRealPath: INSTALL_PATH, actualRoot: DAEMON_ROOT, runtimeRoot, declared })
@@ -2887,6 +2890,8 @@ machineRpc.register({
     editCompletedBookItem({ project: itemProject, completedBook, projectMetadata, sourceSync, linkSource: rpcLinkProjectSource }),
   'project-source-rename-directory': rpcRenameProjectDirectory,
   'project-source-rename-name': rpcRenameProjectName,
+  'course-site-post': params => courseSitePost.start(params),
+  'course-site-post-status': params => courseSitePost.status(params),
 })
 
 function startLocalLifecycleRpc() {
