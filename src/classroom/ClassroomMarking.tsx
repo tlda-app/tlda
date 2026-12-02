@@ -136,6 +136,11 @@ export function ClassroomMarking({ editor, pageShapeId, page, assignment, submis
         ? await preparePublishedExercise(frame, page.sourceUrl, new URL(FILES_BASE, window.location.href).href, exerciseId, abort.signal)
         : await prepareExercise(frame, await exercisePageIdentity(pageUrl(page), abort.signal), solutionPage ? exerciseId : problemId, abort.signal)
       const positioned = place(frame, selected.rect, editor)
+      // Bring the selected problem's answer into view: a long hand-in opens at
+      // its top, and the answer being marked can be thousands of pixels down.
+      // The same placement the reader uses for a heading (35% from the top).
+      if (!abort.signal.aborted) editor.centerOnPoint({ x: positioned.x + selected.snapshot.cssW * positioned.pagePerCss / 2,
+        y: positioned.y + editor.getViewportPageBounds().h * 0.35 }, { animation: { duration: 200 } })
       const answerPage = { documentKey: submission.contentRef, file: submission.pagePath! }
       const answer = solutionPage ? await withSubmissionFrame(answerPage, abort.signal, async answerFrame => {
         const answerIdentity = await exercisePageIdentity(pageUrl(answerPage), abort.signal)
