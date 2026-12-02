@@ -2,8 +2,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
-import { foldsPast, FOLD_SLACK_LINES } from '../shared/chat-fold.mjs'
-import { renderTaskCallCard } from '../src/fleet/activity-render.mjs'
+import { foldsPast, foldsPastText, FOLD_SLACK_LINES } from '../shared/chat-fold.mjs'
+import { renderActivityGroup, renderTaskCallCard } from '../src/fleet/activity-render.mjs'
 
 test('a fold height is exceeded only past its slack', () => {
   assert.equal(FOLD_SLACK_LINES, 2)
@@ -21,5 +21,30 @@ const card = lines => {
 test('a task card one or two lines past its 12-line fold is shown whole', () => {
   assert.equal(card(13), false)
   assert.equal(card(14), false)
-  assert.equal(card(15), true)
+  assert.equal(card(15), false, 'a fifth of 12 rounds up to 3 lines of slack')
+  assert.equal(card(16), true)
+})
+
+// Skip, chat#11044266: Gemini agents' thinking was "always getting folded with like one
+// line to unfold". Thinking rows kept their own 3-line / 240-character fold with no
+// slack; they ask the shared fold now.
+const CTX = { agentLabel: id => id, getNickClass: () => 'nick', getAgents: () => [] }
+const thinking = text => {
+  const html = renderActivityGroup([{ from: 'fleet:gemini', timestamp: '2026-12-02T10:00:00Z', _isReasoning: true, _reasoning: text }], CTX)
+  return Boolean(new JSDOM(`<body>${html}</body>`).window.document.querySelector('.activity-reasoning-folded'))
+}
+
+test('a thinking paragraph a line past the fold is shown whole; a long one still folds', () => {
+  const sentence = 'The deck needs the Cornfield bound restated before the coffee slide uses it. '
+  assert.equal(thinking(sentence.repeat(4).trim()), false, '~310 characters, one paragraph: about a line past 240')
+  assert.equal(thinking(sentence.repeat(8).trim()), true, '~620 characters still folds')
+  assert.equal(thinking('one\ntwo\nthree\nfour\nfive'), false, 'five lines against a three-line fold')
+  assert.equal(thinking('1\n2\n3\n4\n5\n6'), true)
+})
+
+test('a fold measured in characters gets the same slack in lines of characters', () => {
+  assert.equal(foldsPastText('x'.repeat(400), { lines: 3, chars: 240 }), false)
+  assert.equal(foldsPastText('x'.repeat(401), { lines: 3, chars: 240 }), true)
+  assert.equal(foldsPastText('x'.repeat(900), { lines: 12, chars: 800 }), false)
+  assert.equal(foldsPastText('x'.repeat(961), { lines: 12, chars: 800 }), true)
 })

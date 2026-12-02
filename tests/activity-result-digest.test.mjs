@@ -85,7 +85,7 @@ test('formatActivityDuration normalizes ms numbers, strings, and Rust Duration o
   assert.ok(!doc.body.textContent.includes('[object Object]'))
 })
 
-test('consecutive _reasoning items coalesce into terminal-talk blocks, inline when short and folded after 3 lines', () => {
+test('consecutive _reasoning items coalesce into terminal-talk blocks, inline when short and folded past 3 lines plus slack', () => {
   const shortDoc = render([
     { from: 'fleet:w', _toolName: '_reasoning', _toolArg: 'First thought line.' },
     { from: 'fleet:w', _toolName: '_reasoning', _toolArg: 'Second thought line.' },
@@ -98,18 +98,23 @@ test('consecutive _reasoning items coalesce into terminal-talk blocks, inline wh
   assert.equal(shortDoc.querySelectorAll('.tool-linenum').length, 1, 'reasoning is never a numbered tool call')
   assert.equal(shortDoc.querySelector('.activity-text-block'), null, 'reasoning is never styled as a full-weight assistant reply')
 
-  const longLines = ['Line 1', 'Line 2', 'Line 3', 'Line 4', 'Line 5'].join('\n')
+  // A fold shows content only a line or two past it whole (shared/chat-fold.mjs):
+  // five lines against a three-line fold stay inline; six fold.
+  const fiveDoc = render([{ from: 'fleet:w', _toolName: '_reasoning', _toolArg: ['Line 1', 'Line 2', 'Line 3', 'Line 4', 'Line 5'].join('\n') }])
+  assert.equal(fiveDoc.querySelector('.activity-reasoning-folded'), null, '5-line reasoning is inside the slack')
+
+  const longLines = ['Line 1', 'Line 2', 'Line 3', 'Line 4', 'Line 5', 'Line 6'].join('\n')
   const longDoc = render([
     { from: 'fleet:w', _toolName: '_reasoning', _toolArg: longLines },
   ])
   const folded = longDoc.querySelector('.activity-reasoning-block.activity-reasoning-folded')
-  assert.ok(folded, '5-line reasoning is folded by default')
+  assert.ok(folded, '6-line reasoning is folded by default')
   assert.equal(folded.querySelector('.reasoning-short')?.textContent, 'Line 1\nLine 2\nLine 3')
   const expand = folded.querySelector('.reasoning-expand')
-  assert.match(expand?.textContent || '', /show all \(5 lines\)/)
+  assert.match(expand?.textContent || '', /show all \(6 lines\)/)
   expand.click()
   assert.equal(folded.querySelector('.reasoning-full')?.style.display, '')
-  assert.match(folded.querySelector('.reasoning-full')?.textContent || '', /Line 5/)
+  assert.match(folded.querySelector('.reasoning-full')?.textContent || '', /Line 6/)
 })
 
 test('result.edits renders unified diffs inline on Edit/FileChange rows, and clicking a shortened row reveals the full argument', () => {

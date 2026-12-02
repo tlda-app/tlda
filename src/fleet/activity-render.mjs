@@ -24,7 +24,7 @@ import { isDelegationHelpCall } from '../../shared/activity-tool-classification.
 import { delegateHelpMarkdown } from '../../shared/spawn-model-validation.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { formatShellCommand } from './format-shell-command.mjs'
-import { foldsPast } from '../../shared/chat-fold.mjs'
+import { foldsPast, foldsPastText } from '../../shared/chat-fold.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
 import { log } from '../logger.ts'
 
@@ -624,7 +624,7 @@ export function renderTaskCallCard(call, ctx, { expanded = false, details = fals
     : `Current owner: ${task?.agent ? label(task.agent) : loading ? 'loading…' : 'unavailable'}`
   const text = call.body || (loading ? 'Loading the message…' : call.input.file ? 'Message unavailable.' : 'No message supplied.')
   const body = resolveInlineAttachments(text, call.attachments, ctx.renderMarkdown || (value => value))
-  const long = foldsPast(text.split('\n').length, 12) || text.length > 800
+  const long = foldsPastText(text, { lines: 12, chars: 800 })
   const folded = long && !expanded
   const detail = `${call.toolName}\n${JSON.stringify(call.input, null, 2)}${call.result ? `\n\n${call.result}` : ''}${call.taskId ? `\n\nTask: ${call.taskId}` : ''}`
   return `<div class="tool-line tool-pretty-result task-call-card" data-tool-name="${esc(call.toolName)}"${call.callId ? ` data-tool-id="${esc(call.callId)}"` : ''}>`
@@ -1498,7 +1498,7 @@ export function renderActivityGroup(group, ctx) {
       drawnTexts++
       const allLines = fullText.split('\n')
       const body = ctx.renderMarkdown ? ctx.renderMarkdown(esc(fullText)) : esc(fullText)
-      if (allLines.length <= 3 && fullText.length <= 240) {
+      if (!foldsPastText(fullText, { lines: 3, chars: 240 })) {
         return `<div class="activity-reasoning-block"><div class="reasoning-body">${body}</div></div>`
       }
       const previewText = allLines.length > 3 ? allLines.slice(0, 3).join('\n') : `${fullText.slice(0, 240)}…`
@@ -1530,8 +1530,7 @@ export function renderActivityGroup(group, ctx) {
       // single block balloon to ~26000px, whose massive reflow destabilized the
       // chat scroll. Long blocks scroll within their own box; markdown still
       // renders. renderMarkdown expects esc()'d input.
-      const allLines = fullText.split('\n')
-      const long = allLines.length > 12 || fullText.length > 800
+      const long = foldsPastText(fullText, { lines: 12, chars: 800 })
       const body = resolveInlineAttachments(fullText, t._inlineAttachments || [], ctx.renderMarkdown || (text => text), t)
       if (!fullText) return ''
       drawnTexts++
