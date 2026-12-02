@@ -34,6 +34,12 @@ export interface ClassroomPage { documentKey: string; file: string; width?: numb
   /** The page's published declaration, as page-info records it: a posted solution says `variant: 'solutions'` and names its source. */
   variant?: string; source?: { file?: string } }
 const params = () => new URLSearchParams(window.location.search)
+/** This page's address in the registration workspace, which links back here once registered. */
+const registrationHref = () => {
+  const url = new URL(window.location.href)
+  url.searchParams.set('workspace', 'classroom-register')
+  return url.href
+}
 const documentUrl = (page: ClassroomPage) => page.sourceUrl || `${STORE_HTTP}/docs/${encodeURIComponent(page.documentKey)}/${page.file.split('/').map(encodeURIComponent).join('/')}`
 const annotationVisibility = (shape: TLShape) => ['html-page', 'svg-page', 'doc-version', 'doc-clip', 'inline-doc'].includes(shape.type as string) || (shape.type as string).startsWith('fleet-') ? 'hidden' as const : 'inherit' as const
 // Testing's presentation chrome (SvgDocument): no page, main or share menus, no
@@ -215,6 +221,7 @@ export function ClassroomApp() {
       {page && ACTIVE_CONFIG.publicationUrl && !page.file.startsWith('received/') && !page.documentKey.startsWith('submission-')
         && <a href={new URL(page.file.replace(/^(?:app|_book)\//, ''), ACTIVE_CONFIG.publicationUrl).href}
           onClick={event => { event.currentTarget.hash = location.hash }}>Static</a>}
+      {!identity && <a href={registrationHref()}>Register for this class</a>}
       {!identity && <form className="classroom-credential" onSubmit={event => { event.preventDefault(); rememberClassroomToken(courseId, heldCredential.trim()); setHeldCredential(''); reload() }}>
         <label>Continue with your existing Classroom credential <input aria-label="Existing Classroom credential" type="password" value={heldCredential} onChange={event => setHeldCredential(event.target.value)} autoComplete="off" /></label>
         <button type="submit" disabled={!heldCredential.trim()}>Continue</button>

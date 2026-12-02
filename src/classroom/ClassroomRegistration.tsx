@@ -33,7 +33,16 @@ export function ClassroomRegistration() {
     window.location.replace(classUrl(project, remembered))
   }, [returning, project, remembered])
 
-  const continueUrl = registration && project ? classUrl(project, registration.enrollmentToken) : null
+  // Arriving from a page's Register link, the way back is that page: the same
+  // address without the registration workspace. The browser now holds the
+  // credential, so the page opens signed in.
+  const pageUrl = (() => {
+    if (!params.get('location')) return null
+    const url = new URL(window.location.href)
+    url.searchParams.delete('workspace')
+    return url.href
+  })()
+  const continueUrl = registration ? (project ? classUrl(project, registration.enrollmentToken) : pageUrl) : null
 
   const register = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -71,7 +80,7 @@ export function ClassroomRegistration() {
       <h2>Registration complete</h2>
       <p>This browser will remember you. The class link takes you straight in from now on.</p>
       <a className="classroomContinueLink" href={positronConnectUrl(registration.enrollmentToken)}>Connect Positron</a>
-      {continueUrl && <a className="classroomContinueLink" href={continueUrl}>Continue to class</a>}
+      {continueUrl && <a className="classroomContinueLink" href={continueUrl}>{project ? 'Continue to class' : 'Back to the page'}</a>}
     </section>}
   </main>
 }
