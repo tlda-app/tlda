@@ -161,6 +161,20 @@ export function normalizeBridgeInput(raw = {}) {
     const filePath = argsObj.file_path ?? argsObj.Path ?? argsObj.path ?? ''
     const oldString = argsObj.old_string ?? argsObj.Target ?? undefined
     const newString = argsObj.new_string ?? argsObj.Replacement ?? undefined
+    const isAgyEditFile = rawToolName === 'edit_file'
+    const normalizedEdits = Array.isArray(argsObj.Edits)
+      ? argsObj.Edits.map(entry => {
+        if (!entry || typeof entry !== 'object') return entry
+        const entryOld = entry.old_string ?? entry.Target ?? undefined
+        const entryNew = entry.new_string ?? entry.Replacement ?? undefined
+        return {
+          ...entry,
+          ...(entryOld !== undefined ? { old_string: entryOld } : {}),
+          ...(entryNew !== undefined ? { new_string: entryNew } : {}),
+          ...(isAgyEditFile && entry.replace_all === undefined ? { replace_all: true } : {}),
+        }
+      })
+      : undefined
     return {
       rawToolName,
       canonicalToolName: 'Edit',
@@ -170,6 +184,8 @@ export function normalizeBridgeInput(raw = {}) {
         file_path: String(filePath || ''),
         ...(oldString !== undefined ? { old_string: oldString } : {}),
         ...(newString !== undefined ? { new_string: newString } : {}),
+        ...(normalizedEdits !== undefined ? { edits: normalizedEdits } : {}),
+        ...(isAgyEditFile && argsObj.replace_all === undefined ? { replace_all: true } : {}),
       },
       cwd,
       sessionId,

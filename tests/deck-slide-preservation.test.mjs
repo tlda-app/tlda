@@ -6,6 +6,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { checkDeckSlidePreservation, isQmdDeck } from '../shared/deck-slide-preservation.mjs'
 import { decideDeckSlideEdit } from '../shared/deck-slide-hook.mjs'
+import { normalizeBridgeInput } from '../bin/lane-hook-bridge.mjs'
 import { modeFilePath } from '../shared/agent-mode.mjs'
 import { checkAgentDeckEdits } from '../server/lib/agent-slide-preservation.mjs'
 import { applyDeckOutline, parseDeckOutlineArgs, serializeMaterializedDeckOutline } from '../bin/tlda-deck-outline.mjs'
@@ -102,4 +103,103 @@ test('outline apply refuses before POST; authorized cuts carry approval_id throu
   await applyDeckOutline(options, { fetchImpl })
   assert.equal(payload.approval_id, 7)
   assert.doesNotMatch(payload.files[0].content, /## Experiments:/)
+})
+
+test('AGY edit_file supports capital Edits arrays, simultaneous pre-call targets, and default replace-all semantics', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-agy-edit-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const file = path.join(root, 'deck.qmd')
+  fs.writeFileSync(file, before)
+
+  // 1. Default replace-all on AGY edit_file allows uniform mechanical replacements
+  // ("Fix this plot." appears twice in `before`), while Claude Edit without replace_all still refuses.
+  const agySingle = decideDeckSlideEdit({
+    toolName: 'edit_file',
+    toolInput: { Path: file, Target: 'Fix this plot.', Replacement: 'Repaired plot.' },
+  })
+  assert.equal(agySingle.allow, true)
+
+  const claudeAmbiguous = decideDeckSlideEdit({
+    toolName: 'Edit',
+    toolInput: { file_path: file, old_string: 'Fix this plot.', new_string: 'Repaired plot.' },
+  })
+  assert.equal(claudeAmbiguous.allow, false)
+  assert.match(claudeAmbiguous.reason, /matches more than once/)
+
+  // 2. Capital Edits array on AGY edit_file allows multi-hunk safe edits and denies slide cuts.
+  const agyMultiSafe = decideDeckSlideEdit({
+    toolName: 'edit_file',
+    toolInput: {
+      Path: file,
+      Edits: [
+        { Target: 'Keep this plot.', Replacement: 'Updated first plot.' },
+        { Target: 'Fix this plot.', Replacement: 'Updated repeated plot.' },
+      ],
+    },
+  })
+  assert.equal(agyMultiSafe.allow, true)
+
+  const agyMultiCut = decideDeckSlideEdit({
+    toolName: 'edit_file',
+    toolInput: {
+      Path: file,
+      Edits: [
+        { Target: 'Keep this plot.', Replacement: 'Updated first plot.' },
+        { Target: observation, Replacement: '' },
+      ],
+    },
+  })
+  assert.equal(agyMultiCut.allow, false)
+  assert.match(agyMultiCut.reason, /observational-imagining-randomization/)
+
+  // 3. Simultaneous pre-call matching: edit 1 turns `Keep this plot.` into `Fix this plot.`,
+  //    and edit 2 targets `Fix this plot.` in the pre-call file — both succeed without chaining
+  //    edit 2 onto edit 1's replacement; overlapping targets fail closed.
+  const agySwap = decideDeckSlideEdit({
+    toolName: 'edit_file',
+    toolInput: {
+      Path: file,
+      Edits: [
+        { Target: 'Keep this plot.', Replacement: 'Fix this plot.' },
+        { Target: 'Fix this plot.', Replacement: 'Repaired plot.' },
+      ],
+    },
+  })
+  assert.equal(agySwap.allow, true)
+
+  const agyOverlap = decideDeckSlideEdit({
+    toolName: 'edit_file',
+    toolInput: {
+      Path: file,
+      Edits: [
+        { Target: 'Keep this', Replacement: 'Hold this' },
+        { Target: 'this plot.', Replacement: 'that plot.' },
+      ],
+    },
+  })
+  assert.equal(agyOverlap.allow, false)
+  assert.match(agyOverlap.reason, /overlap/)
+
+  // 4. lane-hook-bridge normalizes AGY edit_file Edits and replace_all for downstream hooks.
+  const bridgedMulti = normalizeBridgeInput({
+    tool_name: 'edit_file',
+    tool_input: {
+      Path: file,
+      Edits: [{ Target: 'Keep this plot.', Replacement: 'Updated.' }],
+    },
+  })
+  assert.equal(bridgedMulti.canonicalToolName, 'Edit')
+  assert.equal(bridgedMulti.toolInput.file_path, file)
+  assert.equal(bridgedMulti.toolInput.replace_all, true)
+  assert.deepEqual(bridgedMulti.toolInput.edits, [
+    { Target: 'Keep this plot.', Replacement: 'Updated.', old_string: 'Keep this plot.', new_string: 'Updated.', replace_all: true },
+  ])
+  assert.equal(decideDeckSlideEdit({ toolName: bridgedMulti.canonicalToolName, toolInput: bridgedMulti.toolInput }).allow, true)
+
+  const bridgedSingle = normalizeBridgeInput({
+    tool_name: 'edit_file',
+    tool_input: { Path: file, Target: 'Fix this plot.', Replacement: 'Repaired plot.' },
+  })
+  assert.equal(bridgedSingle.toolInput.replace_all, true)
+  assert.equal(decideDeckSlideEdit({ toolName: bridgedSingle.canonicalToolName, toolInput: bridgedSingle.toolInput }).allow, true)
 })
