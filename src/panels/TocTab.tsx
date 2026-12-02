@@ -40,6 +40,7 @@ import { FLEET_TOOL_DIMS, placeFleetShapeAtScreenPoint } from '../shapes/fleet-u
 import { getPref, setPref, subscribePref } from '../preferences'
 import { deckWritingShapeId, isDeckWritingShape } from '../loaders/deckWriting'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
+import { loadMultiTargetTocHeadings } from './multiTargetToc'
 import { computeRealLevelFolded } from './tocFoldPolicy'
 import { documentInView, foreignDocumentUnderCentre } from './tocDocumentInView'
 import {
@@ -332,28 +333,16 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
 
         const targets = doc.targets
         if (targets && targets.length > 1) {
-          let pageOffset = 0
-          const results = await Promise.all(targets.map(async (target) => {
-            const resp = await fetch(appendToken(`${documentBase(doc.projectName)}${target.name}-lookup.json`)).catch(() => null)
-            if (!resp?.ok) return { target, headings: [] as TocEntry[], pageOffset }
-            const data = await resp.json()
-            const targetHeadings = parseHeadings(data.lines, data.meta, { skipAppendixDivider: true })
-            for (const entry of targetHeadings) {
-              entry.entry = { ...entry.entry, page: entry.entry.page + pageOffset }
-            }
-            const result = { target, headings: targetHeadings, pageOffset }
-            pageOffset += target.pages
-            return result
-          }))
+          const merged = await loadMultiTargetTocHeadings(
+            targets,
+            async (target) => {
+              const resp = await fetch(appendToken(`${documentBase(doc.projectName)}${target.name}-lookup.json`)).catch(() => null)
+              if (!resp?.ok) return null
+              return resp.json()
+            },
+            (lines, meta) => parseHeadings(lines, meta, { skipAppendixDivider: true }),
+          )
           if (cancelled) return
-          const merged: TocEntry[] = []
-          for (const result of results) {
-            if (results.indexOf(result) > 0) {
-              const firstEntry = result.headings[0]?.entry || { page: result.pageOffset + 1, x: 0, y: 0, content: '' }
-              merged.push({ level: 'divider', title: result.target.title || result.target.name, line: -1, entry: firstEntry })
-            }
-            merged.push(...result.headings)
-          }
           setHeadings(merged)
           setCollapsed(computeRealLevelFolded(merged))
           return
