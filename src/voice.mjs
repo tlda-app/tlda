@@ -45,6 +45,8 @@ function setActiveTextarea(textarea) {
 function markVoiceResult() {
   _lastResultTime = Date.now()
   _voiceFrames.results += 1
+  _speechPendingSince = null
+  renderPendingSpeech()
 }
 // The bridge reports how long ago it last received browser audio. A report of
 // audio at least BRIDGE_AUDIO_ADVANCE_MS newer than the last counted one counts
@@ -527,6 +529,7 @@ function clearDeepgramAudioBacklog(reason) {
   stopDeepgramBacklogDrain()
   const { frames, bytes } = _deepgramAudioBacklog.clear()
   if (!frames) return
+  noteLostSpeech(bytes / PCM_BYTES_PER_SECOND, `queued speech discarded (${reason})`)
   vlog('discarded queued speech', {
     reason: reason || 'unspecified',
     frames,
@@ -1023,6 +1026,7 @@ function setMicInputLevel(level) {
     const audible = _recording && (_micAudible ? _micLevel >= 0.02 : _micLevel >= 0.035)
     if (audible !== _micAudible) {
       _micAudible = audible
+      if (audible) _speechPendingSince ??= Date.now()
       _voiceHealthLabel = audible && voiceCanReportRawAudioFlowing() ? 'speech detected' : liveLivenessLabel()
       if (_recording) showRecordingHud()
       else showHud('off', '#9370db')
@@ -1129,10 +1133,17 @@ function runVoiceLivenessWatchdog() {
   // change, so a stable state never repaints: the word can be wrong for at most a
   // second, and it cannot sit there lying while nothing happens to wake it.
   const word = voiceStatusLabel()
-  if (word !== _lastStatusWord) {
+  const now = Date.now()
+  if (_deepgramAudioBacklog.bytes > 0) _backlogSince ??= now
+  else _backlogSince = null
+  const cause = voiceCause(now)
+  if (cause && cause !== _lastLoggedCause) vlog('voice cause', { word, cause, details: voiceCauseDetails(now) })
+  _lastLoggedCause = cause
+  if (word !== _lastStatusWord || cause) {
     _lastStatusWord = word
     showRecordingHud()
   }
+  renderPendingSpeech(now)
 }
 
 function startVoiceLivenessWatchdog() {
@@ -1699,6 +1710,145 @@ function voiceStatusLabel() {
   return receivingRecently() ? 'speaking' : 'mic live'
 }
 
+// --- Why voice is not live, and what has been said but not written ---
+//
+// Skip, 2026-12-02: "I have asked for more info than just 'dead'", and "a line
+// of underscores or whatever" while speech waits for text. The status word
+// stays eight characters (voiceIndicatorState); under it a cause line says why
+// in words, with times, and a tap opens the details. Speech said but not yet
+// written shows under the composer as underscores that grow a second at a
+// time, and speech that was dropped stays there as "~N s not transcribed".
+const VOICE_EVENTS_MAX = 12
+const _voiceEvents = []
+let _trackEndedAt = null
+let _trackMutedAt = null
+let _bridgeClosedAt = null
+let _bridgeCloseCode = null
+let _backlogSince = null
+let _speechPendingSince = null
+let _lostSpeech = null
+let _voiceCauseExpanded = false
+let _lastLoggedCause = null
+const NOT_LIVE_WORDS = new Set(['mic dead', 'buffered', 'reconnecting', 'on pause'])
+
+function noteVoiceEvent(what) {
+  _voiceEvents.push({ at: Date.now(), what })
+  if (_voiceEvents.length > VOICE_EVENTS_MAX) _voiceEvents.shift()
+}
+
+function clockTime(ms) {
+  const d = new Date(ms)
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':')
+}
+
+function queuedSpeechSeconds() {
+  return _deepgramAudioBacklog.bytes / PCM_BYTES_PER_SECOND
+}
+
+// The cause of the current status word, in words; null when voice is live.
+function voiceCause(now = Date.now()) {
+  if (!_recording) return null
+  const word = voiceStatusLabel()
+  if (!NOT_LIVE_WORDS.has(word)) return null
+  if (word === 'on pause') return MIC_PAUSED_LABEL
+  if (_backend !== 'deepgram') return _voiceHealthLabel || word
+  const queued = queuedSpeechSeconds()
+  const queuedText = queued >= 0.5 ? `; ${Math.round(queued)} s of speech queued${_backlogSince ? ` since ${clockTime(_backlogSince)}` : ''}` : ''
+  if (word === 'mic dead') {
+    if (_deepgramHardFailure) return _deepgramHardFailure
+    const track = deepgramMicTrack(_deepgramStream)
+    if (!_deepgramStream || !track) {
+      return _trackEndedAt ? `mic track ended by the OS at ${clockTime(_trackEndedAt)}` : 'the microphone is not open'
+    }
+    if (track.readyState === 'ended') return `mic track ended${_trackEndedAt ? ` at ${clockTime(_trackEndedAt)}` : ''}`
+    if (track.muted) return `muted by the OS${_trackMutedAt ? ` since ${clockTime(_trackMutedAt)}` : ''}`
+    const silentFor = _lastMicFrameTime ? Math.round((now - _lastMicFrameTime) / 1000) : null
+    return `no audio from the mic${silentFor !== null ? ` for ${silentFor} s` : ''} (AudioContext ${_deepgramContext?.state || 'none'})`
+  }
+  if (!_deepgramRelayConnected) {
+    return `voice socket closed${_bridgeCloseCode != null ? ` (code ${_bridgeCloseCode})` : ''}${_bridgeClosedAt ? ` at ${clockTime(_bridgeClosedAt)}` : ''}; reconnecting${queuedText}`
+  }
+  if (word === 'buffered') {
+    if (deepgramWsBackpressured()) {
+      return `phone→server send buffer full: ${Math.round((_deepgramWs?.bufferedAmount || 0) / 1024)} KB not yet sent${queuedText}`
+    }
+    if (_deepgramReadyEpoch !== _speechEpoch) return `waiting for the recognizer to accept audio${queuedText}`
+    return `holding speech${queuedText}`
+  }
+  if (word === 'reconnecting') {
+    if (_micAudible && _lastResultTime) return `recognizer silent for ${Math.round((now - _lastResultTime) / 1000)} s while you speak`
+    return `recognizer ${_deepgramRecognizerStatus || 'not ready'}${queuedText}`
+  }
+  return null
+}
+
+function voiceCauseDetails(now = Date.now()) {
+  const track = deepgramMicTrack(_deepgramStream)
+  const lines = [
+    `mic: ${track?.label || _micTrackLabel || 'none'} · track ${track ? `${track.readyState}${track.muted ? ', muted' : ''}` : 'none'} · AudioContext ${_deepgramContext?.state || 'none'}`,
+    `socket: ${_deepgramRelayConnected ? 'open' : 'closed'} · recognizer ${_deepgramRecognizerStatus || 'none'} · queued ${queuedSpeechSeconds().toFixed(1)} s`,
+    ..._voiceEvents.slice(-8).map(event => `${clockTime(event.at)} ${event.what}`),
+  ]
+  return lines.join('\n')
+}
+
+// Speech said and not yet written, in seconds: what is queued here, or how long
+// he has been audibly talking with no text back, whichever is longer.
+function pendingSpeechSeconds(now = Date.now()) {
+  const untranscribed = _recording && _speechPendingSince ? (now - _speechPendingSince) / 1000 : 0
+  return Math.max(_recording ? queuedSpeechSeconds() : 0, untranscribed)
+}
+
+function noteLostSpeech(seconds, why) {
+  if (!(seconds > 0)) return
+  _lostSpeech = { seconds: (_lostSpeech?.seconds || 0) + seconds, why }
+  noteVoiceEvent(`~${Math.round(seconds)} s not transcribed (${why})`)
+  renderPendingSpeech()
+}
+
+function pendingSpeechText(now = Date.now()) {
+  if (_lostSpeech) return `~${Math.max(1, Math.round(_lostSpeech.seconds))} s not transcribed — ${_lostSpeech.why}`
+  const pending = pendingSpeechSeconds(now)
+  if (pending < 2) return null
+  const cause = voiceCause(now)
+  return `${'_'.repeat(Math.min(40, Math.round(pending)))} ${Math.round(pending)} s said, no text yet${cause ? ` — ${cause}` : ''}`
+}
+
+// Under the composer, never in it: the placeholder is not text he could send.
+function renderPendingSpeech(now = Date.now()) {
+  if (typeof document === 'undefined') return
+  const text = pendingSpeechText(now)
+  let el = document.getElementById('voice-pending')
+  if (!text || !_activeTextarea) {
+    if (el) el.remove()
+    return
+  }
+  if (!el) {
+    el = document.createElement('div')
+    el.id = 'voice-pending'
+    el.setAttribute('role', 'status')
+    Object.assign(el.style, {
+      position: 'fixed', zIndex: '2147483646', pointerEvents: 'none', font: '12px/1.3 ui-monospace, monospace',
+      color: '#c8956a', background: 'rgba(20,20,28,0.82)', padding: '1px 6px', borderRadius: '3px',
+      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+    })
+    document.body.appendChild(el)
+  }
+  const rect = _activeTextarea.getBoundingClientRect?.()
+  if (rect) {
+    el.style.left = `${Math.max(0, rect.left)}px`
+    el.style.top = `${Math.max(0, rect.bottom + 2)}px`
+    el.style.maxWidth = `${Math.max(120, rect.width)}px`
+  }
+  el.dataset.lost = _lostSpeech ? 'true' : 'false'
+  el.textContent = text
+}
+
+function clearLostSpeech() {
+  _lostSpeech = null
+  renderPendingSpeech()
+}
+
 function showRecordingHud() {
   const who = targetLabel() || 'nowhere'
   const mode = _mathMode ? ' [math]' : ''
@@ -1707,6 +1857,24 @@ function showRecordingHud() {
   const lead = `${word} -> `
   const mark = activeTargetKind() === 'terminal' ? terminalMark() : null
   showHud(mark ? [lead, mark, `${who}${mode}`] : `${lead}${who}${mode}`, '#c87070')
+  const cause = voiceCause()
+  if (!cause || !_hud) return
+  const row = document.createElement('div')
+  row.dataset.voiceCause = 'true'
+  row.setAttribute('role', 'button')
+  row.tabIndex = 0
+  row.title = voiceCauseDetails()
+  Object.assign(row.style, { fontSize: '0.85em', opacity: '0.9', whiteSpace: 'pre-wrap', textAlign: 'center', pointerEvents: 'auto', cursor: 'pointer' })
+  row.textContent = _voiceCauseExpanded ? `${cause}\n${voiceCauseDetails()}` : cause
+  const toggle = event => {
+    event.preventDefault()
+    event.stopPropagation()
+    _voiceCauseExpanded = !_voiceCauseExpanded
+    showRecordingHud()
+  }
+  row.addEventListener('click', toggle)
+  row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') toggle(event) })
+  _hud.appendChild(row)
 }
 
 function hideHud() {
@@ -3534,6 +3702,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
         // cannot tell whether it was a final. Interims are high-volume and repeat
         // themselves, so they keep the limiter.
         if (msg.is_final) vlog('DROPPED transcript (epoch mismatch)', record)
+        if (msg.is_final && record.lost) noteLostSpeech(Math.max(1, msg.text.split(/\s+/).length / 2.5), `"${msg.text.slice(0, 40)}" arrived after the message changed`)
         else vdiscard('epoch-mismatch-interim', 'DROPPED transcript (epoch mismatch)', record)
       }
       // utterance_end is a RELEASE SIGNAL, not a notification — it is one of only two
@@ -4121,6 +4290,9 @@ function connectDeepgramBridge(generation) {
       if (_deepgramWs !== relay) return
       _bridgeTransitions.closed({ code: event?.code, reason: event?.reason, wasClean: event?.wasClean, everOpened: openedAt !== null })
       _voiceTransitions.record('bridge', 'close')
+      _bridgeClosedAt = Date.now()
+      _bridgeCloseCode = typeof event?.code === 'number' ? event.code : null
+      noteVoiceEvent(`voice socket closed${_bridgeCloseCode != null ? ` (code ${_bridgeCloseCode})` : ''}`)
       _deepgramRelayConnected = false
       _deepgramWs = null
       // The backlog survives the close and replays on the next epoch_ready.
@@ -4203,6 +4375,7 @@ function pauseMicForTap(reason) {
   _deepgramHardFailure = null
   _voiceHealthLabel = MIC_PAUSED_LABEL
   vlog('mic paused until a tap', { reason })
+  noteVoiceEvent(`mic paused: ${reason}`)
   notifyVoiceInput()
   showRecordingHud()
 }
@@ -4211,6 +4384,7 @@ function resumeMicFromTap() {
   _micPausedForBackground = false
   _voiceHealthLabel = ''
   vlog('mic resumed by a tap')
+  noteVoiceEvent('mic resumed by a tap')
   startDeepgramMic()
   showRecordingHud()
 }
@@ -4304,6 +4478,7 @@ async function startDeepgramMic() {
     notifyVoiceInput()
   } catch (err) {
     micStartPhase('get-user-media-rejected', { error: err?.name || 'UnknownError' })
+    noteVoiceEvent(`mic request refused (${err?.name || 'UnknownError'})`)
     recordingTranscriptError('Transcription could not access the microphone; the recording is still available.')
     console.error('voice: deepgram mic access failed', err)
     const failure = await classifyMicFailure(err)
@@ -4328,6 +4503,8 @@ async function startDeepgramMic() {
   if (track) {
     track.onmute = () => {
       _voiceTransitions.record('track', 'mute')
+      _trackMutedAt = Date.now()
+      noteVoiceEvent(`mic track muted by the OS (${track.label || 'mic'})`)
       _micAudible = false
       _micLevel = 0
       vlog('mic track muted', { label: track.label || null, readyState: track.readyState || null })
@@ -4337,6 +4514,8 @@ async function startDeepgramMic() {
     }
     track.onunmute = () => {
       _voiceTransitions.record('track', 'unmute')
+      _trackMutedAt = null
+      noteVoiceEvent('mic track unmuted')
       _checkActiveVoiceInput?.()
       if (!_deepgramStream) return
       _lastMicFrameTime = Date.now()
@@ -4347,6 +4526,8 @@ async function startDeepgramMic() {
     }
     track.onended = () => {
       _voiceTransitions.record('track', 'ended')
+      _trackEndedAt = Date.now()
+      noteVoiceEvent(`mic track ended by the OS (${track.label || 'mic'}${typeof document !== 'undefined' && document.hidden ? ', page hidden' : ', page visible'})`)
       vlog('mic track ended — OS killed mic', { recording: _recording, backend: _backend })
       if (typeof document !== 'undefined' && document.hidden && _recording && _backend === 'deepgram') {
         pauseMicForTap('the OS ended the mic while the page was hidden')
@@ -4889,6 +5070,8 @@ function startRecording() {
 
 function stopRecording() {
   _micPausedForBackground = false
+  _speechPendingSince = null
+  _lostSpeech = null
   _voiceInputFallbackNote = null
   if (_recordingTranscripts.size) recordingTranscriptError('Voice transcription stopped before the sticky was wrapped.')
   _transcriptVoiceOwner = null
@@ -5002,6 +5185,8 @@ function sendCurrentText() {
     fadeHud(2000)
     return
   }
+  // The notice of untranscribed speech belonged to this message; it goes with it.
+  clearLostSpeech()
 
   if (!_activeTargetHandle?.submitCurrent) return
   if (!_activeTargetHandle.submitCurrent(text)) return
@@ -5335,6 +5520,14 @@ export const __test = {
   reconcileUpstream() { reconcileUpstream() },
   upstreamPaused() { return _dgUpstreamPaused },
   micPausedForTap() { return _micPausedForBackground },
+  cause() { return voiceCause() },
+  causeDetails() { return voiceCauseDetails() },
+  tick() { runVoiceLivenessWatchdog() },
+  pendingSpeechText() { return pendingSpeechText() },
+  queueSpeech(seconds) { _deepgramAudioBacklog.push(_speechEpoch, new Int16Array(Math.round(seconds * PCM_BYTES_PER_SECOND / 2)).buffer) },
+  discardQueuedSpeech(reason) { clearDeepgramAudioBacklog(reason) },
+  markVoiceResult() { markVoiceResult() },
+  startedTalkingAt(ms) { _speechPendingSince = ms },
   visibilityChange() { onVoiceVisibilityChange() },
   setSessionVoiceInput(id) { _sessionVoiceInput = id },
   resetForVoiceTest() {
@@ -5368,6 +5561,12 @@ export const __test = {
     _micPausedForBackground = false
     _voiceInputFallbackNote = null
     _sessionVoiceInput = ''
+    _voiceEvents.length = 0
+    _trackEndedAt = _trackMutedAt = _bridgeClosedAt = _bridgeCloseCode = _backlogSince = null
+    _speechPendingSince = null
+    _lostSpeech = null
+    _voiceCauseExpanded = false
+    _lastLoggedCause = null
     _lastMicFrameTime = 0
     _lastAudioChunkTime = 0
     _zeroPcmSince = null

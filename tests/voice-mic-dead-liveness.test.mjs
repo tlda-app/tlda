@@ -122,7 +122,11 @@ function parseVoiceLog(entries, prefix) {
     const entry = entries[i]
     const idx = entry.indexOf(prefix)
     if (idx === -1) continue
-    const jsonPart = entry.slice(idx + prefix.length).trim()
+    // The event's own line: its message is followed by its JSON or nothing,
+    // not a later line (such as \`voice cause\`) that quotes it.
+    const rest = entry.slice(idx + prefix.length)
+    if (rest && !/^\s*\{/.test(rest)) continue
+    const jsonPart = rest.trim()
     return jsonPart ? JSON.parse(jsonPart) : {}
   }
   return null
@@ -142,8 +146,9 @@ function attachTarget() {
   return textarea
 }
 
+// The status row alone: a cause line under it says why the word is what it is.
 function hudStatusText() {
-  return document.getElementById('voice-hud')?.textContent || ''
+  return document.querySelector('#voice-hud [data-voice-state]')?.textContent || ''
 }
 
 function hudVoiceState() {
