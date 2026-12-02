@@ -1176,13 +1176,13 @@ function DocumentPicker({
   // A collection's container IS its owner's index entry —
   // the owner project row is suppressed wherever the container renders, so
   // the book appears exactly once, folded or unfolded.
-  const initialPrimaries = (initialBookCollections || []).filter(c => c.primary).map(c => c.owner)
   const [bookCollections, setBookCollections] = useState<BookCollection[]>(() => initialBookCollections || [])
   const [bookCollectionErrors, setBookCollectionErrors] = useState<BookCollectionError[]>(() => initialBookCollectionErrors || [])
   const [bookCollectionsError, setBookCollectionsError] = useState<string | null>(() => initialBookCollectionsError ?? null)
   const [bookItemErrors, setBookItemErrors] = useState<Record<string, string>>({})
-  const [expandedBooks, setExpandedBooks] = useState<Set<string>>(() => new Set(initialPrimaries))
-  const primariesOpened = useRef(initialPrimaries.length > 0)
+  // Every book starts folded, the primary one too: the index opens on the
+  // book's row and the projects below it, and the reader unfolds the chapters.
+  const [expandedBooks, setExpandedBooks] = useState<Set<string>>(() => new Set())
   useEffect(() => {
     let active = true
     let pending = false
@@ -1195,14 +1195,6 @@ function DocumentPicker({
         setBookCollectionsError(null)
         setBookCollections(data.collections)
         setBookCollectionErrors(data.errors)
-        // The primary book opens itself: the reader asked for the book, not
-        // for the folded row. Once only, additive — an explicit fold after
-        // this stands, and a re-fetch never reopens what was folded.
-        if (!primariesOpened.current) {
-          primariesOpened.current = true
-          const primaries = data.collections.filter(c => c.primary).map(c => c.owner)
-          if (primaries.length) setExpandedBooks(prev => new Set([...prev, ...primaries]))
-        }
       })
       .catch(e => { if (active) setBookCollectionsError(e instanceof Error ? e.message : String(e)) })
       .finally(() => { pending = false })
@@ -1957,11 +1949,14 @@ function DocumentPicker({
         title={`Open ${displayTitle} as a continuous book (from ${owner}@${collection.manifestRev.slice(0, 8)})`}
       >
         <div className="project-index-name" style={depth ? { paddingLeft: 10 + depth * 18 } : undefined}>
-          <span
-            className="book-container-fold"
+          <button
+            type="button"
+            className="book-container-fold book-container-fold-button"
             onClick={(e) => { e.stopPropagation(); toggleBook(owner) }}
+            aria-expanded={expanded}
+            aria-label={expanded ? 'Fold chapters' : 'Unfold chapters'}
             title={expanded ? 'Fold chapters' : 'Unfold chapters'}
-          >{expanded ? '▾' : '▸'}</span>
+          >{expanded ? '▾' : '▸'}</button>
           {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
           <a href={`?project=${owner}`} onClick={e => e.preventDefault()}>{pickerTitle(owner, displayTitle)}</a>
           <span className="picker-date">{collection.members.length} chapters · {owner}</span>

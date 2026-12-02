@@ -102,10 +102,12 @@ function PanelSearch({
   )
 }
 
-export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
+export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref }: {
   documentTab: (query: string) => ReactNode
   projectTab?: (query: string) => ReactNode
   prefsTab: (query: string) => ReactNode
+  /** The app's index page, linked at the head of the tabs; absent, no link. */
+  indexHref?: string
 }) {
   const doc = useContext(ProjectContext)
   const isHtml = HTML_PAGE_FORMATS.has(doc?.format || '')
@@ -247,6 +249,9 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
         onTouchEnd={stopEventPropagation}
       >
         <div className="doc-panel-tabs">
+          {indexHref && <a className="doc-panel-tab doc-panel-tab--index" href={indexHref} title="All projects">
+            Index
+          </a>}
           <button className={`doc-panel-tab ${tab === 'document' ? 'active' : ''}`} onClick={() => setTab('document')}>
             Document
           </button>

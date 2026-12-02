@@ -362,6 +362,13 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
   border-bottom-color: rgba(0, 0, 0, 0.3);
 }
 
+/* Index — a link home to the app's index page, not a tab of this panel. */
+.doc-panel-tab--index {
+  flex: 0 0 auto;
+  padding-inline: 8px;
+  text-decoration: none;
+}
+
 /* Gear tab — narrower, icon-only */
 .doc-panel-tab--gear {
   flex: 0 0 32px;

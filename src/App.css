@@ -1010,6 +1010,49 @@ body:has(.index-chat-maximized.index-chat-phone) #voice-hud {
   vertical-align: middle;
 }
 
+/* The book's fold is its own touch target beside the row that opens the
+   book: 44px square, the size a finger needs, so a tap meant for the fold
+   cannot open the book instead. */
+.book-container-fold-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: 0 4px 0 -10px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 26px;
+  line-height: 1;
+  touch-action: manipulation;
+}
+
+@media (hover: hover) {
+  .book-container-fold-button:hover {
+    background: rgba(127, 127, 127, 0.15);
+  }
+}
+
+/* The fold sits beside the book's title and its lines, not above them. */
+.book-container-row .project-index-name {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+
+.book-container-row .project-index-name > * {
+  grid-column: 2;
+}
+
+.book-container-row .project-index-name > .book-container-fold {
+  grid-column: 1;
+  grid-row: 1 / span 4;
+}
+
 .book-child-row .project-index-name {
   padding-left: 28px;
 }
