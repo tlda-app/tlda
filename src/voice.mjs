@@ -46,7 +46,6 @@ function setActiveTextarea(textarea) {
 function markVoiceResult() {
   _lastResultTime = Date.now()
   _voiceFrames.results += 1
-  _speechPendingSince = null
   renderPendingSpeech()
 }
 // The bridge reports how long ago it last received browser audio. A report of
@@ -1731,7 +1730,6 @@ let _trackMutedAt = null
 let _bridgeClosedAt = null
 let _bridgeCloseCode = null
 let _backlogSince = null
-let _speechPendingSince = null
 let _lostSpeech = null
 let _voiceCauseExpanded = false
 let _lastLoggedCause = null
@@ -1799,13 +1797,6 @@ function voiceCauseDetails(now = Date.now()) {
   return lines.join('\n')
 }
 
-// Speech said and not yet written, in seconds: what is queued here, or how long
-// he has been audibly talking with no text back, whichever is longer.
-function pendingSpeechSeconds(now = Date.now()) {
-  const untranscribed = _recording && _speechPendingSince ? (now - _speechPendingSince) / 1000 : 0
-  return Math.max(_recording ? queuedSpeechSeconds() : 0, untranscribed)
-}
-
 // About how long it takes to say `text`, for a loss given in words.
 function spokenSeconds(text) {
   return Math.max(1, String(text || '').trim().split(/\s+/).filter(Boolean).length / 2.5)
@@ -1829,12 +1820,17 @@ const PENDING_MARK_AFTER_S = 3
 let _pendingMarkActive = false
 
 // Skip, 2026-12-02: "it only works if it's in the text field, where the text
-// should go." While speech waits for text, the interim slot (where the words
-// will land, and which the arriving transcript replaces) holds a mark a block
-// per second, up to twelve. It is never sent (stripPendingSpeechMark) and goes
+// should go." While captured speech waits to be sent, the interim slot (where
+// the words will land, and which the arriving transcript replaces) holds a
+// mark a block per second of queued speech, up to twelve. It is never sent (stripPendingSpeechMark) and goes
 // when text arrives or the utterance closes.
-function syncPendingMarker(now = Date.now()) {
-  const owed = _recording && _backend === 'deepgram' && _state === 'speech' ? pendingSpeechSeconds(now) : 0
+// Only speech captured here and not yet sent counts: a delay that is certainly
+// real. Neither the mic level nor the recognizer's speech_started does; noise
+// (running water, 2026-12-02 08:45) moves both and never produces words or an
+// utterance end, so a mark started from them crept and never cleared. A
+// recognizer that is silent while he speaks is named in the cause line.
+function syncPendingMarker() {
+  const owed = _recording && _backend === 'deepgram' && _state === 'speech' ? queuedSpeechSeconds() : 0
   const isMark = text => !!text && /^▁+$/.test(text)
   if (_pendingMarkActive && !isMark(_interim)) _pendingMarkActive = false
   if (owed >= PENDING_MARK_AFTER_S && (!_interim || _pendingMarkActive)) {
@@ -3776,15 +3772,10 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       // that happens to be a suffix of the last one — from being swallowed.
       releaseSubmittedCarry('speech started')
       vlog('speech started')
-      // The recognizer heard him; text is owed from here until a result.
-      _speechPendingSince ??= Date.now()
       return
     }
 
     if (msg.type === 'utterance_end') {
-      // The utterance closed; a pending mark with no text was noise, not speech.
-      _speechPendingSince = null
-      syncPendingMarker()
       _dgIgnoreUntilUtteranceEnd = false
       _dgIgnoredSubmittedText = null
       // THE CARRY IS DELIBERATELY NOT RELEASED HERE, and this line is the bug
@@ -5092,7 +5083,6 @@ function startRecording() {
 
 function stopRecording() {
   _micPausedForBackground = false
-  _speechPendingSince = null
   _lostSpeech = null
   _voiceInputFallbackNote = null
   if (_recordingTranscripts.size) recordingTranscriptError('Voice transcription stopped before the sticky was wrapped.')
@@ -5551,7 +5541,6 @@ export const __test = {
   queueSpeech(seconds) { _deepgramAudioBacklog.push(_speechEpoch, new Int16Array(Math.round(seconds * PCM_BYTES_PER_SECOND / 2)).buffer) },
   discardQueuedSpeech(reason) { clearDeepgramAudioBacklog(reason) },
   markVoiceResult() { markVoiceResult() },
-  startedTalkingAt(ms) { _speechPendingSince = ms },
   pendingMarkActive() { return _pendingMarkActive },
   visibilityChange() { onVoiceVisibilityChange() },
   setSessionVoiceInput(id) { _sessionVoiceInput = id },
@@ -5588,7 +5577,6 @@ export const __test = {
     _sessionVoiceInput = ''
     _voiceEvents.length = 0
     _trackEndedAt = _trackMutedAt = _bridgeClosedAt = _bridgeCloseCode = _backlogSince = null
-    _speechPendingSince = null
     _lostSpeech = null
     _voiceCauseExpanded = false
     _lastLoggedCause = null

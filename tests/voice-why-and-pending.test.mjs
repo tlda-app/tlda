@@ -144,26 +144,38 @@ function recordingWithRelay() {
   __test.setRelaySocket({ readyState: 1, bufferedAmount: 0, send() {} })
 }
 
-test('speech owed text shows as a mark where the text will land, in the composer, and is never sent', async () => {
+test('speech queued and not yet sent shows as a mark where the text will land, in the composer, and is never sent', async () => {
   recordingWithRelay()
   const textarea = document.querySelector('textarea:last-of-type')
   const epoch = __test.state().speechEpoch
   __test.deepgramMessage({ type: 'transcript', epoch, text: 'so the point is', is_final: true })
   assert.equal(textarea.value, 'so the point is')
-  __test.startedTalkingAt(Date.now() - 2_000)
+  __test.queueSpeech(2)
   __test.tick()
-  assert.equal(textarea.value, 'so the point is', 'a normal gap shows nothing')
-  __test.startedTalkingAt(Date.now() - 5_000)
+  assert.equal(textarea.value, 'so the point is', 'a short queue shows nothing')
+  __test.queueSpeech(3)
   __test.tick()
   assert.match(textarea.value, /^so the point is ?▁{5}$/)
-  __test.startedTalkingAt(Date.now() - 9_000)
+  __test.queueSpeech(4)
   __test.tick()
-  assert.match(textarea.value, /▁{9}$/, 'a block per second')
+  assert.match(textarea.value, /▁{9}$/, 'a block per second queued')
   assert.equal(voice.stripPendingSpeechMark(textarea.value).trim(), 'so the point is', 'a send never carries the mark')
   __test.deepgramMessage({ type: 'transcript', epoch, text: 'that it works', is_final: false })
   assert.doesNotMatch(textarea.value, /▁/, 'the text replaces the mark where it stood')
   assert.match(textarea.value, /^so the point is that/, 'the new words begin where the mark was')
   assert.equal(document.getElementById('voice-pending'), null, 'nothing outside the text field')
+  __test.resetForVoiceTest()
+})
+
+test('speech heard with nothing queued never marks the composer: noise moves the mic and the recognizer but makes no words', async () => {
+  recordingWithRelay()
+  const textarea = document.querySelector('textarea:last-of-type')
+  const epoch = __test.state().speechEpoch
+  __test.deepgramMessage({ type: 'transcript', epoch, text: 'so the point is', is_final: true })
+  __test.deepgramMessage({ type: 'speech_started', epoch })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  __test.tick()
+  assert.equal(textarea.value, 'so the point is')
   __test.resetForVoiceTest()
 })
 
