@@ -20,6 +20,11 @@ export class ClassroomPageShapeUtil extends BaseBoxShapeUtil<any> {
   override canEdit = () => false
   override canResize = () => false
   override canBind = () => false
+  // The reader holds one page, and only its frame can report a deck's strip.
+  // Culled, the frame unmounts: a deck reopened on a later slide restores its
+  // camera down the strip while the page loads at one slide's size, so the
+  // page was out of view, never mounted, never reported, and stayed blank.
+  override canCull = () => false
   component(shape: ClassroomPageShape) { return <ClassroomPage shape={shape} /> }
   getIndicatorPath(shape: ClassroomPageShape) { const path = new Path2D(); path.rect(0, 0, shape.props.w, shape.props.h); return path }
   indicator(shape: ClassroomPageShape) { return <rect width={shape.props.w} height={shape.props.h} /> }
