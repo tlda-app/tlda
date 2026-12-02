@@ -1,3 +1,12 @@
+// Filter grammar TOKEN forbids whitespace and `& | ! ( )` (see
+// server/lib/fleet-store.mjs and shared/fleet-labels.mjs). AGY `invoke_subagent`
+// Role values are multi-word job titles (e.g. "Codebase Researcher"), so
+// normalize child_name into a valid token before allocating `${parent}:${child}`.
+export function sanitizeNativeSubagentNamePart(raw) {
+  const cleaned = String(raw ?? '').trim().replace(/[\s&|!()]+/g, '-').replace(/^-+|-+$/g, '')
+  return cleaned || 'subagent'
+}
+
 // Pending native-subagent notifications for a parent agent, each joined with
 // the native agent id its daemon routes it to. Read by the hook endpoint and
 // by GET /api/fleet/native-subagent-notifications/:parentAgentId.

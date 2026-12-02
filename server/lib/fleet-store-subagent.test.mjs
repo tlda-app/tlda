@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { FleetStore } from './fleet-store.mjs'
+import { sanitizeNativeSubagentNamePart } from './native-subagent-notifications.mjs'
 import { convertChatEvent } from '../../src/fleet/convert-chat-event.mjs'
 import { daemonRoute } from '../../daemon/delivery-policy.mjs'
 
@@ -132,5 +133,52 @@ test('native notices clear only for fetched, read event IDs; later unread notice
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sanitizeNativeSubagentNamePart turns multi-word AGY roles into filter-valid friendly names', async t => {
+  const store = new FleetStore(':memory:', { taskDoc: false })
+  t.after(() => store.close())
+  const now = '2026-12-02T22:16:01.000Z'
+  await store.upsertAgent({ id: 'fleet:parent', friendly_name: 'app-pm-vii', labels: [], registered_at: now, last_seen: now })
+
+  // Counterfactual: unsanitized AGY Role with spaces is rejected by FleetStore's filter-grammar check.
+  assert.throws(
+    () => store.upsertAgent({
+      id: 'fleet:rawchild',
+      parent_agent_id: 'fleet:parent',
+      friendly_name: 'app-pm-vii:Native Vis Verifier',
+      labels: [],
+      registered_at: now,
+      last_seen: now,
+      metadata: { native_subagent: true },
+    }),
+    /Label rejected:.*filter grammar/,
+  )
+
+  const cases = [
+    ['Native Vis Verifier', 'Native-Vis-Verifier'],
+    ['Codebase Researcher (read-only) & QA', 'Codebase-Researcher-read-only-QA'],
+    ['Explore', 'Explore'],
+    ['   & | ! ()  ', 'subagent'],
+    ['', 'subagent'],
+    [null, 'subagent'],
+  ]
+  for (const [idx, [raw, expectedPart]] of cases.entries()) {
+    const part = sanitizeNativeSubagentNamePart(raw)
+    assert.equal(part, expectedPart)
+    const id = `fleet:child-${idx}`
+    const requested = `app-pm-vii:${part}`
+    const assigned = store.allocateFreshFriendlyName(requested, { excludeId: id })
+    await store.upsertAgent({
+      id,
+      parent_agent_id: 'fleet:parent',
+      friendly_name: assigned,
+      labels: [],
+      registered_at: now,
+      last_seen: now,
+      metadata: { native_subagent: true },
+    })
+    assert.equal(store.getAgent(id).friendly_name, assigned)
   }
 })

@@ -208,7 +208,7 @@ import { createMintProgressNotice } from './lib/mint-owner-notice.mjs'
 import { createViewingPresence } from './lib/viewing-presence.mjs'
 import { createPresenceContext } from './lib/presence-context.mjs'
 import { createAgentHookHandler, PRESENCE_HOOK_EVENTS, PRESENCE_FORCED_HOOK_EVENTS } from './lib/agent-hook.mjs'
-import { pendingNativeSubagentNotifications } from './lib/native-subagent-notifications.mjs'
+import { pendingNativeSubagentNotifications, sanitizeNativeSubagentNamePart } from './lib/native-subagent-notifications.mjs'
 import { resolveSpawnMachine, mintableProjects, SPAWN_MACHINE_PREF_KEY } from './lib/spawn-routing.mjs'
 import { admitNeverJoinedVerdict, notifyOwningDaemonOfFailure } from './lib/never-joined-admission.mjs'
 import { announceDeadIdentityLogin, deadIdentityRefusal } from './lib/dead-identity-login.mjs'
@@ -9367,7 +9367,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (!parent || parent.dead) { error(`subagent parent "${parentAgentId}" is not live`); return }
 
     const childAgentId = mintFleetId()
-    const childPart = String(msg.child_name || 'subagent').trim() || 'subagent'
+    const childPart = sanitizeNativeSubagentNamePart(msg.child_name)
     const requestedName = `${parent.friendly_name || parent.id}:${childPart}`
     let assignedName
     try {
@@ -9390,7 +9390,12 @@ async function dispatchFleetWsMessage(ws, msg) {
       is_manager: false,
       metadata: { native_subagent: true },
     }
-    await fleetStore.upsertAgent(child)
+    try {
+      await fleetStore.upsertAgent(child)
+    } catch (e) {
+      error(e)
+      return
+    }
     // A native subagent is minted here rather than through a shell reservation,
     // so this is its mint and this is where its subscription is written. The
     // call that used to be here named a method deleted on 7/28 and, being an
