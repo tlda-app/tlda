@@ -1,4 +1,5 @@
 import { ReaderLoadingScreen } from './ReaderLoadingScreen'
+import { LeanLinkNumbers } from './LeanLinkNumbers'
 import { PAGE_SVG } from './pageSvg'
 import { useMemo, useEffect, useRef, useState, useCallback, useContext, createContext, useSyncExternalStore, Component } from 'react'
 import type { ReactNode, ErrorInfo } from 'react'
@@ -946,6 +947,8 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
         // said presentation keeps normal chrome while the code removed it.
         HelperButtons: () => <PenHelperButtons format={document.format} />,
         InFrontOfTheCanvas: () => chrome,
+        // Paper ⇄ Lean pair numbers, on the canvas with the highlights they mark.
+        OnTheCanvas: LeanLinkNumbers,
       }
     },
     [document, projectName]
