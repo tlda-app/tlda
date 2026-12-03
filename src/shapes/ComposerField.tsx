@@ -47,7 +47,7 @@ export function composerInputMode(isTouchDevice: boolean, recording: boolean): '
   return isTouchDevice && recording ? 'none' : undefined
 }
 
-const composerHadContent = new WeakMap<HTMLTextAreaElement, boolean>()
+const composerCachedMaxHeight = new WeakMap<HTMLTextAreaElement, number>()
 
 export function resolveComposerMaxHeight(
   ta: HTMLTextAreaElement,
@@ -62,10 +62,15 @@ export function resolveComposerMaxHeight(
   }
   const inlineMax = parseFloat(ta.style?.maxHeight || '')
   if (Number.isFinite(inlineMax) && inlineMax > 0) return inlineMax
+  const cached = composerCachedMaxHeight.get(ta)
+  if (cached !== undefined) return cached
   const view = ta.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null)
   if (view && typeof view.getComputedStyle === 'function') {
     const computedMax = parseFloat(view.getComputedStyle(ta).maxHeight || '')
-    if (Number.isFinite(computedMax) && computedMax > 0) return computedMax
+    if (Number.isFinite(computedMax) && computedMax > 0) {
+      composerCachedMaxHeight.set(ta, computedMax)
+      return computedMax
+    }
   }
   return 200
 }
@@ -76,16 +81,20 @@ export function resolveComposerMaxHeight(
 export function syncComposerOverflow(
   ta: HTMLTextAreaElement | null | undefined,
   configuredMaxHeight?: number | string,
+  observedBorderHeight?: number,
 ): 'hidden' | 'auto' {
   if (!ta) return 'hidden'
-  if (ta.value.length > 0) {
-    composerHadContent.set(ta, true)
-  } else if (composerHadContent.get(ta)) {
+  // An empty textarea never overflows; skipping layout reads avoids forced
+  // synchronous layout across every mounted empty composer on mount/resize.
+  if (ta.value.length === 0) {
     if (ta.style.overflowY !== 'hidden') ta.style.overflowY = 'hidden'
     return 'hidden'
   }
   const maxH = resolveComposerMaxHeight(ta, configuredMaxHeight)
-  const belowMaxBox = ta.offsetHeight > 0 && ta.offsetHeight < maxH - 1
+  const boxH = typeof observedBorderHeight === 'number' && observedBorderHeight > 0
+    ? observedBorderHeight
+    : ta.offsetHeight
+  const belowMaxBox = boxH > 0 && boxH < maxH - 1
   const next: 'hidden' | 'auto' = !belowMaxBox && ta.scrollHeight > maxH + 2 ? 'auto' : 'hidden'
   if (ta.style.overflowY !== next) {
     ta.style.overflowY = next
@@ -173,8 +182,15 @@ export function ComposerField({
       (typeof ResizeObserver !== 'undefined' ? ResizeObserver : undefined)
     let observer: ResizeObserver | null = null
     if (typeof Observer === 'function') {
-      observer = new Observer(() => {
-        syncComposerOverflow(textarea, style?.maxHeight)
+      observer = new Observer((entries) => {
+        if (textarea.value.length === 0) {
+          if (textarea.style.overflowY !== 'hidden') textarea.style.overflowY = 'hidden'
+          return
+        }
+        const entry = entries?.[0]
+        const borderBox = entry?.borderBoxSize
+        const observedH = Array.isArray(borderBox) ? borderBox[0]?.blockSize : undefined
+        syncComposerOverflow(textarea, style?.maxHeight, observedH)
       })
       observer.observe(textarea)
     }
@@ -256,10 +272,10 @@ export function ComposerField({
 
   /** Persist what is in the field right now. Called from every path that changes
    *  `.value`, including the ones that bypass the input event (Escape, history). */
-  const recordDraft = (ta: HTMLTextAreaElement) => {
+  const recordDraft = (ta: HTMLTextAreaElement, skipOverflowSync = false) => {
     draftGeneration.current++
     if (draftKey) saveComposerDraft(draftKey, ta.value)
-    syncComposerOverflow(ta, style?.maxHeight)
+    if (!skipOverflowSync) syncComposerOverflow(ta, style?.maxHeight)
   }
 
   const submitCurrent = (submittedText?: string) => {
@@ -510,7 +526,7 @@ export function ComposerField({
           }
         }
       }}
-      onInput={(e) => { syncComposerOverflow(e.currentTarget, style?.maxHeight); recordDraft(e.currentTarget); onKeyActivity?.() }}
+      onInput={(e) => { recordDraft(e.currentTarget, true); onKeyActivity?.() }}
       onPointerDown={(e) => {
         stopEventPropagation(e)
         // Register this field as the voice target — dictated text appends here and

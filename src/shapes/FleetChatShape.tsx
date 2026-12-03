@@ -205,7 +205,7 @@ const ANCHORED_OVERSCAN_PX = 800
 // How often the paint probe may measure. It reads the DOM, so it is throttled
 // rather than run per render: a burst of arrivals must not turn the detector
 // into its own performance complaint.
-const ANCHORED_PAINT_PROBE_MS = 2_000
+const ANCHORED_PAINT_PROBE_MS = 5_000
 
 // How long after a press a row's growth counts as the reader's doing: long
 // enough for a click to expand a card and its contents to lay out.
@@ -4023,6 +4023,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // on screen.
   const paintProbeAtRef = useRef(0)
   useLayoutEffect(() => {
+    if (typeof document !== 'undefined' && document.hidden) return
     const el = scrollerRef.current
     if (!el || itemKeys.length === 0) return
     const now = Date.now()
@@ -4051,7 +4052,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       lastEventId: getLastEventId(),
       filterKey: resetKey,
     })
-  })
+  }, [itemKeySignature, heightVersion, viewportHeight, resetKey, persistKey])
 
   const effectiveWindowTop = Math.min(modelTopRef.current, Math.max(0, geometry.total - viewportHeight))
   const visibleStart = Math.max(0, effectiveWindowTop - ANCHORED_OVERSCAN_PX)

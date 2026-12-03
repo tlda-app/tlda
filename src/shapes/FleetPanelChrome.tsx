@@ -7,6 +7,35 @@ import { selectFleetShapeForLayout } from './fleet-utils'
 
 export type PanelMaximizeControl = { maximized: boolean; toggle: () => void }
 
+// Batch all HUD panel chrome measures into one shared animation frame: every
+// queued panel runs its DOM/style reads first, then every panel runs its DOM
+// writes. Interleaving reads and writes across N mounted panels forced up to
+// 3*N synchronous layouts per frame during canvas pans in Skip's profiles.
+type ChromeFrameJob = { read: () => void; write: () => void }
+const pendingChromeJobs = new Set<ChromeFrameJob>()
+let chromeFrameId: number | null = null
+
+function flushChromeFrame() {
+  chromeFrameId = null
+  const jobs = [...pendingChromeJobs]
+  pendingChromeJobs.clear()
+  for (const job of jobs) job.read()
+  for (const job of jobs) job.write()
+}
+
+function enqueueChromeJob(job: ChromeFrameJob) {
+  pendingChromeJobs.add(job)
+  if (chromeFrameId === null) chromeFrameId = requestAnimationFrame(flushChromeFrame)
+}
+
+function cancelChromeJob(job: ChromeFrameJob) {
+  pendingChromeJobs.delete(job)
+  if (pendingChromeJobs.size === 0 && chromeFrameId !== null) {
+    cancelAnimationFrame(chromeFrameId)
+    chromeFrameId = null
+  }
+}
+
 type FleetPanelButtonGroupProps = {
   editor: Editor
   shape: TLShape
@@ -90,111 +119,138 @@ function useHudPanelChrome(editor: Editor) {
     if (!owner) return
     const ancestors: HTMLElement[] = []
     for (let el = anchor.parentElement; el && el !== host; el = el.parentElement) ancestors.push(el)
-    let disposed = false, queued = false, contextQueued = true
+    let disposed = false, contextQueued = true
     let mirroredSource: Animation | undefined, mirror: Animation | undefined
     const copiedProperties = new Map<string, string>()
-    const write = (name: string, value: string) => {
+    const writeProp = (name: string, value: string) => {
       if (strip.style.getPropertyValue(name) !== value) strip.style.setProperty(name, value)
     }
-    // The owner's custom properties change only with an attribute on it or its
-    // ancestry, the document's class or theme, or a media query (resize), so
-    // only those copy them again. Copying every property on every pointer,
-    // scroll and geometry update was 7% of the samples taken during canvas
-    // pans in Skip's profile.
-    const scheduleContext = () => {
-      contextQueued = true
-      schedule()
+    type ChromeSnapshot = {
+      contextClass: string
+      layout: string
+      copiedVars: Array<[string, string]> | null
+      ownerFont: string | null
+      ownerColor: string | null
+      width: string
+      height: string
+      rect: DOMRect
+      display: string
+      visibility: string
+      rendered: boolean
+      alpha: number
+      transition: Animation | undefined
+      effect: KeyframeEffect | undefined
+      frames: Array<Keyframe & { opacity: number }> | undefined
+      targetAlpha: number
+      interactive: boolean
+      sx: number
+      sy: number
     }
-    // At most one measure per frame, run before that frame's paint. Pointer,
-    // focus, scroll, resize, intersection and transition events each scheduled
-    // a microtask measure, so several events between two frames forced several
-    // layouts, each after the previous measure's writes: in Skip's browser
-    // profiles this measure was a top-3 main-thread hot spot. A frame callback
-    // still positions the strip in the same frame the browser paints.
-    const schedule = () => {
-      if (disposed || queued) return
-      queued = true
-      const run = () => {
-        queued = false
-        if (!disposed) measure()
-      }
-      requestAnimationFrame(run)
-    }
-    const measure = () => {
+    let snapshot: ChromeSnapshot | null = null
+    const read = () => {
+      if (disposed) { snapshot = null; return }
       const contextClass = `${owner.className}${anchor.closest('.fleet-drag-mode') ? ' fleet-drag-mode' : ''} fleet-hud-chrome-context`
-      if (context.className !== contextClass) context.className = contextClass
       const layout = owner.dataset.fleetLayout || ''
-      if (context.dataset.fleetLayout !== layout) context.dataset.fleetLayout = layout
+      let copiedVars: Array<[string, string]> | null = null
+      let ownerFont: string | null = null
+      let ownerColor: string | null = null
       if (contextQueued) {
         contextQueued = false
         const ownerStyle = getComputedStyle(owner)
+        copiedVars = []
         for (const name of Array.from(ownerStyle)) {
           if (!name.startsWith('--')) continue
           const value = ownerStyle.getPropertyValue(name)
           if (copiedProperties.get(name) === value) continue
           copiedProperties.set(name, value)
-          context.style.setProperty(name, value)
+          copiedVars.push([name, value])
         }
-        if (context.style.font !== ownerStyle.font) context.style.font = ownerStyle.font
-        if (context.style.color !== ownerStyle.color) context.style.color = ownerStyle.color
+        ownerFont = ownerStyle.font
+        ownerColor = ownerStyle.color
       }
-      // The sole button tree supplies the inert anchor's intrinsic dimensions.
+      // Perform all layout/style reads before any DOM writes to avoid thrashing.
       const width = `${strip.offsetWidth}px`, height = `${strip.offsetHeight}px`
-      if (anchor.style.width !== width) anchor.style.width = width
-      if (anchor.style.height !== height) anchor.style.height = height
       const style = getComputedStyle(anchor), rect = anchor.getBoundingClientRect()
-      write('left', `${rect.left}px`)
-      write('top', `${rect.top}px`)
-      write('display', style.display)
       let parentAlpha = 1, sourceVisible = true
-      // Include the HUD and its outer wrappers, whose effects no longer apply
-      // to the portaled buttons. An explicit child visibility cannot unhide HUD.
       for (const el of ancestors) {
         const ancestorStyle = getComputedStyle(el)
         parentAlpha *= Number(ancestorStyle.opacity || 1)
         if (ancestorStyle.display === 'none' || ancestorStyle.visibility === 'hidden' || ancestorStyle.visibility === 'collapse') sourceVisible = false
       }
       const rendered = sourceVisible && anchor.getClientRects().length > 0 && getComputedStyle(host).visibility !== 'hidden'
-      write('visibility', rendered ? style.visibility : 'hidden')
       const alpha = Number(style.opacity || 1) * parentAlpha
-      // The source strip owns the CSS fade. Mirror its actual transition in the
-      // browser animation engine, rather than sampling computed opacity every
-      // frame. HUD ancestor alpha is static between style/interaction events.
       const transition = anchor.getAnimations?.().find(animation =>
         'transitionProperty' in animation && animation.transitionProperty === 'opacity'
         && animation.playState !== 'finished')
       const effect = transition?.effect as KeyframeEffect | undefined
       const frames = effect?.getKeyframes().map(frame => ({ ...frame, opacity: Number(frame.opacity) * parentAlpha }))
       const targetAlpha = frames?.length ? Number(frames[frames.length - 1].opacity) : alpha
-      write('opacity', String(targetAlpha))
-      if (transition && effect && frames) {
-        if (mirroredSource !== transition) {
+      const interactive = rendered && style.visibility !== 'hidden' && !anchor.closest('[inert]')
+        && (alpha > 0.01 || Boolean(transition && targetAlpha > 0.01))
+      const anchorW = anchor.offsetWidth, anchorH = anchor.offsetHeight
+      const sx = anchorW ? rect.width / anchorW : 1
+      const sy = anchorH ? rect.height / anchorH : 1
+      snapshot = {
+        contextClass, layout, copiedVars, ownerFont, ownerColor, width, height, rect,
+        display: style.display, visibility: style.visibility, rendered, alpha,
+        transition, effect, frames, targetAlpha, interactive, sx, sy,
+      }
+    }
+    const write = () => {
+      if (disposed || !snapshot) return
+      const s = snapshot
+      snapshot = null
+      if (context.className !== s.contextClass) context.className = s.contextClass
+      if (context.dataset.fleetLayout !== s.layout) context.dataset.fleetLayout = s.layout
+      if (s.copiedVars) {
+        for (const [name, value] of s.copiedVars) context.style.setProperty(name, value)
+        if (s.ownerFont !== null && context.style.font !== s.ownerFont) context.style.font = s.ownerFont
+        if (s.ownerColor !== null && context.style.color !== s.ownerColor) context.style.color = s.ownerColor
+      }
+      if (anchor.style.width !== s.width) anchor.style.width = s.width
+      if (anchor.style.height !== s.height) anchor.style.height = s.height
+      writeProp('left', `${s.rect.left}px`)
+      writeProp('top', `${s.rect.top}px`)
+      writeProp('display', s.display)
+      writeProp('visibility', s.rendered ? s.visibility : 'hidden')
+      writeProp('opacity', String(s.targetAlpha))
+      if (s.transition && s.effect && s.frames) {
+        if (mirroredSource !== s.transition) {
           mirror?.cancel()
-          mirroredSource = transition
-          mirror = strip.animate(frames, { ...effect.getTiming(), fill: 'both' })
-          // A finishing fade gets one settling update; cancellation is normal
-          // when the pointer reverses direction or the panel unmounts.
+          mirroredSource = s.transition
+          mirror = strip.animate(s.frames, { ...s.effect.getTiming(), fill: 'both' })
           void mirror.finished.then(schedule, () => {})
         } else {
-          (mirror?.effect as KeyframeEffect | null)?.setKeyframes(frames)
+          (mirror?.effect as KeyframeEffect | null)?.setKeyframes(s.frames)
         }
         if (mirror) {
-          if (transition.startTime != null) mirror.startTime = transition.startTime
-          else mirror.currentTime = transition.currentTime
+          if (s.transition.startTime != null) mirror.startTime = s.transition.startTime
+          else mirror.currentTime = s.transition.currentTime
         }
       } else {
         mirror?.cancel()
         mirror = undefined
         mirroredSource = undefined
       }
-      const interactive = rendered && style.visibility !== 'hidden' && !anchor.closest('[inert]')
-        && (alpha > 0.01 || Boolean(transition && targetAlpha > 0.01))
-      write('pointer-events', interactive ? 'auto' : 'none')
-      // Covers descendants even when layout CSS sets pointer-events!important.
-      strip.inert = !interactive
-      const sx = anchor.offsetWidth ? rect.width / anchor.offsetWidth : 1
-      const sy = anchor.offsetHeight ? rect.height / anchor.offsetHeight : 1
-      write('transform', `scale(${sx}, ${sy})`)
+      writeProp('pointer-events', s.interactive ? 'auto' : 'none')
+      strip.inert = !s.interactive
+      writeProp('transform', `scale(${s.sx}, ${s.sy})`)
+    }
+    const job: ChromeFrameJob = { read, write }
+    // The owner's custom properties change only with an attribute on it or its
+    // ancestry, the document's class or theme, or a media query (resize), so
+    // only those copy them again.
+    const scheduleContext = () => {
+      contextQueued = true
+      schedule()
+    }
+    const schedule = () => {
+      if (disposed) return
+      enqueueChromeJob(job)
+    }
+    const measure = () => {
+      read()
+      write()
     }
     // Observe the rendered HUD ancestry, not editor.getContainer(): actions may
     // receive the main editor while this DOM belongs to its HUD copy viewport.
@@ -257,6 +313,7 @@ function useHudPanelChrome(editor: Editor) {
     measure()
     return () => {
       disposed = true
+      cancelChromeJob(job)
       observer.disconnect()
       filterObserver?.disconnect()
       resizeObserver.disconnect()

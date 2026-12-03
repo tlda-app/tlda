@@ -157,3 +157,59 @@ test('fleet-chat.css styles .tlda-composer-field with subtle thin dark-mode scro
   const css = readFileSync(new URL('../src/shapes/fleet-chat.css', import.meta.url), 'utf8')
   assert.match(css, /\.tlda-composer-field\s*\{[\s\S]*?scrollbar-width:\s*thin;[\s\S]*?scrollbar-color:\s*rgba\(128,\s*128,\s*128,\s*0\.25\)\s+transparent;/)
 })
+
+test('ComposerField avoids forced layout reads when empty and measures at most once per input event', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>')
+  let resizeCallback = null
+  class MockResizeObserver {
+    constructor(cb) { resizeCallback = cb }
+    observe() {}
+    disconnect() {}
+  }
+  dom.window.ResizeObserver = MockResizeObserver
+  let layoutReads = 0
+  Object.defineProperty(dom.window.HTMLTextAreaElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get() { layoutReads++; return 25 },
+  })
+  Object.defineProperty(dom.window.HTMLTextAreaElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get() { layoutReads++; return 23 },
+  })
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    ResizeObserver: MockResizeObserver,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(document.getElementById('root'))
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(exports.ComposerField, {
+        keyPolicy: 'chat',
+        sendTargets: ['recipient'],
+        agentNames: {},
+        onSend: () => true,
+        style: { maxHeight: 200 },
+      }))
+    })
+    assert.equal(layoutReads, 0, 'empty mount must not force layout reads')
+    resizeCallback?.([])
+    assert.equal(layoutReads, 0, 'ResizeObserver on an empty composer must not force layout reads')
+
+    const ta = document.querySelector('textarea')
+    ta.value = 'Hello world'
+    await React.act(async () => {
+      ta.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+    assert.equal(layoutReads, 1, 'a single input event below maxHeight must read layout only once (not 3x)')
+
+    layoutReads = 0
+    resizeCallback?.([{ borderBoxSize: [{ blockSize: 25 }] }])
+    assert.equal(layoutReads, 0, 'ResizeObserver with borderBoxSize below maxHeight needs zero extra layout reads')
+  } finally {
+    await React.act(async () => root.unmount())
+    dom.window.close()
+  }
+})

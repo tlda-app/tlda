@@ -1059,21 +1059,38 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     spawnInputRef.current?.focus()
   }, [spawnDoc])
 
-  // Build task lookup: agent id → active task
+  // Build task lookup: agent id → active task (indexed once per activeTasks change,
+  // avoiding an O(N_agents * log N * N_tasks) filter scan during directory sorting).
   const activeTasks = useMemo(() => {
     return tasks.filter((t: any) => t.status === 'pending' || t.status === 'in_progress')
   }, [tasks])
 
-  const getTasksForAgent = useCallback((agentId: string): any[] => {
-    const shortId = agentId.replace(/-.*$/, '')
-    const matches = activeTasks.filter((t: any) => {
-      const assignee = t.agent || t.assignee || ''
-      if (assignee === agentId) return true
-      return assignee.replace(/-.*$/, '') === shortId
-    })
-    // Prefer non-synthetic tasks, but include all
-    return matches.length > 0 ? matches : []
+  const activeTasksByShortId = useMemo(() => {
+    const byExact = new Map<string, any[]>()
+    const byShort = new Map<string, any[]>()
+    for (const t of activeTasks) {
+      const assignee = String(t.agent || t.assignee || '')
+      if (!assignee) continue
+      let exactList = byExact.get(assignee)
+      if (!exactList) { exactList = []; byExact.set(assignee, exactList) }
+      exactList.push(t)
+      const dash = assignee.indexOf('-')
+      const shortId = dash === -1 ? assignee : assignee.slice(0, dash)
+      let shortList = byShort.get(shortId)
+      if (!shortList) { shortList = []; byShort.set(shortId, shortList) }
+      shortList.push(t)
+    }
+    return { byExact, byShort }
   }, [activeTasks])
+
+  const getTasksForAgent = useCallback((agentId: string): any[] => {
+    const dash = agentId.indexOf('-')
+    const shortId = dash === -1 ? agentId : agentId.slice(0, dash)
+    const byShort = activeTasksByShortId.byShort.get(shortId)
+    if (byShort && byShort.length > 0) return byShort
+    const byExact = activeTasksByShortId.byExact.get(agentId)
+    return byExact && byExact.length > 0 ? byExact : []
+  }, [activeTasksByShortId])
 
   // Each agent's sortable copy, kept while its row object and bucket are the same.
   const sortableRef = useRef<WeakMap<object, any>>(new WeakMap())
