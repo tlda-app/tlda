@@ -274,7 +274,7 @@ import {
   parseLookupLineKey,
   sourceLineToEditorCanvas,
 } from '../synctexAnchor'
-import { createSourceCameraTrackScheduler, editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
+import { classifyCanvasPointerForSourceTrack, createSourceCameraTrackScheduler, editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
 import { getVimMode, setVimMode, subscribeVimMode } from '../vimMode'
 import { registerBrowserSourceEditor, type SourceJump } from '../sourceEditorJump'
 import { deckFragmentsKey, hideSlide, hideSlideUnlessIntoViewer, showAnySlidePreview, showSlide, slideForSourceLine } from '../sourceSlideHover'
@@ -1399,9 +1399,11 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     if (typeof window === 'undefined') return
     let frame: number | null = null
     let pending: (() => HtmlSourceBlock | null) | null = null
+    let pointedActive = false
     const attached = new Map<Document, () => void>()
     const apply = (block: HtmlSourceBlock | null) => {
       const ours = !!block && normalizeFile(block.file) === normalizeFile(fileRef.current)
+      pointedActive = ours
       showPointedBlock(cmViewRef.current, ours ? { from: block!.startLine, to: block!.endLine } : null)
     }
     const schedule = (read: () => HtmlSourceBlock | null) => {
@@ -1415,7 +1417,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       })
     }
     const onCanvasPointer = (event: PointerEvent) => {
-      if (containerRef.current?.contains(event.target as Node)) return
+      const mode = classifyCanvasPointerForSourceTrack(event, containerRef.current)
+      if (mode === 'ignore') return
+      if (mode === 'clear') {
+        if (pointedActive) schedule(() => null)
+        return
+      }
+      if (!cmViewRef.current) return
       const mainEditor = (window as Window & { __tldraw_editor__?: { screenToPage?: (p: { x: number; y: number }) => { x: number; y: number } } }).__tldraw_editor__
       if (!mainEditor?.screenToPage) return
       const { clientX, clientY } = event

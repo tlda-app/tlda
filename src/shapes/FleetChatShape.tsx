@@ -5108,6 +5108,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
       .map(([id, since]: any[]) => `${id}:${since}`)
       .join('|')
     const items: RawItem[] = []
+    let firstFailedIdx = -1
     let activityGroup: any[] = []
     let activityGroupHasVisible = false
     let activityGroupCount = 0
@@ -5445,18 +5446,20 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
           if (isMessageQueued(m)) {
             item._queued = true
           }
+          if (firstFailedIdx < 0 && renderM._failed && html.includes('chat-resend-btn')) {
+            firstFailedIdx = items.length
+          }
           items.push(item)
         }
       }
     }
-	    flushActivity()
-	    const firstFailedIdx = items.findIndex(item => item.html.includes('chat-resend-btn'))
-	    if (firstFailedIdx >= 0) {
-	      items.splice(firstFailedIdx, 0, {
-	        key: 'resend-all-failed',
-	        html: '<div class="chat-line from-user chat-failed-actions"><button class="chat-resend-all-btn" title="Resend all not sent messages">resend all</button></div>',
-	      })
-	    }
+    flushActivity()
+    if (firstFailedIdx >= 0) {
+      items.splice(firstFailedIdx, 0, {
+        key: 'resend-all-failed',
+        html: '<div class="chat-line from-user chat-failed-actions"><button class="chat-resend-all-btn" title="Resend all not sent messages">resend all</button></div>',
+      })
+    }
 	    if (probe.isEnabled('chat')) {
       const dt = performance.now() - rawItemsT0
       const detail = {

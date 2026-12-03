@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
-import { createSourceCameraTrackScheduler } from '../src/sourceCursorTracking.ts'
+import { classifyCanvasPointerForSourceTrack, createSourceCameraTrackScheduler } from '../src/sourceCursorTracking.ts'
 
 // Run the component's actual tracking effect with controlled browser events.
 // Its expensive reader-position read is counted, including idle interval ticks.
@@ -96,4 +96,30 @@ test('source tracking is idle without input, follows camera and real frame chang
   assert.equal([...listeners.values()].reduce((n, set) => n + set.size, 0), 0)
   assert.equal(storeChange, null)
   assert.equal(timers.size, 0)
+})
+
+test('classifyCanvasPointerForSourceTrack skips drags, pan mode, wheel scroll, and HUD hover', () => {
+  const editorNode = { contains: (node: unknown) => node === insideEditor }
+  const insideEditor = { closest: () => null }
+  const hudTarget = { closest: (sel: string) => (sel.includes('.fleet-hud-wrap') ? {} : null) }
+  const canvasTarget = { closest: () => null }
+  const idleDoc = {
+    body: { classList: { contains: () => false } },
+    documentElement: { classList: { contains: () => false } },
+  }
+  const panDoc = {
+    body: { classList: { contains: (c: string) => c === 'tlda-pan-mode' } },
+    documentElement: { classList: { contains: () => false } },
+  }
+  const scrollDoc = {
+    body: { classList: { contains: () => false } },
+    documentElement: { classList: { contains: (c: string) => c === 'is-scrolling' } },
+  }
+
+  assert.equal(classifyCanvasPointerForSourceTrack({ buttons: 0, target: canvasTarget as any }, editorNode, idleDoc), 'track')
+  assert.equal(classifyCanvasPointerForSourceTrack({ buttons: 0, target: insideEditor as any }, editorNode, idleDoc), 'ignore')
+  assert.equal(classifyCanvasPointerForSourceTrack({ buttons: 1, target: canvasTarget as any }, editorNode, idleDoc), 'ignore')
+  assert.equal(classifyCanvasPointerForSourceTrack({ buttons: 0, target: canvasTarget as any }, editorNode, panDoc), 'ignore')
+  assert.equal(classifyCanvasPointerForSourceTrack({ buttons: 0, target: canvasTarget as any }, editorNode, scrollDoc), 'ignore')
+  assert.equal(classifyCanvasPointerForSourceTrack({ buttons: 0, target: hudTarget as any }, editorNode, idleDoc), 'clear')
 })

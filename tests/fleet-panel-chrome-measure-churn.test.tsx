@@ -132,6 +132,90 @@ test('HUD chrome measures for its own state, not for document or row churn', asy
   await flush()
   assert.ok(styleReads - before > 0, 'a document class change must still measure the chrome')
 
+  // 5. Transient pan/scroll classes on <html> and <body> do not measure chrome.
+  before = styleReads
+  await act(async () => {
+    document.documentElement.classList.add('is-scrolling')
+    document.body.classList.add('tlda-pan-mode')
+  })
+  await flush()
+  await act(async () => {
+    document.documentElement.classList.remove('is-scrolling')
+    document.body.classList.remove('tlda-pan-mode')
+  })
+  await flush()
+  assert.equal(styleReads - before, 0, 'is-scrolling and tlda-pan-mode class toggles must not measure chrome')
+
+  // 6. Ancestor transform/geometry style churn does not re-copy custom properties,
+  // while custom-property changes on an ancestor still propagate.
+  const hudWrap = document.querySelector<HTMLElement>('.fleet-hud-wrap')!
+  propertyCopies = 0
+  await act(async () => { hudWrap.style.transform = 'translate(12px, 34px)' })
+  await flush()
+  assert.equal(propertyCopies, 0, 'ancestor transform style change must not re-copy custom properties')
+
+  // 7. html.mousemove toggle skips custom-property re-copies, and skips hidden unhovered panels.
+  propertyCopies = 0
+  await act(async () => { document.documentElement.classList.add('mousemove') })
+  await flush()
+  assert.equal(propertyCopies, 0, 'html.mousemove toggle must not re-copy custom properties')
+  await act(async () => { document.getElementById('root')!.style.opacity = '0' })
+  await flush()
+  before = styleReads
+  await act(async () => { document.documentElement.classList.remove('mousemove') })
+  await flush()
+  await act(async () => { document.documentElement.classList.add('mousemove') })
+  await flush()
+  assert.equal(styleReads - before, 0, 'html.mousemove toggle must skip unhovered hidden chrome')
+
   await act(async () => root.unmount())
+  dom.window.close()
+})
+
+test('HUD chrome shares getComputedStyle reads for common ancestors across panels in one frame', async () => {
+  const dom = new JSDOM(`<!doctype html>
+    <div id="outer" class="tl-container"><div class="tl-canvas__in-front">
+      <div class="fleet-hud-wrap">
+        <div id="root1" class="fleet-shape fleet-chat-shape"></div>
+        <div id="root2" class="fleet-shape fleet-chat-shape"></div>
+      </div>
+    </div></div>`)
+  dom.window.HTMLElement.prototype.getClientRects = () => [new dom.window.DOMRect(0, 0, 18, 54)] as unknown as DOMRectList
+  dom.window.HTMLElement.prototype.getBoundingClientRect = () => new dom.window.DOMRect(48, 72, 18, 54)
+  Object.defineProperties(dom.window.HTMLElement.prototype, {
+    offsetWidth: { get: () => 18 }, offsetHeight: { get: () => 54 },
+  })
+  const readsByEl = new Map<Element, number>()
+  class Observer { observe() {} unobserve() {} disconnect() {} }
+  const frames: FrameRequestCallback[] = []
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, MutationObserver: dom.window.MutationObserver, Element: dom.window.Element, Node: dom.window.Node,
+    ResizeObserver: Observer, IntersectionObserver: Observer, IS_REACT_ACT_ENVIRONMENT: true,
+    getComputedStyle: (element: Element) => {
+      readsByEl.set(element, (readsByEl.get(element) || 0) + 1)
+      return dom.window.getComputedStyle(element)
+    },
+    requestAnimationFrame: (fn: FrameRequestCallback) => frames.push(fn),
+    cancelAnimationFrame: () => {},
+  })
+  const React = await import('react')
+  Object.assign(globalThis, { React })
+  const { act, createElement: h } = React
+  const { createRoot } = await import('react-dom/client')
+  const { FleetPanelButtonGroup } = await import('../src/shapes/FleetPanelChrome')
+  const editor = { getContainer: () => document.getElementById('outer')!, deleteShapes: () => {} }
+  const r1 = createRoot(document.getElementById('root1')!)
+  const r2 = createRoot(document.getElementById('root2')!)
+  await act(async () => {
+    r1.render(h(FleetPanelButtonGroup, { editor: editor as never, shape: { id: 'shape:p1' } as never }))
+    r2.render(h(FleetPanelButtonGroup, { editor: editor as never, shape: { id: 'shape:p2' } as never }))
+  })
+  readsByEl.clear()
+  await act(async () => { dom.window.dispatchEvent(new dom.window.Event('scroll')) })
+  await act(async () => { for (const fn of frames.splice(0)) fn(0) })
+  const hudWrap = document.querySelector('.fleet-hud-wrap')!
+  const host = document.querySelector('.tl-canvas__in-front')!
+  assert.equal(readsByEl.get(hudWrap), 1, 'shared .fleet-hud-wrap computed style is read once per frame across all panels')
+  assert.equal(readsByEl.get(host), 1, 'shared .tl-canvas__in-front computed style is read once per frame across all panels')
+  await act(async () => { r1.unmount(); r2.unmount() })
   dom.window.close()
 })

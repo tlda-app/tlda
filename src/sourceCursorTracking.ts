@@ -155,3 +155,25 @@ export function createSourceCameraTrackScheduler<TFragments = string>({
     },
   }
 }
+
+// Decide whether a window pointermove event should probe main-canvas html-page
+// iframes for source-block highlighting. Skipping active drags, pan mode, wheel
+// scroll, and HUD hover avoids forced iframe getBoundingClientRect() +
+// elementFromPoint() layouts on every pan frame.
+export function classifyCanvasPointerForSourceTrack(
+  event: { buttons?: number; target?: EventTarget | null },
+  container: { contains?: (node: any) => boolean } | null | undefined,
+  doc: { body?: { classList?: { contains: (cls: string) => boolean } } | null; documentElement?: { classList?: { contains: (cls: string) => boolean } } | null } | null | undefined =
+    typeof document === 'undefined' ? null : document,
+): 'ignore' | 'clear' | 'track' {
+  const target = event.target as (Element & { closest?: (sel: string) => Element | null }) | null | undefined
+  if (container?.contains && target && container.contains(target)) return 'ignore'
+  if (event.buttons && event.buttons !== 0) return 'ignore'
+  if (doc?.body?.classList?.contains('tlda-pan-mode') || doc?.documentElement?.classList?.contains('is-scrolling')) {
+    return 'ignore'
+  }
+  if (typeof target?.closest === 'function' && target.closest('.fleet-hud-wrap, .fleet-hud-chrome-strip, .tlui-layout')) {
+    return 'clear'
+  }
+  return 'track'
+}

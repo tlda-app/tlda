@@ -11,15 +11,49 @@ export type PanelMaximizeControl = { maximized: boolean; toggle: () => void }
 // queued panel runs its DOM/style reads first, then every panel runs its DOM
 // writes. Interleaving reads and writes across N mounted panels forced up to
 // 3*N synchronous layouts per frame during canvas pans in Skip's profiles.
-type ChromeFrameJob = { read: () => void; write: () => void }
+// Shared HUD ancestors (fleet-hud-wrap, tl-canvas__in-front, etc.) are also
+// cached per frame so N panels do not repeat identical getComputedStyle calls.
+type ComputedStyleReader = (el: Element) => CSSStyleDeclaration
+type ChromeFrameJob = { read: (styleOf: ComputedStyleReader) => void; write: () => void }
 const pendingChromeJobs = new Set<ChromeFrameJob>()
 let chromeFrameId: number | null = null
+
+// Root/body gesture classes that only freeze CSS transition delays (index.css)
+// and never change chrome geometry, opacity, visibility, or custom properties.
+const CHROME_IGNORED_ROOT_CLASSES = new Set(['is-scrolling', 'tlda-pan-mode'])
+
+function changedClassTokens(oldValue: string | null, newValue: string | null): string[] {
+  const prev = new Set((oldValue || '').split(/\s+/).filter(Boolean))
+  const next = new Set((newValue || '').split(/\s+/).filter(Boolean))
+  const diff: string[] = []
+  for (const token of prev) if (!next.has(token)) diff.push(token)
+  for (const token of next) if (!prev.has(token)) diff.push(token)
+  return diff
+}
+
+function isElementHovered(el: Element): boolean {
+  try {
+    return el.matches(':hover')
+  } catch {
+    // Fallback if a headless DOM does not support :hover matching.
+    return true
+  }
+}
 
 function flushChromeFrame() {
   chromeFrameId = null
   const jobs = [...pendingChromeJobs]
   pendingChromeJobs.clear()
-  for (const job of jobs) job.read()
+  const styleCache = new Map<Element, CSSStyleDeclaration>()
+  const styleOf: ComputedStyleReader = (el) => {
+    let cached = styleCache.get(el)
+    if (!cached) {
+      cached = getComputedStyle(el)
+      styleCache.set(el, cached)
+    }
+    return cached
+  }
+  for (const job of jobs) job.read(styleOf)
   for (const job of jobs) job.write()
 }
 
@@ -119,7 +153,7 @@ function useHudPanelChrome(editor: Editor) {
     if (!owner) return
     const ancestors: HTMLElement[] = []
     for (let el = anchor.parentElement; el && el !== host; el = el.parentElement) ancestors.push(el)
-    let disposed = false, contextQueued = true
+    let disposed = false, contextQueued = true, lastTargetAlpha = 1
     let mirroredSource: Animation | undefined, mirror: Animation | undefined
     const copiedProperties = new Map<string, string>()
     const writeProp = (name: string, value: string) => {
@@ -147,7 +181,7 @@ function useHudPanelChrome(editor: Editor) {
       sy: number
     }
     let snapshot: ChromeSnapshot | null = null
-    const read = () => {
+    const read = (styleOf: ComputedStyleReader = getComputedStyle) => {
       if (disposed) { snapshot = null; return }
       const contextClass = `${owner.className}${anchor.closest('.fleet-drag-mode') ? ' fleet-drag-mode' : ''} fleet-hud-chrome-context`
       const layout = owner.dataset.fleetLayout || ''
@@ -156,7 +190,7 @@ function useHudPanelChrome(editor: Editor) {
       let ownerColor: string | null = null
       if (contextQueued) {
         contextQueued = false
-        const ownerStyle = getComputedStyle(owner)
+        const ownerStyle = styleOf(owner)
         copiedVars = []
         for (const name of Array.from(ownerStyle)) {
           if (!name.startsWith('--')) continue
@@ -170,14 +204,14 @@ function useHudPanelChrome(editor: Editor) {
       }
       // Perform all layout/style reads before any DOM writes to avoid thrashing.
       const width = `${strip.offsetWidth}px`, height = `${strip.offsetHeight}px`
-      const style = getComputedStyle(anchor), rect = anchor.getBoundingClientRect()
+      const style = styleOf(anchor), rect = anchor.getBoundingClientRect()
       let parentAlpha = 1, sourceVisible = true
       for (const el of ancestors) {
-        const ancestorStyle = getComputedStyle(el)
+        const ancestorStyle = styleOf(el)
         parentAlpha *= Number(ancestorStyle.opacity || 1)
         if (ancestorStyle.display === 'none' || ancestorStyle.visibility === 'hidden' || ancestorStyle.visibility === 'collapse') sourceVisible = false
       }
-      const rendered = sourceVisible && anchor.getClientRects().length > 0 && getComputedStyle(host).visibility !== 'hidden'
+      const rendered = sourceVisible && anchor.getClientRects().length > 0 && styleOf(host).visibility !== 'hidden'
       const alpha = Number(style.opacity || 1) * parentAlpha
       const transition = anchor.getAnimations?.().find(animation =>
         'transitionProperty' in animation && animation.transitionProperty === 'opacity'
@@ -185,6 +219,7 @@ function useHudPanelChrome(editor: Editor) {
       const effect = transition?.effect as KeyframeEffect | undefined
       const frames = effect?.getKeyframes().map(frame => ({ ...frame, opacity: Number(frame.opacity) * parentAlpha }))
       const targetAlpha = frames?.length ? Number(frames[frames.length - 1].opacity) : alpha
+      lastTargetAlpha = targetAlpha
       const interactive = rendered && style.visibility !== 'hidden' && !anchor.closest('[inert]')
         && (alpha > 0.01 || Boolean(transition && targetAlpha > 0.01))
       const anchorW = anchor.offsetWidth, anchorH = anchor.offsetHeight
@@ -255,17 +290,73 @@ function useHudPanelChrome(editor: Editor) {
     // Observe the rendered HUD ancestry, not editor.getContainer(): actions may
     // receive the main editor while this DOM belongs to its HUD copy viewport.
     // Ignore same-value writes from other observers; they are not geometry work.
+    // Only re-scan owner custom properties (scheduleContext) when a class,
+    // layout, theme, owner inline style, or ancestor custom-property style
+    // changed — pure geometry/visibility/hover mutations only need schedule().
     const observer = new MutationObserver(records => {
-      if (records.some(record => record.oldValue !== (record.target as Element).getAttribute(record.attributeName!))) scheduleContext()
+      let needsContext = false
+      let needsMeasure = false
+      for (const record of records) {
+        const attr = record.attributeName!
+        const nextValue = (record.target as Element).getAttribute(attr)
+        if (record.oldValue === nextValue) continue
+        if (attr === 'data-fleet-chrome-hover' || attr === 'hidden' || attr === 'inert') {
+          needsMeasure = true
+          continue
+        }
+        if (attr === 'style') {
+          const touchesCustomProp = (record.oldValue?.includes('--') ?? false) || (nextValue?.includes('--') ?? false)
+          if (record.target === owner || touchesCustomProp) {
+            needsContext = true
+            break
+          }
+          needsMeasure = true
+          continue
+        }
+        needsContext = true
+        break
+      }
+      if (needsContext) scheduleContext()
+      else if (needsMeasure) schedule()
     })
     for (const el of [...ancestors, host]) {
       observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'data-fleet-layout', 'hidden', 'inert'] })
     }
     // The document root and body only by class and theme, which is what the
     // chrome's CSS reads there (html.mousemove, body.phone-mode, the theme). Their
-    // inline style is written during gestures and is not chrome state.
+    // inline style is written during gestures and is not chrome state. Transient
+    // pan/scroll classes (is-scrolling, tlda-pan-mode) only freeze transition
+    // delays and do not affect chrome; mousemove only affects hovered/visible
+    // chrome and never changes custom properties.
+    const rootObserver = new MutationObserver(records => {
+      let needsContext = false
+      let needsMeasure = false
+      for (const record of records) {
+        const attr = record.attributeName!
+        const nextValue = (record.target as Element).getAttribute(attr)
+        if (record.oldValue === nextValue) continue
+        if (attr !== 'class') {
+          needsContext = true
+          break
+        }
+        for (const cls of changedClassTokens(record.oldValue, nextValue)) {
+          if (CHROME_IGNORED_ROOT_CLASSES.has(cls)) continue
+          if (cls === 'mousemove' && record.target === document.documentElement) {
+            if (lastTargetAlpha > 0.01 || mirroredSource !== undefined || anchor.hasAttribute('data-fleet-chrome-hover') || isElementHovered(owner)) {
+              needsMeasure = true
+            }
+            continue
+          }
+          needsContext = true
+          break
+        }
+        if (needsContext) break
+      }
+      if (needsContext) scheduleContext()
+      else if (needsMeasure) schedule()
+    })
     for (const el of [document.documentElement, document.body]) {
-      observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'data-theme'] })
+      rootObserver.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'data-theme'] })
     }
     observer.observe(anchor, { attributes: true, attributeOldValue: true, attributeFilter: ['data-fleet-chrome-hover'] })
     // The existing filterOpen state toggles this direct body's class. Watching
@@ -315,6 +406,7 @@ function useHudPanelChrome(editor: Editor) {
       disposed = true
       cancelChromeJob(job)
       observer.disconnect()
+      rootObserver.disconnect()
       filterObserver?.disconnect()
       resizeObserver.disconnect()
       intersectionObserver.disconnect()
