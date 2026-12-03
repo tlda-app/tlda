@@ -47,6 +47,46 @@ const DIV_OPEN = /^\s*:{3,}\s*\S/
 const DIV_CLOSE = /^\s*:{3,}\s*$/
 const R_STACK = /\.r-stack\b/
 const FRAGMENT_INDEX = /fragment-index\s*=\s*"?(\d+)/
+const NOTES_OR_DISCUSSION = /\.(?:notes|discussion)\b/
+
+export type FencedDiv = {
+  open: number
+  close: number
+  rawOpen: string
+  label: string
+  kind: 'center' | 'notes' | 'block'
+  /** First non-blank, non-fence, non-code/math content line inside (open, close), or 0 if none. */
+  anchorLine: number
+}
+
+/** Distill a Pandoc/Quarto fenced-div opener (`::: { ... }` or `::: name`) into a tiny quiet label. */
+export function fenceAnnotation(openText: string): { label: string; kind: FencedDiv['kind'] } {
+  const body = openText.replace(/^\s*:{3,}\s*/, '').trim()
+  const inner = body.startsWith('{') && body.endsWith('}') ? body.slice(1, -1).trim() : body
+  const classes = [...inner.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1])
+  if (!classes.length && /^[A-Za-z][A-Za-z0-9_-]*$/.test(inner)) classes.push(inner)
+  const lower = classes.map(c => c.toLowerCase())
+  if (lower.includes('notes')) return { label: 'notes', kind: 'notes' }
+  if (lower.includes('discussion')) return { label: 'discussion', kind: 'notes' }
+  if (lower.includes('center') || lower.includes('centered') || /text-align\s*:\s*center\b/i.test(inner)) {
+    return { label: 'center', kind: 'center' }
+  }
+  if (lower.includes('fragment')) {
+    const idx = FRAGMENT_INDEX.exec(inner)?.[1]
+    return { label: idx !== undefined ? `step ${idx}` : 'fragment', kind: 'block' }
+  }
+  if (lower.includes('column')) {
+    const width = /\bwidth\s*=\s*"?([^"\s}]+)"?/i.exec(inner)?.[1]
+    return { label: width ? `col ${width}` : 'col', kind: 'block' }
+  }
+  if (lower.includes('r-stack')) return { label: 'stack', kind: 'block' }
+  const callout = lower.find(c => c.startsWith('callout-'))
+  if (callout) return { label: callout.slice('callout-'.length) || 'callout', kind: 'block' }
+  if (classes.length) return { label: classes[0], kind: 'block' }
+  const id = /#([A-Za-z0-9_:-]+)/.exec(inner)?.[1]
+  if (id) return { label: `#${id}`, kind: 'block' }
+  return { label: 'block', kind: 'block' }
+}
 
 type Outline = {
   /** Heading level of each line (1-based index), 0 when not a heading. */
@@ -55,23 +95,29 @@ type Outline = {
   context: Uint8Array
   /** Lines inside front matter, a code fence or display math, their delimiters included. */
   inFence: Uint8Array
+  /** Lines that open or close a matched `:::` fenced div. */
+  isDivDelimiter: Uint8Array
   /** Lines that open an R chunk, in document order. */
   rChunks: number[]
   /** The fragment-index of the innermost fragment div around each R chunk, or -1. */
   chunkFragment: number[]
   /** Outermost `::: {.r-stack}` blocks: their opening and closing lines, and the chunks inside. */
   stacks: { open: number; close: number; chunks: number[] }[]
+  /** Matched `::: ... :::` fenced divs in opening order. */
+  fencedDivs: FencedDiv[]
 }
 
-/** One pass over the lines: headings and R fences outside code and front matter. */
+/** One pass over the lines: headings, R fences, and matched fenced divs outside code and front matter. */
 function scanOutline(doc: Text): Outline {
   const heading = new Uint8Array(doc.lines + 1)
   const context = new Uint8Array(doc.lines + 1)
   const inFence = new Uint8Array(doc.lines + 1)
+  const isDivDelimiter = new Uint8Array(doc.lines + 1)
   const rChunks: number[] = []
   const chunkFragment: number[] = []
   const stacks: Outline['stacks'] = []
-  const divs: { line: number; stack: boolean; fragment: number }[] = []
+  const fencedDivs: FencedDiv[] = []
+  const divs: { line: number; stack: boolean; fragment: number; divIndex: number }[] = []
   let level = 0
   let fence: string | null = null
   let math = false
@@ -117,14 +163,22 @@ function scanOutline(doc: Text): Outline {
     }
     if (DIV_CLOSE.test(text)) {
       const div = divs.pop()
-      if (div?.stack) {
-        const stack = stacks.find(s => s.open === div.line)
-        if (stack) stack.close = n
+      if (div) {
+        isDivDelimiter[div.line] = 1
+        isDivDelimiter[n] = 1
+        fencedDivs[div.divIndex].close = n
+        if (div.stack) {
+          const stack = stacks.find(s => s.open === div.line)
+          if (stack) stack.close = n
+        }
       }
     } else if (DIV_OPEN.test(text)) {
       const stack = R_STACK.test(text) && !divs.some(d => d.stack)
       if (stack) stacks.push({ open: n, close: 0, chunks: [] })
-      divs.push({ line: n, stack, fragment: Number(FRAGMENT_INDEX.exec(text)?.[1] ?? -1) })
+      const { label, kind } = fenceAnnotation(text)
+      const divIndex = fencedDivs.length
+      fencedDivs.push({ open: n, close: 0, rawOpen: text.trim(), label, kind, anchorLine: 0 })
+      divs.push({ line: n, stack, fragment: Number(FRAGMENT_INDEX.exec(text)?.[1] ?? -1), divIndex })
     }
     const h = HEADING.exec(text)
     if (h) {
@@ -133,7 +187,18 @@ function scanOutline(doc: Text): Outline {
     }
     context[n] = level
   }
-  return { heading, context, inFence, rChunks, chunkFragment, stacks: stacks.filter(s => s.close > s.open) }
+  const matchedDivs = fencedDivs.filter(d => d.close > d.open)
+  for (const div of matchedDivs) {
+    if (div.kind === 'notes' || NOTES_OR_DISCUSSION.test(div.rawOpen)) continue
+    for (let n = div.open + 1; n < div.close; n++) {
+      if (isDivDelimiter[n] || inFence[n]) continue
+      if (doc.line(n).text.trim()) {
+        div.anchorLine = n
+        break
+      }
+    }
+  }
+  return { heading, context, inFence, isDivDelimiter, rChunks, chunkFragment, stacks: stacks.filter(s => s.close > s.open), fencedDivs: matchedDivs }
 }
 
 const outlineField = StateField.define<Outline>({
@@ -177,7 +242,7 @@ const outlineLines = ViewPlugin.fromClass(class {
     if (update.docChanged || update.viewportChanged || folds) this.decorations = this.build(update.view)
   }
   build(view: EditorView) {
-    const { heading, context, inFence } = view.state.field(outlineField)
+    const { heading, context, inFence, isDivDelimiter } = view.state.field(outlineField)
     const folded = foldedRanges(view.state)
     const builder = new RangeSetBuilder<Decoration>()
     for (const { from, to } of view.visibleRanges) {
@@ -194,7 +259,14 @@ const outlineLines = ViewPlugin.fromClass(class {
           if (body) builder.add(line.from, line.from, body)
           const bullet = inFence[n] ? null : BULLET.exec(line.text)
           const range = bullet ? foldable(view.state, line.from, line.to) : null
+          let hasRealChild = false
           if (bullet && range) {
+            const endLine = view.state.doc.lineAt(range.to).number
+            for (let k = n + 1; k <= endLine; k++) {
+              if (!isDivDelimiter[k] && view.state.doc.line(k).text.trim()) { hasRealChild = true; break }
+            }
+          }
+          if (bullet && range && hasRealChild) {
             const at = line.from + bullet[1].length
             let isFolded = false
             folded.between(range.from, range.from, (a, b) => { if (a === range.from && b === range.to) isFolded = true })
@@ -324,6 +396,51 @@ class FigureToggle extends WidgetType {
   override ignoreEvent() { return true }
 }
 
+class HiddenFenceLine extends WidgetType {
+  override eq() { return true }
+  override toDOM() {
+    const el = document.createElement('div')
+    el.className = 'cm-outline-fence-hidden'
+    el.setAttribute('aria-hidden', 'true')
+    return el
+  }
+  override ignoreEvent() { return true }
+}
+const hiddenFenceLine = new HiddenFenceLine()
+
+class FenceBadge extends WidgetType {
+  readonly label: string
+  readonly rawOpen: string
+  readonly revealed: boolean
+  readonly standalone: boolean
+  readonly toggle: () => void
+  constructor(label: string, rawOpen: string, revealed: boolean, standalone: boolean, toggle: () => void) {
+    super()
+    this.label = label
+    this.rawOpen = rawOpen
+    this.revealed = revealed
+    this.standalone = standalone
+    this.toggle = toggle
+  }
+  override eq(other: FenceBadge) {
+    return other.label === this.label && other.rawOpen === this.rawOpen
+      && other.revealed === this.revealed && other.standalone === this.standalone
+  }
+  override toDOM() {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'cm-outline-fence-badge'
+      + (this.revealed ? ' cm-outline-fence-badge--raw' : '')
+      + (this.standalone ? ' cm-outline-fence-badge--line' : '')
+    button.textContent = this.revealed ? 'hide fence' : this.label
+    button.title = this.revealed ? `Collapse ${this.rawOpen}` : `${this.rawOpen} — click to show raw fence`
+    const toggle = this.toggle
+    button.addEventListener('mousedown', event => { event.preventDefault(); toggle() })
+    return button
+  }
+  override ignoreEvent() { return true }
+}
+
 class ReadingPicture extends WidgetType {
   readonly options: ReadingOptions
   readonly id: string
@@ -408,6 +525,7 @@ function foldedChunkAt(state: EditorState, lineEnd: number) {
 const setFigures = StateEffect.define<string[][]>()
 const toggleChunkCode = StateEffect.define<number>()
 const toggleStackCode = StateEffect.define<number>()
+const toggleFenceCode = StateEffect.define<number>()
 
 /**
  * The outline as the file, styled. See the comment at the top of this module.
@@ -415,8 +533,8 @@ const toggleStackCode = StateEffect.define<number>()
 export function outlineReading(options: ReadingOptions): Extension {
   // The R chunks whose code was asked for, by their order in the file, and the
   // built figures of each chunk in the same order.
-  const figureState = StateField.define<{ figures: string[][]; showingCode: Set<number>; stackCode: Set<number> }>({
-    create: () => ({ figures: [], showingCode: new Set(), stackCode: new Set() }),
+  const figureState = StateField.define<{ figures: string[][]; showingCode: Set<number>; stackCode: Set<number>; fenceCode: Set<number> }>({
+    create: () => ({ figures: [], showingCode: new Set(), stackCode: new Set(), fenceCode: new Set() }),
     update(value, tr) {
       let next = value
       for (const effect of tr.effects) {
@@ -433,16 +551,23 @@ export function outlineReading(options: ReadingOptions): Extension {
           else stackCode.add(effect.value)
           next = { ...next, stackCode }
         }
+        if (effect.is(toggleFenceCode)) {
+          const fenceCode = new Set(next.fenceCode)
+          if (fenceCode.has(effect.value)) fenceCode.delete(effect.value)
+          else fenceCode.add(effect.value)
+          next = { ...next, fenceCode }
+        }
       }
       return next
     },
   })
 
   const blocks = (state: EditorState, view: () => EditorView | null): DecorationSet => {
-    const { heading, rChunks, chunkFragment, stacks } = state.field(outlineField)
-    const { figures, showingCode, stackCode } = state.field(figureState)
+    const { heading, rChunks, chunkFragment, stacks, fencedDivs } = state.field(outlineField)
+    const { figures, showingCode, stackCode, fenceCode } = state.field(figureState)
     const ranges: Range<Decoration>[] = []
     const inStack = new Set<number>()
+    const activeStackRanges: { open: number; close: number }[] = []
     stacks.forEach((stack, index) => {
       for (const ordinal of stack.chunks) inStack.add(ordinal)
       const steps = stack.chunks
@@ -451,6 +576,7 @@ export function outlineReading(options: ReadingOptions): Extension {
         .map(({ ordinal }) => ({ urls: figures[ordinal] || [], label: chunkLabel(state.doc, rChunks[ordinal]), html: chunkIsAsis(state.doc, rChunks[ordinal]) }))
         .filter(step => step.urls.length || step.html)
       if (!steps.some(step => step.urls.length)) return
+      activeStackRanges.push({ open: stack.open, close: stack.close })
       const open = state.doc.line(stack.open)
       if (stackCode.has(index)) {
         // The source was asked for: the opening line carries the way back.
@@ -469,6 +595,29 @@ export function outlineReading(options: ReadingOptions): Extension {
         v.dispatch({ effects: [toggleStackCode.of(index), ...unfold] })
       }
       ranges.push(Decoration.replace({ widget: new StackStrip(steps, toggle), block: true }).range(open.from, state.doc.line(stack.close).to))
+    })
+    fencedDivs.forEach((div, index) => {
+      // An r-stack handled by StackStrip owns all fences inside it (collapsed strip or raw code view).
+      if (activeStackRanges.some(s => div.open >= s.open && div.close <= s.close)) return
+      const open = state.doc.line(div.open)
+      const close = state.doc.line(div.close)
+      const toggle = () => view()?.dispatch({ effects: toggleFenceCode.of(index) })
+      if (fenceCode.has(index)) {
+        ranges.push(Decoration.widget({ widget: new FenceBadge(div.label, div.rawOpen, true, false, toggle), side: 1 }).range(open.to))
+        return
+      }
+      if (div.anchorLine) {
+        // Text-bearing div: hide both `:::` delimiter lines and annotate the first content line.
+        ranges.push(Decoration.replace({ widget: hiddenFenceLine, block: true }).range(open.from, open.to))
+        ranges.push(Decoration.replace({ widget: hiddenFenceLine, block: true }).range(close.from, close.to))
+        const anchor = state.doc.line(div.anchorLine)
+        ranges.push(Decoration.widget({ widget: new FenceBadge(div.label, div.rawOpen, false, false, toggle), side: 1 }).range(anchor.to))
+      } else {
+        // Notes/discussion (which fold at `open.to`) or code/math-only/empty divs:
+        // replace the opening fence inline with a quiet badge and hide the closing `:::`.
+        ranges.push(Decoration.replace({ widget: new FenceBadge(div.label, div.rawOpen, false, true, toggle) }).range(open.from, open.to))
+        ranges.push(Decoration.replace({ widget: hiddenFenceLine, block: true }).range(close.from, close.to))
+      }
     })
     rChunks.forEach((lineNo, ordinal) => {
       const urls = figures[ordinal]
@@ -515,7 +664,7 @@ export function outlineReading(options: ReadingOptions): Extension {
   const blockField = StateField.define<DecorationSet>({
     create: state => blocks(state, () => currentView),
     update(value, tr) {
-      const touched = tr.docChanged || tr.effects.some(e => e.is(setFigures) || e.is(toggleChunkCode) || e.is(toggleStackCode))
+      const touched = tr.docChanged || tr.effects.some(e => e.is(setFigures) || e.is(toggleChunkCode) || e.is(toggleStackCode) || e.is(toggleFenceCode))
       return touched ? blocks(tr.state, () => currentView) : value
     },
     provide: field => [
@@ -590,6 +739,25 @@ export function outlineReading(options: ReadingOptions): Extension {
     '.cm-outline-stack .cm-outline-image-toggle': { flex: 'none' },
     '.cm-outline-stack-html': { flex: 'none', width: '144px', height: '90px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', opacity: '0.7', border: '1px dashed var(--border, #8886)' },
     '.cm-outline-image-toggle': { fontSize: '11px', opacity: '0.7', cursor: 'pointer' },
+    '.cm-outline-fence-hidden': { height: '0', overflow: 'hidden', margin: '0', padding: '0', lineHeight: '0' },
+    '.cm-outline-fence-badge': {
+      display: 'inline-block',
+      marginLeft: '0.5em',
+      padding: '0 4px',
+      fontSize: '10px',
+      lineHeight: '1.35',
+      fontFamily: 'var(--font-ui, sans-serif)',
+      color: 'var(--text-muted, #666)',
+      background: 'transparent',
+      border: '1px solid var(--border, #8884)',
+      borderRadius: '3px',
+      opacity: '0.7',
+      cursor: 'pointer',
+      verticalAlign: 'middle',
+    },
+    '.cm-outline-fence-badge:hover': { opacity: '1' },
+    '.cm-outline-fence-badge--raw': { opacity: '0.85' },
+    '.cm-outline-fence-badge--line': { marginLeft: '0' },
     '.cm-outline-reading-picture': { width: 'min(100%, 320px)', margin: '6px 0 12px 20px' },
   })]
 }

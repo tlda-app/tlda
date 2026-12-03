@@ -284,3 +284,78 @@ test('each thumbnail is its own chunk\'s output: an asis HTML chunk is an "HTML 
     assert.ok(html.compareDocumentPosition(strip.querySelector('img')!) & 4, 'in fragment order')
   } finally { view.destroy(); globalThis.fetch = realFetch }
 })
+
+test('fenced divs collapse into quiet annotations on text, toggle raw on click, and keep source bytes intact', () => {
+  const source = [
+    '## Slide',
+    '',
+    '::: {style="text-align: center;"}',
+    'This happens at the sampling stage.',
+    ':::',
+    '',
+    '::: {.draft}',
+    '- First beat',
+    '- Second beat',
+    ':::',
+    '',
+    '::: {.columns}',
+    '::: {.column width="50%"}',
+    '- Left column',
+    ':::',
+    '::: {.column width="50%"}',
+    '- Right column',
+    ':::',
+    ':::',
+    '',
+    '::: {.fragment .fade-in fragment-index="2" style="width:100%; transition:none"}',
+    'Appears on step two.',
+    ':::',
+    '',
+    '::: {.notes}',
+    'Speaker note.',
+    ':::',
+    '',
+  ].join('\n')
+  const view = open(source)
+  try {
+    const text = view.contentDOM.textContent || ''
+    assert.doesNotMatch(text, /:::/, 'raw ::: fence delimiters are hidden')
+    assert.doesNotMatch(text, /text-align|transition:none|width="50%"/, 'raw fence attributes do not clutter the outline')
+    for (const kept of ['This happens at the sampling stage.', '- First beat', '- Left column', '- Right column', 'Appears on step two.', 'Speaker note.']) {
+      assert.ok(text.includes(kept), `${kept} stays visible as plain text`)
+    }
+    const badges = [...view.contentDOM.querySelectorAll('.cm-outline-fence-badge')] as HTMLButtonElement[]
+    assert.deepEqual(badges.map(b => b.textContent), ['center', 'draft', 'columns', 'col 50%', 'col 50%', 'step 2', 'notes'])
+    assert.ok(badges[0].title.includes('text-align: center'), 'full raw fence stays inspectable on hover')
+    assert.ok(lineEl(view, 'This happens at the sampling stage.')!.querySelector('.cm-outline-fence-badge')?.textContent === 'center')
+
+    // Caret moving through every line changes nothing on screen.
+    const before = view.contentDOM.innerHTML
+    for (let n = 1; n <= view.state.doc.lines; n++) {
+      view.dispatch({ selection: { anchor: view.state.doc.line(n).from } })
+      assert.equal(view.contentDOM.innerHTML, before, `caret on line ${n}`)
+    }
+
+    // Clicking a badge reveals that div's raw fence lines, and clicking hide collapses them back.
+    badges[0].dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.match(view.contentDOM.textContent || '', /::: \{style="text-align: center;"\}/)
+    const hideBtn = [...view.contentDOM.querySelectorAll('.cm-outline-fence-badge--raw')][0] as HTMLButtonElement
+    assert.equal(hideBtn?.textContent, 'hide fence')
+    hideBtn.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.doesNotMatch(view.contentDOM.textContent || '', /::: \{style="text-align: center;"\}/)
+
+    // Editing text inside a centered div edits only the text, keeping the surrounding fences intact.
+    const textLine = view.state.doc.line(4)
+    view.dispatch({ changes: { from: textLine.to, insert: ' Always.' }, userEvent: 'input.type' })
+    assert.equal(view.state.doc.toString(), source.replace('sampling stage.', 'sampling stage. Always.'))
+  } finally { view.destroy() }
+})
+
+test('unclosed ::: fences stay visible as plain text while typing', () => {
+  const source = '## Slide\n\n::: {.center}\nStill typing...\n'
+  const view = open(source)
+  try {
+    assert.match(view.contentDOM.textContent || '', /::: \{\.center\}/)
+    assert.equal(view.contentDOM.querySelectorAll('.cm-outline-fence-badge').length, 0)
+  } finally { view.destroy() }
+})
