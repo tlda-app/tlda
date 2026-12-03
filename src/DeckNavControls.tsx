@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { stopEventPropagation } from 'tldraw'
 import { buildDeckOutlineSlides, type DeckOutlineSlideInput } from './deckProtocol'
 
@@ -144,16 +144,27 @@ export function DeckNavControls({
   const wheelRef = useRef<HTMLDivElement>(null)
   const activeFragmentStep = fragment?.current ?? 0
 
-  useLayoutEffect(() => {
-    const wheel = wheelRef.current
-    if (!wheel) return
-    const activeRow = wheel.querySelector<HTMLElement>('[data-active="true"]')
-    if (!activeRow) return
-    const nextTop = Math.max(0, activeRow.offsetTop - (wheel.clientHeight - activeRow.offsetHeight) / 2)
-    wheel.scrollTop = nextTop
-    if (typeof wheel.scrollTo === 'function') {
-      try { wheel.scrollTo({ top: nextTop, behavior: 'smooth' }) } catch { /* headless DOM */ }
-    }
+  // Center the active outline row after paint rather than inside useLayoutEffect
+  // so slide/fragment changes never force synchronous layout during React commit.
+  useEffect(() => {
+    const rafId = requestAnimationFrame(() => {
+      const wheel = wheelRef.current
+      if (!wheel) return
+      const activeRow = wheel.querySelector<HTMLElement>('[data-active="true"]')
+      if (!activeRow) return
+      const nextTop = Math.max(0, activeRow.offsetTop - (wheel.clientHeight - activeRow.offsetHeight) / 2)
+      if (Math.abs(wheel.scrollTop - nextTop) <= 1) return
+      if (typeof wheel.scrollTo === 'function') {
+        try {
+          wheel.scrollTo({ top: nextTop, behavior: 'smooth' })
+          return
+        } catch {
+          // Headless DOM fallback below.
+        }
+      }
+      wheel.scrollTop = nextTop
+    })
+    return () => cancelAnimationFrame(rafId)
   }, [currentSlide, activeFragmentStep, totalSlides])
 
   return <>

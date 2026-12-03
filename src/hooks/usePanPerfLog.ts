@@ -38,6 +38,9 @@ const PROFILE_SLOW_FRAME_MS = 50
 const LONGTASK_PROFILE_MS = 150
 const MAX_LONGTASK_PROFILES = 30
 const LONGTASK_PROFILE_MIN_GAP_MS = 5_000
+const LONGTASK_REARM_DELAY_MS = 2_000
+const PAN_PROFILE_MIN_GAP_MS = 10_000
+const PAN_PROFILE_TRIGGER_FRAME_MS = 33
 
 type PanSummary = {
   frames: number
@@ -179,11 +182,13 @@ export function useLongTaskProfileLog() {
             threshold: LONGTASK_PROFILE_MS,
           }, trace)
         }
-      }).catch(() => {}).finally(() => {
-        // Re-arm on the next turn so the fresh profiler does not start inside the
-        // same task that just stalled.
+      }).catch(() => {
+        // Best-effort profile stop; re-arm below after the cooldown buffer.
+      }).finally(() => {
+        // Re-arm after a brief cooldown well inside LONGTASK_PROFILE_MIN_GAP_MS
+        // so starting a new Profiler never stalls an active interaction burst.
         if (restartTimer != null) clearTimeout(restartTimer)
-        restartTimer = setTimeout(arm, 0)
+        restartTimer = setTimeout(arm, LONGTASK_REARM_DELAY_MS)
       })
     }
 
@@ -234,13 +239,25 @@ export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted
     let endTimer: ReturnType<typeof setTimeout> | null = null
     let prev = editor.getCamera()
     let startCamera = prev
-    let startNodes = 0
-    let startPages = 0
     let profiler: SelfProfiler | null = null
+    let lastPanProfileAt = 0
+    const automated = isAutomatedBrowser()
 
     const tick = (ts: number) => {
       if (!active) { rafId = null; return }
-      if (lastTs) deltas.push(ts - lastTs)
+      if (lastTs) {
+        const delta = ts - lastTs
+        deltas.push(delta)
+        // Only start a pan-specific self-profiler when a gesture actually drops
+        // a frame, and rate-limit starts. Calling `new window.Profiler(...)`
+        // synchronously inside tldraw's camera reaction on frame 1 of every pan
+        // caused ~20% of pan/longtask CPU samples in live browser profiles.
+        if (!automated && !profiler && delta > PAN_PROFILE_TRIGGER_FRAME_MS
+          && Date.now() - lastPanProfileAt >= PAN_PROFILE_MIN_GAP_MS) {
+          lastPanProfileAt = Date.now()
+          profiler = startSelfProfiler()
+        }
+      }
       lastTs = ts
       rafId = requestAnimationFrame(tick)
     }
@@ -277,14 +294,6 @@ export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted
       return pages
     }
 
-    const visibleNodes = () => {
-      let n = 0
-      for (const el of visibleSvgPages()) {
-        n += el.querySelectorAll('path,use,text,tspan').length
-      }
-      return n
-    }
-
     const endGesture = async () => {
       endTimer = null
       active = false
@@ -303,6 +312,9 @@ export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted
       const cam = editor.getCamera()
       const dx = cam.x - startCamera.x
       const dy = cam.y - startCamera.y
+      const svgPages = visibleSvgPages()
+      let nodes = 0
+      for (const el of svgPages) nodes += el.querySelectorAll('path,use,text,tspan').length
       const summary: PanSummary = {
         frames: d.length,
         median: Math.round(sorted[Math.floor(sorted.length / 2)]),
@@ -311,8 +323,8 @@ export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted
         over33: d.filter((x) => x > 33).length,
         over50: d.filter((x) => x > 50).length,
         zoom: Number(cam.z.toFixed(3)),
-        nodes: startNodes,
-        pages: startPages,
+        nodes,
+        pages: svgPages.length,
         dx: Math.round(dx),
         dy: Math.round(dy),
         directionX: dx > 0 ? 1 : dx < 0 ? -1 : 0,
@@ -343,9 +355,6 @@ export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted
         deltas = []
         lastTs = 0
         startCamera = cam
-        startNodes = visibleNodes()
-        startPages = visibleSvgPages().length
-        profiler = startSelfProfiler()
         rafId = requestAnimationFrame(tick)
       }
       if (endTimer != null) clearTimeout(endTimer)

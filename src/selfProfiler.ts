@@ -57,14 +57,14 @@ type ProfilerCtor = new (options: { sampleInterval: number; maxBufferSize: numbe
 
 // 10ms is the self-profiling default and the interval the spec is written around.
 const SAMPLE_INTERVAL_MS = 10
-// Rolling window length. Short enough to bound one buffer, long enough that the
-// stop/start cycle is not itself frequent work.
-const WINDOW_MS = 10_000
-// Buffer headroom for one window. At 10ms a full window is ~1000 samples.
-const MAX_BUFFER_SIZE = 3000
-// Retained span: 60 windows x 10s = the last ten minutes. Bounded because this
+// Rolling window length. 30s bounds each buffer while cutting stop/start
+// Profiler constructor stalls 3x compared to 10s windows.
+const WINDOW_MS = 30_000
+// Buffer headroom for one window. At 10ms a full 30s window is ~3000 samples.
+const MAX_BUFFER_SIZE = 4500
+// Retained span: 20 windows x 30s = the last ten minutes. Bounded because this
 // runs for the life of the tab.
-const MAX_RETAINED_WINDOWS = 60
+const MAX_RETAINED_WINDOWS = 20
 // A window is MARKED, not gated, when it contains a task this long. 50ms is the
 // platform's own `longtask` threshold.
 const LONG_TASK_MS = 50
