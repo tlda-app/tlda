@@ -1541,11 +1541,21 @@ export function deliverOperationMailboxCompletion(mailbox, status, detail = {}) 
 // ---- tmux helpers ----
 
 // Terminal-notification fallback for harnesses without a first-class channel.
-// Single-lined so an embedded newline can't submit the prompt early.
+// Single-lined so an embedded newline can't submit the prompt early, and
+// trailing backslashes stripped so TUI composers (measured on agy 1.5.22)
+// don't consume `\` + Enter as newline continuation instead of submitting.
+export function formatTerminalNoticeLine(text) {
+  return String(text || '')
+    .replace(/\s*\n\s*/g, ' · ')
+    .trim()
+    .replace(/(?:\\+\s*)+$/, '')
+    .trimEnd();
+}
+
 // execFileSync (args array) avoids any shell-escaping of the message content.
 function tmuxSendText(sessionName, text, settleMs = 0) {
   try {
-    const line = String(text || '').replace(/\s*\n\s*/g, ' · ').trim();
+    const line = formatTerminalNoticeLine(text);
     if (!line) return false;
     execFileSync('tmux', ['send-keys', '-t', sessionName, '--', line], { timeout: 5000 });
     if (settleMs > 0) {
@@ -1997,7 +2007,7 @@ async function museWakeDeferHuman(session, region) {
 }
 
 function requestMuseWake(content) {
-  const line = String(content || '').replace(/\s*\n\s*/g, ' · ').trim();
+  const line = formatTerminalNoticeLine(content);
   if (!line) return false;
   if (!process.env.FLEET_TMUX_SESSION) {
     process.stderr.write('[fleet-channel] no FLEET_TMUX_SESSION for muse wake\n');
@@ -2070,7 +2080,7 @@ async function waitForAgyPane(sessionName, timeoutMs, predicate) {
 // finished there rather than pasted a second time: agy queues input submitted
 // mid-turn and runs it after the turn, so a second paste is a second notice.
 async function tmuxSubmitTextVerifiedAgy(sessionName, text, { alreadyTyped = false, write = {}, wasRead } = {}) {
-  const line = String(text || '').replace(/\s*\n\s*/g, ' · ').trim();
+  const line = formatTerminalNoticeLine(text);
   if (!line) return false;
   const probe = agyProbe(line);
   if (!alreadyTyped) tmuxPasteNotice(sessionName, line, () => { write.text = line; });
@@ -7949,7 +7959,11 @@ async function deliverCodexInboxNotice(content, meta) {
       timeoutMs: CODEX_NOTIFY_SUBMIT_TIMEOUT_MS,
     });
     recordTerminalNoticeSubmitted({ session, text: content, eventIds: meta.eventIds });
-    process.stderr.write(`[fleet-channel] codex inbox queue accepted ${accepted.queueId} for thread ${accepted.threadId}; agent receipt and inbox read unconfirmed\n`);
+    if (accepted.status === 'already-queued') {
+      process.stderr.write(`[fleet-channel] codex inbox queue already holds doorbell ${accepted.queueId} for thread ${accepted.threadId}; skipped duplicate enqueue\n`);
+    } else {
+      process.stderr.write(`[fleet-channel] codex inbox queue accepted ${accepted.queueId} for thread ${accepted.threadId}; agent receipt and inbox read unconfirmed\n`);
+    }
     // Broker ACK retires this attempt after native persistence, not mail read.
     return true;
   } finally {
@@ -7972,7 +7986,8 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
   }
   try {
     const composerEmpty = harness === 'codex' ? codexComposerEmpty : agyComposerEmpty;
-    const line = String(content).replace(/\s*\n\s*/g, ' · ').trim();
+    const line = formatTerminalNoticeLine(content);
+    if (!line) return false;
     const write = hold.write ||= {};
     // A notice this process typed whose Enter never landed is still ours.
     // Finish it rather than hold behind it as though it were a draft.

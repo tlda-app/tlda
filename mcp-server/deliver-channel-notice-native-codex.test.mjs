@@ -162,3 +162,45 @@ test('actual broker handling NAKs uncertainty, ACKs acceptance and retains its f
     assert.match(failures[0].error, /acceptance unconfirmed/)
   } finally { await inbox.stop(); stopped.forEach(stop => stop()) }
 })
+
+test('mid-turn inbox() reads do not stack duplicate codex queue doorbells while one remains unpopped in queue_1.sqlite', async () => {
+  const { default: Database } = await import('better-sqlite3')
+  const dbPath = join(root, 'queue_1.sqlite')
+  const db = new Database(dbPath)
+  db.exec(`
+    CREATE TABLE queued_items (
+      id TEXT PRIMARY KEY NOT NULL,
+      thread_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      queue_order INTEGER NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+  `)
+  try {
+    assert.equal(await deliverChannelNotice(notice, { ...meta, eventIds: [301] }), true)
+    assert.equal(calls().length, 1)
+    // Simulate Codex storing the queued doorbell until task_complete.
+    db.prepare('INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)').run(
+      'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      process.env.CODEX_THREAD_ID,
+      JSON.stringify({ UserInput: { content: [{ type: 'text', text: '📬 Check your inbox().', text_elements: [] }] } }),
+      1, Date.now(), Date.now(),
+    )
+    // Agent polls inbox() mid-turn repeatedly while new messages arrive — must NOT stack more queue entries!
+    for (const id of [302, 303, 304, 305]) {
+      recordInboxNoticeRead({ eventIds: [id - 1] })
+      assert.equal(await deliverChannelNotice(notice, { ...meta, eventIds: [id] }), true)
+    }
+    assert.equal(calls().length, 1, 'zero duplicate codex queue calls while doorbell sits unpopped')
+
+    // Once task_complete pops the queued doorbell, a subsequent message after inbox() enqueues cleanly.
+    db.prepare('DELETE FROM queued_items').run()
+    recordInboxNoticeRead({ eventIds: [305] })
+    assert.equal(await deliverChannelNotice(notice, { ...meta, eventIds: [306] }), true)
+    assert.equal(calls().length, 2)
+  } finally {
+    db.close()
+    rmSync(dbPath, { force: true })
+  }
+})

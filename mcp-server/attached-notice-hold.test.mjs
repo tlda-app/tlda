@@ -180,3 +180,20 @@ for (const harness of ['agy', 'codex']) {
     }), 'hold')
   })
 }
+
+test('formatTerminalNoticeLine strips trailing backslashes that turn Enter into newline continuation in TUI composers', async () => {
+  const { formatTerminalNoticeLine } = await import('./fleet-tools.mjs')
+  assert.equal(
+    formatTerminalNoticeLine('📬 Check your inbox(). You have a message from skip: what animation, really?\\'),
+    '📬 Check your inbox(). You have a message from skip: what animation, really?',
+  )
+  assert.equal(
+    formatTerminalNoticeLine('📬 Check your inbox(). Line one\nLine two \\\\  '),
+    '📬 Check your inbox(). Line one · Line two',
+  )
+  assert.equal(
+    formatTerminalNoticeLine('📬 Check your inbox(). Use \\begin{aligned} and \\alpha'),
+    '📬 Check your inbox(). Use \\begin{aligned} and \\alpha',
+  )
+  assert.equal(formatTerminalNoticeLine('   \\\\  '), '')
+})

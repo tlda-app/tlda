@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CODEX_INBOX_DOORBELL, enqueueCodexInboxNotice, isOrdinaryCodexInboxNotice } from './codex-inbox-queue.mjs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import Database from 'better-sqlite3'
+import { CODEX_INBOX_DOORBELL, enqueueCodexInboxNotice, findPendingCodexInboxDoorbell, isOrdinaryCodexInboxNotice } from './codex-inbox-queue.mjs'
 
 const threadId = '11111111-2222-4333-8444-555555555555'
 const queueId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -73,5 +77,98 @@ test('lost response, nonzero exit and absent executable are not acceptance', asy
 test('only a complete same-thread acceptance receipt is accepted', async () => {
   for (const stdout of ['', 'ok', receipt.replace(threadId, queueId), receipt.replace(queueId, 'not-an-id'), `${receipt}unexpected output`]) {
     await assert.rejects(enqueueCodexInboxNotice({ env, run: async () => ({ stdout }) }), /acceptance unconfirmed/)
+  }
+})
+
+function createCodexQueueDb(dir, filename = 'queue_1.sqlite') {
+  const db = new Database(join(dir, filename))
+  db.exec(`
+    CREATE TABLE queued_items (
+      id TEXT PRIMARY KEY NOT NULL,
+      thread_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      queue_order INTEGER NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+  `)
+  return db
+}
+
+function userInputJson(text) {
+  return JSON.stringify({
+    UserInput: {
+      content: [{ type: 'text', text, text_elements: [] }],
+      client_id: '01a23aa0-1822-7f32-9dac-3fa9be59f717',
+    },
+  })
+}
+
+test('skips duplicate codex queue when queue_1.sqlite already holds a pending inbox doorbell for this thread', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-queue-dedup-'))
+  const db = createCodexQueueDb(home)
+  try {
+    const testEnv = { CODEX_THREAD_ID: threadId, CODEX_HOME: home, PATH: '/test/bin' }
+    const otherThread = '22222222-3333-4444-8555-666666666666'
+    // Different thread's doorbell or a non-doorbell human prompt must NOT suppress enqueue.
+    db.prepare('INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)').run(
+      'q-other-thread', otherThread, userInputJson(CODEX_INBOX_DOORBELL), 1, 1000, 1000,
+    )
+    db.prepare('INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)').run(
+      'q-human-prompt', threadId, userInputJson('Please continue with slide 3'), 2, 1001, 1001,
+    )
+    assert.equal(findPendingCodexInboxDoorbell({ env: testEnv, threadId }), null)
+
+    let calls = 0
+    const first = await enqueueCodexInboxNotice({
+      env: testEnv,
+      run: async () => { calls++; return { stdout: receipt } },
+    })
+    assert.deepEqual(first, { status: 'accepted', queueId, threadId })
+    assert.equal(calls, 1)
+
+    // Simulate Codex persisting the queued doorbell in queue_1.sqlite (unpopped while turn runs).
+    db.prepare('INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)').run(
+      queueId, threadId, userInputJson(CODEX_INBOX_DOORBELL), 3, 1002, 1002,
+    )
+    const second = await enqueueCodexInboxNotice({
+      env: testEnv,
+      run: async () => { calls++; return { stdout: receipt } },
+    })
+    assert.deepEqual(second, { status: 'already-queued', queueId, threadId })
+    assert.equal(calls, 1, 'must not spawn codex queue while doorbell is already queued')
+
+    // Once Codex pops the queued doorbell after task_complete, a fresh enqueue is allowed again.
+    db.prepare('DELETE FROM queued_items WHERE id = ?').run(queueId)
+    const third = await enqueueCodexInboxNotice({
+      env: testEnv,
+      run: async () => { calls++; return { stdout: receipt } },
+    })
+    assert.deepEqual(third, { status: 'accepted', queueId, threadId })
+    assert.equal(calls, 2)
+  } finally {
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('prefers the highest-versioned queue_N.sqlite database when multiple exist', () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-queue-ver-'))
+  const db1 = createCodexQueueDb(home, 'queue_1.sqlite')
+  const db2 = createCodexQueueDb(home, 'queue_2.sqlite')
+  try {
+    db1.prepare('INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)').run(
+      'old-id', threadId, userInputJson(CODEX_INBOX_DOORBELL), 1, 1000, 1000,
+    )
+    // queue_2.sqlite is empty -> should not match stale queue_1.sqlite
+    assert.equal(findPendingCodexInboxDoorbell({ env: { CODEX_HOME: home }, threadId }), null)
+    db2.prepare('INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)').run(
+      'new-id', threadId, userInputJson(CODEX_INBOX_DOORBELL), 1, 2000, 2000,
+    )
+    assert.deepEqual(findPendingCodexInboxDoorbell({ env: { CODEX_HOME: home }, threadId }), { queueId: 'new-id', threadId })
+  } finally {
+    db1.close()
+    db2.close()
+    rmSync(home, { recursive: true, force: true })
   }
 })
