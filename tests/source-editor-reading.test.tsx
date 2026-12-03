@@ -43,16 +43,27 @@ const deck = ['---', 'title: Deck', '---', '', '# Section', '', '## Slide {#firs
   '', '```{r}', '#| label: plot', '# a comment, not a heading', 'plot(1)', '```', '', '::: {.notes}', 'Speaker note', ':::',
   '', '## Second', '', 'Text with $x$ and **bold**.'].join('\n')
 
-test('Outline is the file: every character is text, headings styled, markers kept and dimmed', () => {
+test('Outline is the file: headings styled, markers dimmed, attrs tucked into tooltips, math rendered', () => {
   const view = open(deck)
   try {
     const text = view.contentDOM.textContent || ''
-    for (const part of ['title: Deck', '# Section', '## Slide {#first}', 'Speaker note', 'Text with $x$ and **bold**.'])
-      assert.ok(text.includes(part), `${part} is shown as written`)
+    for (const part of ['title: Deck', '# Section', '## Slide', 'Speaker note'])
+      assert.ok(text.includes(part), `${part} is shown`)
+    assert.ok(!text.includes('{#first}'), 'heading attribute block is hidden from outline text')
+    assert.equal(lineEl(view, '## Slide')!.title, '{#first}', 'heading attribute stays inspectable on hover')
+    assert.ok(view.contentDOM.querySelector('.cm-outline-math-inline .katex'), 'inline math renders with KaTeX')
     assert.ok(lineEl(view, '# Section')!.classList.contains('cm-outline-h1'))
     assert.ok(lineEl(view, '## Second')!.classList.contains('cm-outline-h2'))
     assert.equal(lineEl(view, '## Slide')!.querySelector('.cm-outline-marker')?.textContent, '## ')
+    // R chunk without a built figure collapses to a chip and refolds in one click; when expanded, # comments are not headings
+    const rChip = [...view.contentDOM.querySelectorAll('.cm-outline-collapsed-block button')].find(b => b.textContent?.startsWith('R · plot'))!
+    assert.ok(rChip, 'code-only R chunk collapses to a labeled chip')
+    rChip.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
     assert.ok(!lineEl(view, '# a comment')!.classList.contains('cm-outline-heading'), 'a comment in a chunk is not a heading')
+    const hideR = [...view.contentDOM.querySelectorAll('.cm-outline-fence-badge--raw')].find(b => b.textContent === 'hide R')!
+    assert.ok(hideR, 'expanded R chunk carries a one-click refold toggle')
+    hideR.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.doesNotMatch(view.contentDOM.textContent || '', /plot\(1\)/, 'one-click hide R refolds the chunk')
     assert.ok(!lineEl(view, 'title: Deck')!.classList.contains('cm-outline-heading'))
     assert.equal(view.state.doc.toString(), deck)
   } finally { view.destroy() }
@@ -145,6 +156,7 @@ test('an R chunk with a built figure shows the figure over its folded code; the 
     assert.equal(view.contentDOM.querySelectorAll('.cm-outline-image').length, 1, 'a chunk with no figure shows no image')
     assert.equal(figure.title, 'lhs-lines', 'the label is a tooltip only')
     assert.doesNotMatch((view.contentDOM.textContent || '').replace('#| label: lhs-lines', ''), /lhs-lines/, 'and never a line of its own')
+    assert.doesNotMatch(view.contentDOM.textContent || '', /```\{r\}/, 'no dangling ```{r} fence left under the figure card')
     assert.match(figure.querySelector('img')!.getAttribute('src')!, /\/docs\/p\/deck_files\/figure-revealjs\/lhs-lines-1\.svg$/)
     assert.doesNotMatch(view.contentDOM.textContent || '', /plot\(1\)/, 'its code is folded beneath it')
     figure.querySelector('button')!.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
@@ -219,12 +231,22 @@ test('a blockquote stays the file\'s own lines, each styled as a quote', () => {
   } finally { view.destroy() }
 })
 
-test('display math is text: a + or - line inside $$ is not a bullet', () => {
+test('display math renders with KaTeX, toggles to raw TeX where + or - lines are not bullets, and keeps source intact', () => {
   const source = '## Slide\n\n$$\n  a\n  + b\n  - c\n$$\n\n- real\n  - child\n'
   const view = open(source)
   try {
     assert.equal(view.contentDOM.querySelectorAll('.cm-outline-bullet-arrow').length, 1, 'only the real bullet with a child')
+    const mathBlock = view.contentDOM.querySelector('.cm-outline-math-block') as HTMLElement
+    assert.ok(mathBlock?.querySelector('.katex'), 'display math renders with KaTeX')
+    // Click tex toggle to reveal raw TeX lines
+    mathBlock.querySelector('.cm-outline-math-toggle')!.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.equal(view.contentDOM.querySelector('.cm-outline-math-block'), null)
+    assert.equal(view.contentDOM.querySelectorAll('.cm-outline-bullet-arrow').length, 1, 'raw + or - lines inside $$ are still not bullets')
     assert.ok(lineEl(view, '+ b')!.textContent!.includes('+ b'))
+    // Click math button to render again
+    const back = [...view.contentDOM.querySelectorAll('.cm-outline-fence-badge--raw')].find(b => b.textContent === 'math')!
+    back.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.ok(view.contentDOM.querySelector('.cm-outline-math-block .katex'))
     assert.equal(view.state.doc.toString(), source)
   } finally { view.destroy() }
 })
@@ -357,5 +379,101 @@ test('unclosed ::: fences stay visible as plain text while typing', () => {
   try {
     assert.match(view.contentDOM.textContent || '', /::: \{\.center\}/)
     assert.equal(view.contentDOM.querySelectorAll('.cm-outline-fence-badge').length, 0)
+  } finally { view.destroy() }
+})
+
+test('Pandoc bracketed spans render as styled editable text without raw brackets or attribute clutter', () => {
+  const source = [
+    '## Slide {#intro .constitutional-story}',
+    '',
+    '- Back to the [population effect]{.bg style="--col: #7df97d;"}. [Draw a sample]{.step-cue}',
+    '- Compare [nonsmoking]{.groupa} [$10\\%$]{.groupa} to [smoking]{.groupb} [$20\\%$]{.groupb}.',
+    '- The [rate difference]{.shadedpurple} stays plain text.',
+    '',
+  ].join('\n')
+  const view = open(source)
+  try {
+    const text = view.contentDOM.textContent || ''
+    assert.doesNotMatch(text, /style="--col:|step-cue|groupa|groupb|shadedpurple|#intro|constitutional-story/)
+    assert.ok(text.includes('population effect'))
+    assert.ok(text.includes('Draw a sample'))
+    assert.ok(text.includes('nonsmoking'))
+    assert.ok(text.includes('rate difference'))
+
+    const bgSpan = view.contentDOM.querySelector('.cm-outline-span-bg') as HTMLElement
+    assert.ok(bgSpan, 'bg span styled')
+    assert.equal(bgSpan.textContent, 'population effect')
+    assert.equal(bgSpan.title, '{.bg style="--col: #7df97d;"}')
+    assert.ok(view.contentDOM.querySelector('.cm-outline-span-step-cue')?.textContent === 'Draw a sample')
+    assert.ok(view.contentDOM.querySelector('.cm-outline-span-groupa .katex'), 'inline math inside a styled span renders with KaTeX')
+
+    // Caret moving across all lines changes nothing on screen
+    const before = view.contentDOM.innerHTML
+    for (let n = 1; n <= view.state.doc.lines; n++) {
+      view.dispatch({ selection: { anchor: view.state.doc.line(n).from } })
+      view.dispatch({ selection: { anchor: view.state.doc.line(n).to } })
+      assert.equal(view.contentDOM.innerHTML, before, `caret on line ${n}`)
+    }
+
+    // Editing inside the span edits only the plain text while preserving its attributes in the file
+    const at = source.indexOf('population effect')
+    view.dispatch({ changes: { from: at, to: at + 'population'.length, insert: 'true population' }, userEvent: 'input.type' })
+    assert.equal(view.state.doc.toString(), source.replace('[population effect]', '[true population effect]'))
+  } finally { view.destroy() }
+})
+
+test('{=html} style blocks and ::: {.hidden} setup blocks collapse into quiet expandable chips', () => {
+  const source = [
+    '::: {.hidden}',
+    '{{< include shared/shared-code.qmd >}}',
+    '```{r}',
+    'x <- 1',
+    '```',
+    ':::',
+    '',
+    '## How Did They Explain It? {#paper-constitutional .constitutional-story}',
+    '',
+    '```{=html}',
+    '<style>',
+    '.hormone-figure { padding-top: 1em; }',
+    '.hormone-story { display: inline; }',
+    '</style>',
+    '```',
+    '',
+    '- Visible beat.',
+    '',
+  ].join('\n')
+  const view = open(source)
+  try {
+    const text = view.contentDOM.textContent || ''
+    assert.doesNotMatch(text, /hormone-figure|shared-code\.qmd|x <- 1/)
+    assert.ok(text.includes('Visible beat.'))
+    const chips = [...view.contentDOM.querySelectorAll('.cm-outline-collapsed-block button')] as HTMLButtonElement[]
+    assert.deepEqual(chips.map(c => c.textContent), ['hidden (6 lines)', 'style (6 lines)'])
+
+    // Click style chip to inspect raw CSS, then collapse back
+    chips[1].dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.match(view.contentDOM.textContent || '', /\.hormone-figure/)
+    const hideBtn = [...view.contentDOM.querySelectorAll('.cm-outline-fence-badge--raw')].find(b => b.textContent === 'hide style')!
+    hideBtn.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.doesNotMatch(view.contentDOM.textContent || '', /\.hormone-figure/)
+    assert.equal(view.state.doc.toString(), source)
+  } finally { view.destroy() }
+})
+
+test('inline math click toggles raw TeX on that line and toggles back to KaTeX', () => {
+  const source = '## Slide\n\n- Rate is $p_1 - p_0$ while knitr $`r n`$ stays raw.\n'
+  const view = open(source)
+  try {
+    const inlineMath = view.contentDOM.querySelectorAll('.cm-outline-math-inline')
+    assert.equal(inlineMath.length, 1, 'only pure TeX renders; knitr inline R stays raw')
+    assert.ok((view.contentDOM.textContent || '').includes('`r n`'))
+    inlineMath[0].dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.equal(view.contentDOM.querySelectorAll('.cm-outline-math-inline').length, 0)
+    assert.ok((view.contentDOM.textContent || '').includes('$p_1 - p_0$'))
+    const mathBtn = [...view.contentDOM.querySelectorAll('.cm-outline-fence-badge--raw')].find(b => b.textContent === 'math')!
+    mathBtn.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.equal(view.contentDOM.querySelectorAll('.cm-outline-math-inline').length, 1)
+    assert.equal(view.state.doc.toString(), source)
   } finally { view.destroy() }
 })
