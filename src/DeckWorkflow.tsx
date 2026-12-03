@@ -144,14 +144,16 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads, arrang
 
   // Camera movement repositions these controls every frame; unchanged source
   // comparisons must not parse the whole deck again on those renders.
-  const sources = useMemo(() => source.loaded ? slideSources(source.source, slides) as Record<string, string | null> : {}, [source.loaded, source.source, slides])
-  const shownSources = useMemo(() => rendered.loaded ? slideSources(rendered.source, slides) as Record<string, string | null> : {}, [rendered.loaded, rendered.source, slides])
-  const selection = (depth: Depth): DepthSelection => ({
-    depth,
-    revision: rendered.revision,
-    order: sourceSlideOrder(rendered.source, slides),
-    source: Object.fromEntries(Object.entries(shownSources).map(([key, text]) => [key, text === null ? null : sourceAtDepth(text, depth)])),
-  })
+  const sources = useMemo(() => (source.loaded && selections.length > 0) ? slideSources(source.source, slides) as Record<string, string | null> : {}, [source.loaded, selections.length, source.source, slides])
+  const selection = (depth: Depth): DepthSelection => {
+    const shownSources = rendered.loaded ? slideSources(rendered.source, slides) as Record<string, string | null> : {}
+    return {
+      depth,
+      revision: rendered.revision,
+      order: sourceSlideOrder(rendered.source, slides),
+      source: Object.fromEntries(Object.entries(shownSources).map(([key, text]) => [key, text === null ? null : sourceAtDepth(text, depth)])),
+    }
+  }
   const save = (next: DeckDepthChoice) => setPref('deck-display-depths', { ...getPref('deck-display-depths'), [document.name]: next })
   const human = identity.identityResolved && !identity.needsIdentity && ownAgent?.id === identity.id && ownAgent?.human === true
   const contentNotices = useMemo(() => source.loaded ? depthContentNotices(choice, sources, slides) : [], [source.loaded, choice, sources, slides])

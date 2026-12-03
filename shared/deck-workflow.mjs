@@ -6,13 +6,26 @@ export const DECK_DEPTH_PREF = 'deck-display-depths'
 const WALKTHROUGH = /^[ \t]{0,3}<!--\s*working-spec\b([^]*?)-->/gm
 const LEGACY_WALKTHROUGH = /<!--\s*Verbatim working spec, Skip to candy-writer, chat#9801268\b[\s\S]*?-->/g
 
+const mdPlain = new MarkdownIt({ html: true })
+const mdInlineComments = new MarkdownIt({ html: true })
+mdInlineComments.inline.ruler.at('html_inline', (state, silent) => {
+  const start = state.pos
+  const matched = htmlInline(state, silent)
+  if (matched && !silent && state.src.startsWith('<!--', start)) {
+    state.env.ranges.push([state.env.sourceOffset + start, state.env.sourceOffset + state.pos])
+  }
+  return matched
+})
+
 function commentMatches(source, pattern) {
+  const raw = [...source.matchAll(pattern)]
+  if (!raw.length) return []
   let offset = 0
   const starts = source.split('\n').map(line => { const start = offset; offset += line.length + 1; return start })
-  const code = new MarkdownIt({ html: true }).parse(source, {})
+  const code = mdPlain.parse(source, {})
     .filter(token => (token.type === 'fence' || token.type === 'code_block') && token.map)
     .map(token => [starts[token.map[0]], starts[token.map[1]] ?? source.length])
-  return [...source.matchAll(pattern)].filter(match => !code.some(([from, to]) => match.index >= from && match.index < to))
+  return raw.filter(match => !code.some(([from, to]) => match.index >= from && match.index < to))
 }
 
 export function walkthroughComment(text) {
@@ -34,9 +47,12 @@ export function readWalkthroughs(source) {
 
 /** Remove only our carrier, preserving line numbers in the disposable render. */
 export function stripWalkthroughs(source) {
+  const text = String(source)
   const blank = match => match.replace(/[^\r\n]/g, '')
-  const matches = [...commentMatches(String(source), WALKTHROUGH), ...commentMatches(String(source), LEGACY_WALKTHROUGH)]
-  const stripped = matches.sort((a, b) => b.index - a.index).reduce((text, match) => text.slice(0, match.index) + blank(match[0]) + text.slice(match.index + match[0].length), String(source))
+  const matches = [...commentMatches(text, WALKTHROUGH), ...commentMatches(text, LEGACY_WALKTHROUGH)]
+  const stripped = matches.length
+    ? matches.sort((a, b) => b.index - a.index).reduce((acc, match) => acc.slice(0, match.index) + blank(match[0]) + acc.slice(match.index + match[0].length), text)
+    : text
   if (commentMatches(stripped, /<!--\s*working-spec\b/g).length) throw new Error('Unclosed working-spec comment')
   return stripped
 }
@@ -53,27 +69,24 @@ export function effectiveDepth(choice, id) {
 }
 
 function stripNonrenderedComments(source) {
+  if (!source.includes('<!--')) return source
   let offset = 0
   const starts = source.split('\n').map(line => { const start = offset; offset += line.length + 1; return start })
-  const md = new MarkdownIt({ html: true })
-  const tokens = md.parse(source, {})
+  const tokens = mdPlain.parse(source, {})
   const ranges = []
   // Parse original inline spans so offsets still address source, including
   // list/quote prefixes. The parser skips escaped markup and code spans.
-  md.inline.ruler.at('html_inline', (state, silent) => {
-    const start = state.pos
-    const matched = htmlInline(state, silent)
-    if (matched && !silent && state.src.startsWith('<!--', start)) ranges.push([state.env.sourceOffset + start, state.env.sourceOffset + state.pos])
-    return matched
-  })
   for (const token of tokens) {
     if (!token.map) continue
     const start = starts[token.map[0]], end = starts[token.map[1]] ?? source.length
     const raw = source.slice(start, end)
     if (token.type === 'html_block') {
       for (const match of raw.matchAll(/<!--[\s\S]*?-->/g)) ranges.push([start + match.index, start + match.index + match[0].length])
-    } else if (token.type === 'inline') md.inline.parse(raw, md, { sourceOffset: start }, [])
+    } else if (token.type === 'inline' && raw.includes('<!--')) {
+      mdInlineComments.inline.parse(raw, mdInlineComments, { sourceOffset: start, ranges }, [])
+    }
   }
+  if (!ranges.length) return source
   return ranges.sort((a, b) => b[0] - a[0]).reduce((text, [start, end]) => text.slice(0, start) + text.slice(end), source)
 }
 
@@ -82,7 +95,7 @@ export function sourceAtDepth(source, depth) {
   const clean = stripNonrenderedComments(String(source))
   if (depth === 4) return clean
   const lines = clean.split('\n')
-  const tokens = new MarkdownIt({ html: true }).parse(clean, {})
+  const tokens = mdPlain.parse(clean, {})
   const descriptionLines = new Set()
   let descriptionDepth = 0
   for (let i = 0; i < lines.length; i++) {
@@ -104,9 +117,8 @@ export function sourceAtDepth(source, depth) {
   return lines.filter(line => line.trim()).join('\n')
 }
 
-function sourceHeadings(source) {
-  const lines = stripWalkthroughs(source).split('\n')
-  const tokens = new MarkdownIt({ html: true }).parse(lines.join('\n'), {})
+function headingsFromClean(clean) {
+  const tokens = mdPlain.parse(clean, {})
   return tokens.flatMap((token, index) => token.type === 'heading_open' && /^h[12]$/.test(token.tag) && token.map
     ? [{ ...token, title: (tokens[index + 1]?.content || '').replace(/\s*\{[^}]*\}\s*$/, '') }] : [])
 }
@@ -118,9 +130,10 @@ function headingForSlide(heading, lines, slide) {
 
 /** Current source order, independent of which slides an older build contains. */
 export function sourceSlideOrder(source, slides) {
-  const lines = stripWalkthroughs(source).split('\n')
+  const clean = stripWalkthroughs(source)
+  const lines = clean.split('\n')
   const used = new Set()
-  return sourceHeadings(source).map(heading => {
+  return headingsFromClean(clean).map(heading => {
     const explicit = lines[heading.map[0]].match(/\{[^}]*#([^\s}]+)/)?.[1]
     const available = slides.filter(slide => !used.has(slide.id))
     const slide = available.find(slide => slide.title === heading.title)
@@ -132,9 +145,12 @@ export function sourceSlideOrder(source, slides) {
 }
 
 export function bindWalkthroughs(source, slides) {
-  const lines = stripWalkthroughs(source).split('\n')
-  const headings = sourceHeadings(source)
-  return readWalkthroughs(source).blocks.map(block => {
+  const blocks = readWalkthroughs(source).blocks
+  if (!blocks.length) return []
+  const clean = stripWalkthroughs(source)
+  const lines = clean.split('\n')
+  const headings = headingsFromClean(clean)
+  return blocks.map(block => {
     const line = source.slice(0, block.end).split('\n').length
     const heading = headings.find(token => token.map[0] + 1 > line)
     const slide = heading && slides.find(slide => headingForSlide(heading, lines, slide))
@@ -145,7 +161,7 @@ export function bindWalkthroughs(source, slides) {
 export function slideSources(source, slides) {
   const clean = stripWalkthroughs(source)
   const lines = clean.split('\n')
-  const headings = sourceHeadings(source)
+  const headings = headingsFromClean(clean)
   return Object.fromEntries(slides.map(slide => {
     if (slide.sourceKind === 'title-metadata') return [slide.id, titleMetadataSource(source)]
     const heading = headings.find(token => headingForSlide(token, lines, slide))

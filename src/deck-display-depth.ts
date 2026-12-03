@@ -33,9 +33,11 @@ export function depthContentNotices(choice: DeckDepthChoice, sources: Record<str
 }
 
 export function depthSequenceNotices(choice: DeckDepthChoice, source: string, slides: Array<{ id?: string; title?: string; sourceLine?: number }>) {
+  const selections = depthSelections(choice)
+  if (!selections.length) return []
   const current = sourceSlideOrder(source, slides) as string[]
   const notices = new Set<string>()
-  for (const selection of depthSelections(choice)) {
+  for (const selection of selections) {
     if (!selection.order) {
       notices.add('Prior slide order unavailable for this depth selection.')
       continue

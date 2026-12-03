@@ -99,3 +99,22 @@ test('realized whole sequence retains description text as nonvisual accessibilit
     assert.equal(associateFigureDescriptions('<main><div class="figure-description">Reader unchanged</div></main>'), '<main><div class="figure-description">Reader unchanged</div></main>')
   } finally { dom.window.close() }
 })
+
+test('walkthrough and depth helpers preserve behavior and avoid redundant parses on large comment-free decks', () => {
+  const slides = Array.from({ length: 60 }, (_, i) => ({ id: `slide-${i + 1}`, title: `Slide ${i + 1}` }))
+  const large = slides.map(s => `## ${s.title} {#${s.id}}\n\n${'- Main point\n  - Sub detail\n'.repeat(20)}\n`).join('\n')
+  const t0 = performance.now()
+  assert.deepEqual(readWalkthroughs(large).blocks, [])
+  assert.equal(stripWalkthroughs(large), large)
+  assert.deepEqual(bindWalkthroughs(large, slides), [])
+  assert.equal(sourceAtDepth(large, 4), large)
+  const fastMs = performance.now() - t0
+  assert.ok(fastMs < 250, `comment-free walkthrough/depth fast path took ${fastMs.toFixed(1)}ms`)
+
+  const withComment = `${large}\n<!-- working-spec\nKeep this note\n-->\n## Final {#final}\n\n- Visible <!-- inline note --> text\n`
+  const allSlides = [...slides, { id: 'final', title: 'Final' }]
+  assert.equal(readWalkthroughs(withComment).blocks.length, 1)
+  assert.equal(bindWalkthroughs(withComment, allSlides)[0].slide, 'final')
+  assert.equal(slideSources(withComment, allSlides).final.includes('Keep this note'), false)
+  assert.equal(sourceAtDepth(slideSources(withComment, allSlides).final, 4).includes('inline note'), false)
+})

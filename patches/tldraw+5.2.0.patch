@@ -117,3 +117,180 @@ index fb6c4e6..13239e3 100644
  
  		ctx.beginPath()
  		ctx.moveTo(s(t * 1), s(t * 3))
+diff --git a/node_modules/tldraw/dist-cjs/lib/overlays/CollaboratorCursorOverlayUtil.js b/node_modules/tldraw/dist-cjs/lib/overlays/CollaboratorCursorOverlayUtil.js
+index 803e32a..6d71724 100644
+--- a/node_modules/tldraw/dist-cjs/lib/overlays/CollaboratorCursorOverlayUtil.js
++++ b/node_modules/tldraw/dist-cjs/lib/overlays/CollaboratorCursorOverlayUtil.js
+@@ -48,9 +48,19 @@ function getCursorPaths() {
+ }
+ const TRUNCATE_CACHE_MAX = 200;
+ const DEFAULT_LABEL_FONT_FAMILY = "'tldraw_sans', sans-serif";
++// tlda: cache --tl-font-sans per container and resolve lazily after viewport
++// culling so panning with collaborator cursors does not trigger a synchronous
++// getComputedStyle recalc on every frame.
++const _labelFontFamilyCache = /* @__PURE__ */ new WeakMap();
+ function getLabelFontFamily(editorContainer, editorWindow) {
++  const cached = _labelFontFamilyCache.get(editorContainer);
++  if (cached !== void 0) return cached;
+   const fontFamily = editorWindow.getComputedStyle(editorContainer).getPropertyValue("--tl-font-sans").trim();
+-  return fontFamily && !fontFamily.includes("var(") ? fontFamily : DEFAULT_LABEL_FONT_FAMILY;
++  const resolved = fontFamily && !fontFamily.includes("var(") ? fontFamily : DEFAULT_LABEL_FONT_FAMILY;
++  if (editorContainer && typeof editorContainer === "object" && editorContainer.isConnected !== false) {
++    _labelFontFamilyCache.set(editorContainer, resolved);
++  }
++  return resolved;
+ }
+ class CollaboratorCursorOverlayUtil extends import_editor.OverlayUtil {
+   static type = "collaborator_cursor";
+@@ -88,10 +98,7 @@ class CollaboratorCursorOverlayUtil extends import_editor.OverlayUtil {
+     const viewport = this.editor.getViewportPageBounds();
+     const viewportMarginX = 12 / zoom;
+     const viewportMarginY = 16 / zoom;
+-    const labelFontFamily = getLabelFontFamily(
+-      this.editor.getContainer(),
+-      this.editor.getContainerWindow()
+-    );
++    let labelFontFamily = null;
+     let paths = null;
+     for (const overlay of overlays) {
+       const { x, y, color, name, chatMessage } = overlay.props;
+@@ -112,11 +119,19 @@ class CollaboratorCursorOverlayUtil extends import_editor.OverlayUtil {
+       ctx.fill(paths.fillHead);
+       ctx.fill(paths.fillTail);
+       if (chatMessage) {
++        labelFontFamily ??= getLabelFontFamily(
++          this.editor.getContainer(),
++          this.editor.getContainerWindow()
++        );
+         if (name) {
+           this._drawNameTitle(ctx, name, color, labelFontFamily);
+         }
+         this._drawChatBubble(ctx, chatMessage, color, labelFontFamily);
+       } else if (name) {
++        labelFontFamily ??= getLabelFontFamily(
++          this.editor.getContainer(),
++          this.editor.getContainerWindow()
++        );
+         this._drawNameTag(ctx, name, color, labelFontFamily);
+       }
+       ctx.restore();
+diff --git a/node_modules/tldraw/dist-esm/lib/overlays/CollaboratorCursorOverlayUtil.mjs b/node_modules/tldraw/dist-esm/lib/overlays/CollaboratorCursorOverlayUtil.mjs
+index 8ab0f3f..730b22a 100644
+--- a/node_modules/tldraw/dist-esm/lib/overlays/CollaboratorCursorOverlayUtil.mjs
++++ b/node_modules/tldraw/dist-esm/lib/overlays/CollaboratorCursorOverlayUtil.mjs
+@@ -25,9 +25,19 @@ function getCursorPaths() {
+ }
+ const TRUNCATE_CACHE_MAX = 200;
+ const DEFAULT_LABEL_FONT_FAMILY = "'tldraw_sans', sans-serif";
++// tlda: cache --tl-font-sans per container and resolve lazily after viewport
++// culling so panning with collaborator cursors does not trigger a synchronous
++// getComputedStyle recalc on every frame.
++const _labelFontFamilyCache = /* @__PURE__ */ new WeakMap();
+ function getLabelFontFamily(editorContainer, editorWindow) {
++  const cached = _labelFontFamilyCache.get(editorContainer);
++  if (cached !== void 0) return cached;
+   const fontFamily = editorWindow.getComputedStyle(editorContainer).getPropertyValue("--tl-font-sans").trim();
+-  return fontFamily && !fontFamily.includes("var(") ? fontFamily : DEFAULT_LABEL_FONT_FAMILY;
++  const resolved = fontFamily && !fontFamily.includes("var(") ? fontFamily : DEFAULT_LABEL_FONT_FAMILY;
++  if (editorContainer && typeof editorContainer === "object" && editorContainer.isConnected !== false) {
++    _labelFontFamilyCache.set(editorContainer, resolved);
++  }
++  return resolved;
+ }
+ class CollaboratorCursorOverlayUtil extends OverlayUtil {
+   static type = "collaborator_cursor";
+@@ -65,10 +75,7 @@ class CollaboratorCursorOverlayUtil extends OverlayUtil {
+     const viewport = this.editor.getViewportPageBounds();
+     const viewportMarginX = 12 / zoom;
+     const viewportMarginY = 16 / zoom;
+-    const labelFontFamily = getLabelFontFamily(
+-      this.editor.getContainer(),
+-      this.editor.getContainerWindow()
+-    );
++    let labelFontFamily = null;
+     let paths = null;
+     for (const overlay of overlays) {
+       const { x, y, color, name, chatMessage } = overlay.props;
+@@ -89,11 +96,19 @@ class CollaboratorCursorOverlayUtil extends OverlayUtil {
+       ctx.fill(paths.fillHead);
+       ctx.fill(paths.fillTail);
+       if (chatMessage) {
++        labelFontFamily ??= getLabelFontFamily(
++          this.editor.getContainer(),
++          this.editor.getContainerWindow()
++        );
+         if (name) {
+           this._drawNameTitle(ctx, name, color, labelFontFamily);
+         }
+         this._drawChatBubble(ctx, chatMessage, color, labelFontFamily);
+       } else if (name) {
++        labelFontFamily ??= getLabelFontFamily(
++          this.editor.getContainer(),
++          this.editor.getContainerWindow()
++        );
+         this._drawNameTag(ctx, name, color, labelFontFamily);
+       }
+       ctx.restore();
+diff --git a/node_modules/tldraw/src/lib/overlays/CollaboratorCursorOverlayUtil.ts b/node_modules/tldraw/src/lib/overlays/CollaboratorCursorOverlayUtil.ts
+index 9e8e457..d8aa6f3 100644
+--- a/node_modules/tldraw/src/lib/overlays/CollaboratorCursorOverlayUtil.ts
++++ b/node_modules/tldraw/src/lib/overlays/CollaboratorCursorOverlayUtil.ts
+@@ -48,13 +48,25 @@ function getCursorPaths() {
+ const TRUNCATE_CACHE_MAX = 200
+ const DEFAULT_LABEL_FONT_FAMILY = "'tldraw_sans', sans-serif"
+ 
++// tlda: cache --tl-font-sans per container and resolve lazily after viewport
++// culling so panning with collaborator cursors does not trigger a synchronous
++// getComputedStyle recalc on every frame.
++const _labelFontFamilyCache = new WeakMap<HTMLElement, string>()
++
+ function getLabelFontFamily(editorContainer: HTMLElement, editorWindow: Window): string {
++	const cached = _labelFontFamilyCache.get(editorContainer)
++	if (cached !== undefined) return cached
+ 	const fontFamily = editorWindow
+ 		.getComputedStyle(editorContainer)
+ 		.getPropertyValue('--tl-font-sans')
+ 		.trim()
+ 
+-	return fontFamily && !fontFamily.includes('var(') ? fontFamily : DEFAULT_LABEL_FONT_FAMILY
++	const resolved =
++		fontFamily && !fontFamily.includes('var(') ? fontFamily : DEFAULT_LABEL_FONT_FAMILY
++	if (editorContainer && typeof editorContainer === 'object' && editorContainer.isConnected !== false) {
++		_labelFontFamilyCache.set(editorContainer, resolved)
++	}
++	return resolved
+ }
+ 
+ /**
+@@ -107,10 +119,7 @@ export class CollaboratorCursorOverlayUtil extends OverlayUtil<TLCollaboratorCur
+ 		const viewport = this.editor.getViewportPageBounds()
+ 		const viewportMarginX = 12 / zoom
+ 		const viewportMarginY = 16 / zoom
+-		const labelFontFamily = getLabelFontFamily(
+-			this.editor.getContainer(),
+-			this.editor.getContainerWindow()
+-		)
++		let labelFontFamily: string | null = null
+ 		let paths: ReturnType<typeof getCursorPaths> | null = null
+ 
+ 		for (const overlay of overlays) {
+@@ -152,11 +161,19 @@ export class CollaboratorCursorOverlayUtil extends OverlayUtil<TLCollaboratorCur
+ 
+ 			// Draw name tag / chat
+ 			if (chatMessage) {
++				labelFontFamily ??= getLabelFontFamily(
++					this.editor.getContainer(),
++					this.editor.getContainerWindow()
++				)
+ 				if (name) {
+ 					this._drawNameTitle(ctx, name, color, labelFontFamily)
+ 				}
+ 				this._drawChatBubble(ctx, chatMessage, color, labelFontFamily)
+ 			} else if (name) {
++				labelFontFamily ??= getLabelFontFamily(
++					this.editor.getContainer(),
++					this.editor.getContainerWindow()
++				)
+ 				this._drawNameTag(ctx, name, color, labelFontFamily)
+ 			}
+ 
