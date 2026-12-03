@@ -221,3 +221,70 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
     dom.window.close()
   }
 })
+
+test('an embedded StandaloneChatPanel inside a HUD Inbox never portals over the inbox chrome', async () => {
+  const dom = new JSDOM(`<!doctype html>
+    <div id="outer" class="tl-container"><div class="tl-canvas__in-front">
+      <div class="fleet-hud-wrap">
+        <div id="inbox-root" class="fleet-shape fleet-inbox-shape">
+          <div id="inbox-chrome-slot"></div>
+          <div class="standalone-chat-panel fleet-inbox-conv-panel">
+            <div id="embedded-chat-root" class="fleet-shape fleet-chat-shape"></div>
+          </div>
+        </div>
+      </div>
+    </div></div>`)
+  dom.window.HTMLElement.prototype.getClientRects = () => [new dom.window.DOMRect(0, 0, 18, 54)] as unknown as DOMRectList
+  dom.window.HTMLElement.prototype.getBoundingClientRect = () => new dom.window.DOMRect(48, 72, 18, 54)
+  Object.defineProperties(dom.window.HTMLElement.prototype, {
+    offsetWidth: { get: () => 18 }, offsetHeight: { get: () => 54 },
+  })
+  class Observer { observe() {} unobserve() {} disconnect() {} }
+  const frames: FrameRequestCallback[] = []
+  Object.assign(globalThis, {
+    window: dom.window, document: dom.window.document, MutationObserver: dom.window.MutationObserver,
+    Element: dom.window.Element, Node: dom.window.Node,
+    ResizeObserver: Observer, IntersectionObserver: Observer, IS_REACT_ACT_ENVIRONMENT: true,
+    getComputedStyle: (el: Element) => dom.window.getComputedStyle(el),
+    requestAnimationFrame: (fn: FrameRequestCallback) => frames.push(fn),
+    cancelAnimationFrame: () => {},
+  })
+  const React = await import('react')
+  Object.assign(globalThis, { React })
+  const { act, createElement: h } = React
+  const { createRoot } = await import('react-dom/client')
+  const { FleetPanelButtonGroup } = await import('../src/shapes/FleetPanelChrome')
+
+  const inboxDeletes: string[] = []
+  const embeddedDeletes: string[] = []
+  const inboxEditor = { getContainer: () => document.getElementById('outer')!, deleteShapes: (ids: string[]) => inboxDeletes.push(...ids) }
+  const indexEditor = { getContainer: () => document.getElementById('outer')!, deleteShapes: (ids: string[]) => embeddedDeletes.push(...ids) }
+
+  const inboxRoot = createRoot(document.getElementById('inbox-chrome-slot')!)
+  const chatRoot = createRoot(document.getElementById('embedded-chat-root')!)
+  try {
+    await act(async () => {
+      inboxRoot.render(h(FleetPanelButtonGroup, { editor: inboxEditor as never, shape: { id: 'shape:inbox' } as never }))
+      chatRoot.render(h(FleetPanelButtonGroup, { editor: indexEditor as never, shape: { id: 'shape:standalone-chat:inbox:p1' } as never },
+        h('button', { className: 'fleet-filter-btn' }, 'filter')))
+    })
+    await act(async () => { for (const fn of frames.splice(0)) fn(0) })
+
+    const portaledStrips = [...document.querySelectorAll<HTMLElement>('[data-fleet-chrome-owner]')]
+    assert.equal(portaledStrips.length, 1, 'only the inbox shape portals into the HUD overlay, never the embedded chat')
+    assert.equal(portaledStrips[0].getAttribute('data-fleet-chrome-owner'), 'shape:inbox')
+
+    const embeddedGroup = document.querySelector('.standalone-chat-panel .fleet-btn-group')
+    assert.ok(embeddedGroup, 'embedded chat button group stays inline inside .standalone-chat-panel')
+    assert.equal(embeddedGroup.getAttribute('data-fleet-chrome-owner'), null)
+
+    await act(async () => {
+      portaledStrips[0].querySelector('.fleet-close-btn')!.dispatchEvent(new dom.window.Event('pointerup', { bubbles: true }))
+    })
+    assert.deepEqual(inboxDeletes, ['shape:inbox'], 'clicking the portaled chrome operates on the inbox shape')
+    assert.deepEqual(embeddedDeletes, [], 'the embedded indexEditor never intercepts inbox chrome clicks')
+  } finally {
+    await act(async () => { inboxRoot.unmount(); chatRoot.unmount() })
+    dom.window.close()
+  }
+})

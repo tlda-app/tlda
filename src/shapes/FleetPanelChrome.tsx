@@ -139,8 +139,16 @@ function useHudPanelChrome(editor: Editor) {
   const stripRef = useRef<HTMLDivElement>(null)
   const contextRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    const refreshHud = () => setHud(document.body.classList.contains('phone-mode') ? null
-      : anchorRef.current?.closest<HTMLElement>('.fleet-hud-wrap') || null)
+    // Embedded standalone chats (e.g. a thread opened inside FleetInboxShape)
+    // are not canvas shapes and rely on `.standalone-chat-panel` ancestry CSS
+    // to hide their fake base buttons. Never portal them into the HUD overlay,
+    // or their strip paints on top of the enclosing inbox's real ×/↗/⊞ buttons.
+    const refreshHud = () => setHud(
+      document.body.classList.contains('phone-mode')
+        || anchorRef.current?.closest('.standalone-chat-panel')
+        ? null
+        : anchorRef.current?.closest<HTMLElement>('.fleet-hud-wrap') || null,
+    )
     const observer = new MutationObserver(refreshHud)
     observer.observe(document.body, { attributes: true, attributeFilter: ['class'] })
     refreshHud()

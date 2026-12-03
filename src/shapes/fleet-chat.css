@@ -252,6 +252,14 @@ body.phone-mode .fleet-chat-shape .fleet-btn-group > :not(.fleet-filter-btn),
 .standalone-chat-panel .fleet-chat-shape .fleet-btn-group > :not(.fleet-filter-btn) {
   display: none;
 }
+/* Inside an inbox conversation, keep the embedded chat's single filter button
+   in the top-right corner so it never overlaps the inbox shape's vertically
+   centered ×/↗/⊞ chrome strip. */
+.fleet-inbox-conv-panel.standalone-chat-panel .fleet-chat-shape .fleet-btn-group {
+  top: 6px;
+  right: 2px;
+  transform: none;
+}
 .index-top-chat .standalone-chat-panel .fleet-chat-shape .fleet-btn-group > .fleet-maximize-btn {
   display: inline-flex;
   align-items: center;
