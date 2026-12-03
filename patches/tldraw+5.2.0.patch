@@ -1,122 +1,3 @@
-diff --git a/node_modules/tldraw/dist-cjs/lib/shapes/shared/defaultStyleDefs.js b/node_modules/tldraw/dist-cjs/lib/shapes/shared/defaultStyleDefs.js
-index e85fa54..5973493 100644
---- a/node_modules/tldraw/dist-cjs/lib/shapes/shared/defaultStyleDefs.js
-+++ b/node_modules/tldraw/dist-cjs/lib/shapes/shared/defaultStyleDefs.js
-@@ -70,9 +70,17 @@ function getFillDefForCanvas() {
-   };
- }
- const TILE_PATTERN_SIZE = 8;
-+const MAX_PATTERN_IMAGE_SIZE = 16384;
-+// tlda: cap the prefetched pattern LOD levels. maxEffectiveZoom is
-+// zoomSteps[last]/zoomSteps[0], and the spatial map stretches the floor to
-+// 0.001, so uncapped this prefetches 14 levels x2 themes including 16384px
-+// canvases (~1GB each) on every editor mount. LOD 4 covers effective zooms
-+// to 16; viewed zoom tops out at 8.
-+const MAX_PATTERN_LOD = 4;
- const generateImage = (dpr, currentZoom, solid) => {
-   return new Promise((resolve, reject) => {
--    const size = TILE_PATTERN_SIZE * currentZoom * dpr;
-+    const rasterZoom = Math.min(currentZoom, MAX_PATTERN_IMAGE_SIZE / TILE_PATTERN_SIZE / dpr);
-+    const size = TILE_PATTERN_SIZE * rasterZoom * dpr;
-     const canvasEl = (0, import_editor.getGlobalDocument)().createElement("canvas");
-     canvasEl.width = size;
-     canvasEl.height = size;
-@@ -85,9 +93,9 @@ const generateImage = (dpr, currentZoom, solid) => {
-     ctx.fillRect(0, 0, size, size);
-     ctx.globalCompositeOperation = "destination-out";
-     ctx.lineCap = "round";
--    ctx.lineWidth = 1.25 * currentZoom * dpr;
-+    ctx.lineWidth = 1.25 * rasterZoom * dpr;
-     const t = 8 / 12;
--    const s = (v) => v * currentZoom * dpr;
-+    const s = (v) => v * rasterZoom * dpr;
-     ctx.beginPath();
-     ctx.moveTo(s(t * 1), s(t * 3));
-     ctx.lineTo(s(t * 3), s(t * 1));
-@@ -157,7 +165,7 @@ function useGetHashPatternZoomName() {
- function getPatternLodsToGenerate(maxZoom) {
-   const levels = [];
-   const minLod = 0;
--  const maxLod = getPatternLodForZoomLevel(maxZoom);
-+  const maxLod = Math.min(getPatternLodForZoomLevel(maxZoom), MAX_PATTERN_LOD);
-   for (let i = minLod; i <= maxLod; i++) {
-     levels.push(Math.pow(2, i));
-   }
-diff --git a/node_modules/tldraw/dist-esm/lib/shapes/shared/defaultStyleDefs.mjs b/node_modules/tldraw/dist-esm/lib/shapes/shared/defaultStyleDefs.mjs
-index 5d9181e..b5b5169 100644
---- a/node_modules/tldraw/dist-esm/lib/shapes/shared/defaultStyleDefs.mjs
-+++ b/node_modules/tldraw/dist-esm/lib/shapes/shared/defaultStyleDefs.mjs
-@@ -57,9 +57,17 @@ function getFillDefForCanvas() {
-   };
- }
- const TILE_PATTERN_SIZE = 8;
-+const MAX_PATTERN_IMAGE_SIZE = 16384;
-+// tlda: cap the prefetched pattern LOD levels. maxEffectiveZoom is
-+// zoomSteps[last]/zoomSteps[0], and the spatial map stretches the floor to
-+// 0.001, so uncapped this prefetches 14 levels x2 themes including 16384px
-+// canvases (~1GB each) on every editor mount. LOD 4 covers effective zooms
-+// to 16; viewed zoom tops out at 8.
-+const MAX_PATTERN_LOD = 4;
- const generateImage = (dpr, currentZoom, solid) => {
-   return new Promise((resolve, reject) => {
--    const size = TILE_PATTERN_SIZE * currentZoom * dpr;
-+    const rasterZoom = Math.min(currentZoom, MAX_PATTERN_IMAGE_SIZE / TILE_PATTERN_SIZE / dpr);
-+    const size = TILE_PATTERN_SIZE * rasterZoom * dpr;
-     const canvasEl = getGlobalDocument().createElement("canvas");
-     canvasEl.width = size;
-     canvasEl.height = size;
-@@ -72,9 +80,9 @@ const generateImage = (dpr, currentZoom, solid) => {
-     ctx.fillRect(0, 0, size, size);
-     ctx.globalCompositeOperation = "destination-out";
-     ctx.lineCap = "round";
--    ctx.lineWidth = 1.25 * currentZoom * dpr;
-+    ctx.lineWidth = 1.25 * rasterZoom * dpr;
-     const t = 8 / 12;
--    const s = (v) => v * currentZoom * dpr;
-+    const s = (v) => v * rasterZoom * dpr;
-     ctx.beginPath();
-     ctx.moveTo(s(t * 1), s(t * 3));
-     ctx.lineTo(s(t * 3), s(t * 1));
-@@ -144,7 +152,7 @@ function useGetHashPatternZoomName() {
- function getPatternLodsToGenerate(maxZoom) {
-   const levels = [];
-   const minLod = 0;
--  const maxLod = getPatternLodForZoomLevel(maxZoom);
-+  const maxLod = Math.min(getPatternLodForZoomLevel(maxZoom), MAX_PATTERN_LOD);
-   for (let i = minLod; i <= maxLod; i++) {
-     levels.push(Math.pow(2, i));
-   }
-diff --git a/node_modules/tldraw/src/lib/shapes/shared/defaultStyleDefs.tsx b/node_modules/tldraw/src/lib/shapes/shared/defaultStyleDefs.tsx
-index fb6c4e6..13239e3 100644
---- a/node_modules/tldraw/src/lib/shapes/shared/defaultStyleDefs.tsx
-+++ b/node_modules/tldraw/src/lib/shapes/shared/defaultStyleDefs.tsx
-@@ -64,10 +64,12 @@ export function getFillDefForCanvas(): TLShapeUtilCanvasSvgDef {
- 	}
- }
- const TILE_PATTERN_SIZE = 8
-+const MAX_PATTERN_IMAGE_SIZE = 16_384
- 
- const generateImage = (dpr: number, currentZoom: number, solid: string) => {
- 	return new Promise<Blob>((resolve, reject) => {
--		const size = TILE_PATTERN_SIZE * currentZoom * dpr
-+		const rasterZoom = Math.min(currentZoom, MAX_PATTERN_IMAGE_SIZE / TILE_PATTERN_SIZE / dpr)
-+		const size = TILE_PATTERN_SIZE * rasterZoom * dpr
- 
- 		const canvasEl = getGlobalDocument().createElement('canvas')
- 		canvasEl.width = size
-@@ -86,10 +88,10 @@ const generateImage = (dpr: number, currentZoom: number, solid: string) => {
- 		ctx.globalCompositeOperation = 'destination-out'
- 
- 		ctx.lineCap = 'round'
--		ctx.lineWidth = 1.25 * currentZoom * dpr
-+		ctx.lineWidth = 1.25 * rasterZoom * dpr
- 
- 		const t = 8 / 12
--		const s = (v: number) => v * currentZoom * dpr
-+		const s = (v: number) => v * rasterZoom * dpr
- 
- 		ctx.beginPath()
- 		ctx.moveTo(s(t * 1), s(t * 3))
 diff --git a/node_modules/tldraw/dist-cjs/lib/overlays/CollaboratorCursorOverlayUtil.js b/node_modules/tldraw/dist-cjs/lib/overlays/CollaboratorCursorOverlayUtil.js
 index 803e32a..6d71724 100644
 --- a/node_modules/tldraw/dist-cjs/lib/overlays/CollaboratorCursorOverlayUtil.js
@@ -174,6 +55,143 @@ index 803e32a..6d71724 100644
          this._drawNameTag(ctx, name, color, labelFontFamily);
        }
        ctx.restore();
+diff --git a/node_modules/tldraw/dist-cjs/lib/overlays/SelectionForegroundOverlayUtil.js b/node_modules/tldraw/dist-cjs/lib/overlays/SelectionForegroundOverlayUtil.js
+index c9125db..d976297 100644
+--- a/node_modules/tldraw/dist-cjs/lib/overlays/SelectionForegroundOverlayUtil.js
++++ b/node_modules/tldraw/dist-cjs/lib/overlays/SelectionForegroundOverlayUtil.js
+@@ -89,7 +89,7 @@ class SelectionForegroundOverlayUtil extends import_editor.OverlayUtil {
+     }
+   }
+   render(ctx, _overlays) {
+-    const state = this._computeSelectionState();
++    const state = this._computeSelectionState(this._resolveZoom(ctx));
+     if (!state) return;
+     ctx.save();
+     ctx.translate(state.bounds.x, state.bounds.y);
+@@ -312,7 +312,37 @@ class SelectionForegroundOverlayUtil extends import_editor.OverlayUtil {
+    * predicates can't drift. Returns `null` when no selection UI should appear at all
+    * (nothing selected, or the only selected shape is hidden).
+    */
+-  _computeSelectionState() {
++  _resolveZoom(ctx) {
++    const editor = this.editor;
++    const dpr = editor.getInstanceState?.().devicePixelRatio || 1;
++    if (ctx && typeof ctx.getTransform === "function") {
++      const t = ctx.getTransform();
++      const ctxZoom = t ? Math.hypot(t.a, t.b) / dpr : 0;
++      if (Number.isFinite(ctxZoom) && ctxZoom > 0) return ctxZoom;
++    }
++    const bounds = editor.getSelectionRotatedPageBounds?.();
++    const viewports = editor._viewports?.get?.();
++    if (bounds && viewports && viewports.size > 0) {
++      const mainBounds = editor.getViewportPageBounds?.();
++      const inMain = !!(mainBounds && bounds.maxX >= mainBounds.minX && bounds.minX <= mainBounds.maxX && bounds.maxY >= mainBounds.minY && bounds.minY <= mainBounds.maxY);
++      if (!inMain) {
++        for (const vp of viewports.values()) {
++          const cam = vp?.camera;
++          const sb = vp?.screenBounds;
++          if (!cam || !sb || !(cam.z > 0)) continue;
++          const minX = -cam.x;
++          const minY = -cam.y;
++          const maxX = minX + sb.w / cam.z;
++          const maxY = minY + sb.h / cam.z;
++          if (bounds.maxX >= minX && bounds.minX <= maxX && bounds.maxY >= minY && bounds.minY <= maxY) {
++            return cam.z;
++          }
++        }
++      }
++    }
++    return editor.getZoomLevel();
++  }
++  _computeSelectionState(zoomOverride) {
+     const editor = this.editor;
+     const bounds = editor.getSelectionRotatedPageBounds();
+     if (!bounds) return null;
+@@ -326,7 +356,7 @@ class SelectionForegroundOverlayUtil extends import_editor.OverlayUtil {
+     const isCoarsePointer = instanceState.isCoarsePointer;
+     const isChangingStyle = instanceState.isChangingStyle;
+     const isReadonly = editor.getIsReadonly();
+-    const zoom = editor.getZoomLevel();
++    const zoom = zoomOverride ?? this._resolveZoom(null);
+     const rotation = editor.getSelectionRotation();
+     const width = expandedBounds.width;
+     const height = expandedBounds.height;
+diff --git a/node_modules/tldraw/dist-cjs/lib/overlays/ShapeHandleOverlayUtil.js b/node_modules/tldraw/dist-cjs/lib/overlays/ShapeHandleOverlayUtil.js
+index a61d108..cfef8de 100644
+--- a/node_modules/tldraw/dist-cjs/lib/overlays/ShapeHandleOverlayUtil.js
++++ b/node_modules/tldraw/dist-cjs/lib/overlays/ShapeHandleOverlayUtil.js
+@@ -97,7 +97,10 @@ class ShapeHandleOverlayUtil extends import_editor.OverlayUtil {
+     const shapeId = overlays[0].props.shapeId;
+     const transform = editor.getShapePageTransform(shapeId);
+     if (!transform) return;
+-    const zoom = editor.getZoomLevel();
++    const dpr = editor.getInstanceState?.().devicePixelRatio || 1;
++    const t = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
++    const ctxZoom = t ? Math.hypot(t.a, t.b) / dpr : 0;
++    const zoom = Number.isFinite(ctxZoom) && ctxZoom > 0 ? ctxZoom : editor.getZoomLevel();
+     const isCoarse = editor.getInstanceState().isCoarsePointer;
+     const themeColors = editor.getCurrentTheme().colors[editor.getColorMode()];
+     const fgColor = themeColors.selectedContrast;
+diff --git a/node_modules/tldraw/dist-cjs/lib/overlays/ShapeIndicatorOverlayUtil.js b/node_modules/tldraw/dist-cjs/lib/overlays/ShapeIndicatorOverlayUtil.js
+index 9aaf850..0f61473 100644
+--- a/node_modules/tldraw/dist-cjs/lib/overlays/ShapeIndicatorOverlayUtil.js
++++ b/node_modules/tldraw/dist-cjs/lib/overlays/ShapeIndicatorOverlayUtil.js
+@@ -91,7 +91,10 @@ class ShapeIndicatorOverlayUtil extends import_editor.OverlayUtil {
+     const overlay = overlays[0];
+     if (!overlay) return;
+     const editor = this.editor;
+-    const zoom = editor.getZoomLevel();
++    const dpr = editor.getInstanceState?.().devicePixelRatio || 1;
++    const t = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
++    const ctxZoom = t ? Math.hypot(t.a, t.b) / dpr : 0;
++    const zoom = Number.isFinite(ctxZoom) && ctxZoom > 0 ? ctxZoom : editor.getZoomLevel();
+     const { idsToDisplay, hintingShapeIds } = overlay.props;
+     ctx.lineCap = "round";
+     ctx.lineJoin = "round";
+diff --git a/node_modules/tldraw/dist-cjs/lib/shapes/shared/defaultStyleDefs.js b/node_modules/tldraw/dist-cjs/lib/shapes/shared/defaultStyleDefs.js
+index e85fa54..5973493 100644
+--- a/node_modules/tldraw/dist-cjs/lib/shapes/shared/defaultStyleDefs.js
++++ b/node_modules/tldraw/dist-cjs/lib/shapes/shared/defaultStyleDefs.js
+@@ -70,9 +70,17 @@ function getFillDefForCanvas() {
+   };
+ }
+ const TILE_PATTERN_SIZE = 8;
++const MAX_PATTERN_IMAGE_SIZE = 16384;
++// tlda: cap the prefetched pattern LOD levels. maxEffectiveZoom is
++// zoomSteps[last]/zoomSteps[0], and the spatial map stretches the floor to
++// 0.001, so uncapped this prefetches 14 levels x2 themes including 16384px
++// canvases (~1GB each) on every editor mount. LOD 4 covers effective zooms
++// to 16; viewed zoom tops out at 8.
++const MAX_PATTERN_LOD = 4;
+ const generateImage = (dpr, currentZoom, solid) => {
+   return new Promise((resolve, reject) => {
+-    const size = TILE_PATTERN_SIZE * currentZoom * dpr;
++    const rasterZoom = Math.min(currentZoom, MAX_PATTERN_IMAGE_SIZE / TILE_PATTERN_SIZE / dpr);
++    const size = TILE_PATTERN_SIZE * rasterZoom * dpr;
+     const canvasEl = (0, import_editor.getGlobalDocument)().createElement("canvas");
+     canvasEl.width = size;
+     canvasEl.height = size;
+@@ -85,9 +93,9 @@ const generateImage = (dpr, currentZoom, solid) => {
+     ctx.fillRect(0, 0, size, size);
+     ctx.globalCompositeOperation = "destination-out";
+     ctx.lineCap = "round";
+-    ctx.lineWidth = 1.25 * currentZoom * dpr;
++    ctx.lineWidth = 1.25 * rasterZoom * dpr;
+     const t = 8 / 12;
+-    const s = (v) => v * currentZoom * dpr;
++    const s = (v) => v * rasterZoom * dpr;
+     ctx.beginPath();
+     ctx.moveTo(s(t * 1), s(t * 3));
+     ctx.lineTo(s(t * 3), s(t * 1));
+@@ -157,7 +165,7 @@ function useGetHashPatternZoomName() {
+ function getPatternLodsToGenerate(maxZoom) {
+   const levels = [];
+   const minLod = 0;
+-  const maxLod = getPatternLodForZoomLevel(maxZoom);
++  const maxLod = Math.min(getPatternLodForZoomLevel(maxZoom), MAX_PATTERN_LOD);
+   for (let i = minLod; i <= maxLod; i++) {
+     levels.push(Math.pow(2, i));
+   }
 diff --git a/node_modules/tldraw/dist-esm/lib/overlays/CollaboratorCursorOverlayUtil.mjs b/node_modules/tldraw/dist-esm/lib/overlays/CollaboratorCursorOverlayUtil.mjs
 index 8ab0f3f..730b22a 100644
 --- a/node_modules/tldraw/dist-esm/lib/overlays/CollaboratorCursorOverlayUtil.mjs
@@ -231,3 +249,140 @@ index 8ab0f3f..730b22a 100644
          this._drawNameTag(ctx, name, color, labelFontFamily);
        }
        ctx.restore();
+diff --git a/node_modules/tldraw/dist-esm/lib/overlays/SelectionForegroundOverlayUtil.mjs b/node_modules/tldraw/dist-esm/lib/overlays/SelectionForegroundOverlayUtil.mjs
+index b5162d4..fcbe1ba 100644
+--- a/node_modules/tldraw/dist-esm/lib/overlays/SelectionForegroundOverlayUtil.mjs
++++ b/node_modules/tldraw/dist-esm/lib/overlays/SelectionForegroundOverlayUtil.mjs
+@@ -74,7 +74,7 @@ class SelectionForegroundOverlayUtil extends OverlayUtil {
+     }
+   }
+   render(ctx, _overlays) {
+-    const state = this._computeSelectionState();
++    const state = this._computeSelectionState(this._resolveZoom(ctx));
+     if (!state) return;
+     ctx.save();
+     ctx.translate(state.bounds.x, state.bounds.y);
+@@ -297,7 +297,37 @@ class SelectionForegroundOverlayUtil extends OverlayUtil {
+    * predicates can't drift. Returns `null` when no selection UI should appear at all
+    * (nothing selected, or the only selected shape is hidden).
+    */
+-  _computeSelectionState() {
++  _resolveZoom(ctx) {
++    const editor = this.editor;
++    const dpr = editor.getInstanceState?.().devicePixelRatio || 1;
++    if (ctx && typeof ctx.getTransform === "function") {
++      const t = ctx.getTransform();
++      const ctxZoom = t ? Math.hypot(t.a, t.b) / dpr : 0;
++      if (Number.isFinite(ctxZoom) && ctxZoom > 0) return ctxZoom;
++    }
++    const bounds = editor.getSelectionRotatedPageBounds?.();
++    const viewports = editor._viewports?.get?.();
++    if (bounds && viewports && viewports.size > 0) {
++      const mainBounds = editor.getViewportPageBounds?.();
++      const inMain = !!(mainBounds && bounds.maxX >= mainBounds.minX && bounds.minX <= mainBounds.maxX && bounds.maxY >= mainBounds.minY && bounds.minY <= mainBounds.maxY);
++      if (!inMain) {
++        for (const vp of viewports.values()) {
++          const cam = vp?.camera;
++          const sb = vp?.screenBounds;
++          if (!cam || !sb || !(cam.z > 0)) continue;
++          const minX = -cam.x;
++          const minY = -cam.y;
++          const maxX = minX + sb.w / cam.z;
++          const maxY = minY + sb.h / cam.z;
++          if (bounds.maxX >= minX && bounds.minX <= maxX && bounds.maxY >= minY && bounds.minY <= maxY) {
++            return cam.z;
++          }
++        }
++      }
++    }
++    return editor.getZoomLevel();
++  }
++  _computeSelectionState(zoomOverride) {
+     const editor = this.editor;
+     const bounds = editor.getSelectionRotatedPageBounds();
+     if (!bounds) return null;
+@@ -311,7 +341,7 @@ class SelectionForegroundOverlayUtil extends OverlayUtil {
+     const isCoarsePointer = instanceState.isCoarsePointer;
+     const isChangingStyle = instanceState.isChangingStyle;
+     const isReadonly = editor.getIsReadonly();
+-    const zoom = editor.getZoomLevel();
++    const zoom = zoomOverride ?? this._resolveZoom(null);
+     const rotation = editor.getSelectionRotation();
+     const width = expandedBounds.width;
+     const height = expandedBounds.height;
+diff --git a/node_modules/tldraw/dist-esm/lib/overlays/ShapeHandleOverlayUtil.mjs b/node_modules/tldraw/dist-esm/lib/overlays/ShapeHandleOverlayUtil.mjs
+index ed95acf..260357e 100644
+--- a/node_modules/tldraw/dist-esm/lib/overlays/ShapeHandleOverlayUtil.mjs
++++ b/node_modules/tldraw/dist-esm/lib/overlays/ShapeHandleOverlayUtil.mjs
+@@ -80,7 +80,10 @@ class ShapeHandleOverlayUtil extends OverlayUtil {
+     const shapeId = overlays[0].props.shapeId;
+     const transform = editor.getShapePageTransform(shapeId);
+     if (!transform) return;
+-    const zoom = editor.getZoomLevel();
++    const dpr = editor.getInstanceState?.().devicePixelRatio || 1;
++    const t = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
++    const ctxZoom = t ? Math.hypot(t.a, t.b) / dpr : 0;
++    const zoom = Number.isFinite(ctxZoom) && ctxZoom > 0 ? ctxZoom : editor.getZoomLevel();
+     const isCoarse = editor.getInstanceState().isCoarsePointer;
+     const themeColors = editor.getCurrentTheme().colors[editor.getColorMode()];
+     const fgColor = themeColors.selectedContrast;
+diff --git a/node_modules/tldraw/dist-esm/lib/overlays/ShapeIndicatorOverlayUtil.mjs b/node_modules/tldraw/dist-esm/lib/overlays/ShapeIndicatorOverlayUtil.mjs
+index 3418934..50efb8b 100644
+--- a/node_modules/tldraw/dist-esm/lib/overlays/ShapeIndicatorOverlayUtil.mjs
++++ b/node_modules/tldraw/dist-esm/lib/overlays/ShapeIndicatorOverlayUtil.mjs
+@@ -68,7 +68,10 @@ class ShapeIndicatorOverlayUtil extends OverlayUtil {
+     const overlay = overlays[0];
+     if (!overlay) return;
+     const editor = this.editor;
+-    const zoom = editor.getZoomLevel();
++    const dpr = editor.getInstanceState?.().devicePixelRatio || 1;
++    const t = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
++    const ctxZoom = t ? Math.hypot(t.a, t.b) / dpr : 0;
++    const zoom = Number.isFinite(ctxZoom) && ctxZoom > 0 ? ctxZoom : editor.getZoomLevel();
+     const { idsToDisplay, hintingShapeIds } = overlay.props;
+     ctx.lineCap = "round";
+     ctx.lineJoin = "round";
+diff --git a/node_modules/tldraw/dist-esm/lib/shapes/shared/defaultStyleDefs.mjs b/node_modules/tldraw/dist-esm/lib/shapes/shared/defaultStyleDefs.mjs
+index 5d9181e..b5b5169 100644
+--- a/node_modules/tldraw/dist-esm/lib/shapes/shared/defaultStyleDefs.mjs
++++ b/node_modules/tldraw/dist-esm/lib/shapes/shared/defaultStyleDefs.mjs
+@@ -57,9 +57,17 @@ function getFillDefForCanvas() {
+   };
+ }
+ const TILE_PATTERN_SIZE = 8;
++const MAX_PATTERN_IMAGE_SIZE = 16384;
++// tlda: cap the prefetched pattern LOD levels. maxEffectiveZoom is
++// zoomSteps[last]/zoomSteps[0], and the spatial map stretches the floor to
++// 0.001, so uncapped this prefetches 14 levels x2 themes including 16384px
++// canvases (~1GB each) on every editor mount. LOD 4 covers effective zooms
++// to 16; viewed zoom tops out at 8.
++const MAX_PATTERN_LOD = 4;
+ const generateImage = (dpr, currentZoom, solid) => {
+   return new Promise((resolve, reject) => {
+-    const size = TILE_PATTERN_SIZE * currentZoom * dpr;
++    const rasterZoom = Math.min(currentZoom, MAX_PATTERN_IMAGE_SIZE / TILE_PATTERN_SIZE / dpr);
++    const size = TILE_PATTERN_SIZE * rasterZoom * dpr;
+     const canvasEl = getGlobalDocument().createElement("canvas");
+     canvasEl.width = size;
+     canvasEl.height = size;
+@@ -72,9 +80,9 @@ const generateImage = (dpr, currentZoom, solid) => {
+     ctx.fillRect(0, 0, size, size);
+     ctx.globalCompositeOperation = "destination-out";
+     ctx.lineCap = "round";
+-    ctx.lineWidth = 1.25 * currentZoom * dpr;
++    ctx.lineWidth = 1.25 * rasterZoom * dpr;
+     const t = 8 / 12;
+-    const s = (v) => v * currentZoom * dpr;
++    const s = (v) => v * rasterZoom * dpr;
+     ctx.beginPath();
+     ctx.moveTo(s(t * 1), s(t * 3));
+     ctx.lineTo(s(t * 3), s(t * 1));
+@@ -144,7 +152,7 @@ function useGetHashPatternZoomName() {
+ function getPatternLodsToGenerate(maxZoom) {
+   const levels = [];
+   const minLod = 0;
+-  const maxLod = getPatternLodForZoomLevel(maxZoom);
++  const maxLod = Math.min(getPatternLodForZoomLevel(maxZoom), MAX_PATTERN_LOD);
+   for (let i = minLod; i <= maxLod; i++) {
+     levels.push(Math.pow(2, i));
+   }
