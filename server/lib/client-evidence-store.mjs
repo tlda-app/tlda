@@ -283,7 +283,18 @@ export function createClientEvidenceStore({
 
   async function put(audience, name, bytes, op) {
     const pool = poolFor(audience)
-    await admit(pool, bytes)
+    try {
+      await admit(pool, bytes)
+    } catch (error) {
+      if (error?.code !== 'CLIENT_EVIDENCE_DISK_FLOOR') throw error
+      // Raw CPU windows are what fills the disk, so under disk pressure free
+      // all already-summarized raw windows down to 0 and re-measure free space
+      // before refusing any write (raw window, live-perf, or triggered profile).
+      await scan(pool)
+      if (await trimRaw(pool, 0) === 0) throw error
+      free = { checkedAt: 0, bytes: null, error: null }
+      await admit(pool, bytes)
+    }
     const size = await withFile(pool, name, async () => {
       try {
         await op(join(pool.dir, name))
@@ -310,24 +321,18 @@ export function createClientEvidenceStore({
     async writeProfileWindow({ audience, at, tab, loadedSha, serialized }) {
       const name = `${stampOf(at)}-cpu-${shaToken(loadedSha)}-${safeToken(tab, 'tab')}.cpuprofile`
       const bytes = Buffer.byteLength(serialized)
-      try {
-        return await put(audience, name, bytes, file => fs.writeFile(file, serialized))
-      } catch (error) {
-        if (error?.code !== 'CLIENT_EVIDENCE_DISK_FLOOR') throw error
-        // Raw windows are what fills the disk, so they make room first: the
-        // summarized ones go, down to half their budget, and the free space is
-        // measured again before this write is tried once more.
-        const pool = poolFor(audience)
-        await scan(pool)
-        if (await trimRaw(pool, rawProfileBudgetBytes / 2) === 0) throw error
-        free = { checkedAt: 0, bytes: null, error: null }
-        return put(audience, name, bytes, file => fs.writeFile(file, serialized))
-      }
+      return put(audience, name, bytes, file => fs.writeFile(file, serialized))
     },
     /** Live-perf lines (serialized, newline-terminated) of ONE client build. */
     appendLive: appendSegment('live'),
     /** Triggered profile lines (serialized, newline-terminated) of ONE client build. */
     appendTriggeredProfile: appendSegment('trig'),
+    /** Trigger an immediate trim pass (e.g. right after a daily profile digest lands). */
+    async trimNow(audience = 'human') {
+      const pool = poolFor(audience)
+      pool.lastRawTrimAt = -Infinity
+      return trim(pool)
+    },
     /** Begin the startup scan of both pools; returns at once. */
     start() {
       for (const pool of Object.values(pools)) {

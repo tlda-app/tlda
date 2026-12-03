@@ -5114,6 +5114,7 @@ const profileDigest = startProfileDigestSchedule({
   repo: join(__dirname, '..'),
   script: join(__dirname, '..', 'bin', 'client-profile-digest.mjs'),
   send: (text, metadata) => tellAppLane(text, metadata),
+  onDigest: () => clientEvidence.trimNow('human'),
 })
 const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,

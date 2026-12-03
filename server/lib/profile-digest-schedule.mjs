@@ -52,7 +52,7 @@ function runDigestChild({ script, baseDir, day, repo }) {
  * @param {(text: string, metadata: object) => Promise<unknown>} o.send   delivery of the digest
  * @param {number} [o.hour]      local hour to run (default 5:30, before the teaching day)
  */
-export function startProfileDigestSchedule({ baseDir, repo, script, send, hour = 5, minute = 30, run = runDigestChild, now = () => new Date(), log = console }) {
+export function startProfileDigestSchedule({ baseDir, repo, script, send, onDigest, hour = 5, minute = 30, run = runDigestChild, now = () => new Date(), log = console }) {
   let timer = null
   let running = null
   const status = { lastRunAt: null, lastDays: [], lastError: null, nextRunAt: null }
@@ -72,6 +72,13 @@ export function startProfileDigestSchedule({ baseDir, repo, script, send, hour =
         } catch (error) {
           status.lastError = error.message
           log.warn?.(`[profile-digest] ${error.message}`)
+        }
+      }
+      if (status.lastDays.length > 0 && onDigest) {
+        try {
+          await onDigest(status.lastDays)
+        } catch (error) {
+          log.warn?.(`[profile-digest] post-digest trim failed: ${error.message}`)
         }
       }
       if (digest) await send(digest.trim(), { type: 'profile_digest', days: status.lastDays })

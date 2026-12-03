@@ -332,3 +332,33 @@ test('at the disk floor a window write frees summarized raw windows first; with 
     assert.ok(olds.some(n => !existsSync(join(dir, n))), 'summarized raw windows were pruned')
   } finally { rmSync(base, { recursive: true, force: true }) }
 })
+
+test('under disk floor, appendLive reclaims summarized raw windows down to 0 even when below raw budget, and trimNow reclaims immediately after digest', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'evidence-'))
+  try {
+    const dir = pool(base, 'human')
+    const olds = [0, 1].map(i => rawWindow(dir, '2026-11-29', i, 1000))
+    writeDigest(base, 'human', '2026-11-29')
+    let freeBytes = 500
+    const fs = fsWith({
+      statfs: async () => ({ bavail: freeBytes, bsize: 1 }),
+      rm: async (path, opts) => { freeBytes += statSync(path).size; return realFs.rm(path, opts) },
+    })
+    // Raw bytes (2000) is BELOW rawProfileBudgetBytes (10000), yet disk is under floor (500 < 2000).
+    // Reclaiming summarized raw windows down to 0 frees 2000 bytes so appendLive succeeds.
+    const store = createClientEvidenceStore({ baseDir: base, budgets: { human: 1e9, agent: 1e9 }, rawProfileBudgetBytes: 10000, minFreeBytes: 2000, recentWriteMs: 0, fs, log: silent })
+    const res = await store.appendLive({ audience: 'human', at: at(5), loadedSha: SHA, text: '{"kind":"pan"}\n' })
+    assert.ok(res.file.endsWith('.jsonl'))
+    assert.deepEqual(olds.filter(n => existsSync(join(dir, n))), [], 'all summarized raw windows reclaimed under disk pressure')
+
+    // trimNow immediately reclaims newly summarized days over rawProfileBudgetBytes
+    const more = [0, 1, 2].map(i => rawWindow(dir, '2026-11-30', i, 5000))
+    const store2 = createClientEvidenceStore({ baseDir: base, budgets: { human: 1e9, agent: 1e9 }, rawProfileBudgetBytes: 6000, minFreeBytes: 0, recentWriteMs: 0, fs: fsWith(), log: silent })
+    store2.start()
+    await store2.settle()
+    assert.equal(more.filter(n => existsSync(join(dir, n))).length, 3, 'unsummarized windows stay before digest')
+    writeDigest(base, 'human', '2026-11-30')
+    await store2.trimNow('human')
+    assert.equal(more.filter(n => existsSync(join(dir, n))).length, 1, 'trimNow immediately drops oldest summarized windows down to budget')
+  } finally { rmSync(base, { recursive: true, force: true }) }
+})
