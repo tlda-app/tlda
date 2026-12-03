@@ -44,3 +44,46 @@ test('a filter the person cleared or set seeds the panel; with none stored, the 
   assert.deepEqual(initialAgentPanelFilter(null, 'validity-dec01', 'project'), { ...EMPTY_AGENT_PANEL_FILTER, project: 'validity-dec01' })
   assert.deepEqual(initialAgentPanelFilter(null, 'validity-dec01', 'all'), EMPTY_AGENT_PANEL_FILTER)
 })
+
+test('every AgentPanelFilterPicker button prevents mousedown blur so Clear filter and choices fire on macOS', async () => {
+  const React = await import('react')
+  Object.assign(globalThis, { React })
+  const { AgentPanelFilterPicker } = await import('./AgentPanelFilterPicker.tsx')
+  const collectButtons = (node, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const child of node) collectButtons(child, out); return out }
+    if (node.type === 'button') out.push(node)
+    if (node.props?.children) collectButtons(node.props.children, out)
+    return out
+  }
+  for (const field of ['activity', 'talked', 'project']) {
+    let applied = null
+    let closed = false
+    const tree = AgentPanelFilterPicker({
+      filter: { ...EMPTY_AGENT_PANEL_FILTER, project: 'validity-dec01' },
+      field,
+      query: '',
+      options: { names: ['a'], models: ['carbon'], projects: ['validity-dec01'] },
+      currentProject: 'validity-dec01',
+      loading: false,
+      error: '',
+      onField: () => {},
+      onChange: value => { applied = value },
+      onClose: () => { closed = true },
+    })
+    const buttons = collectButtons(tree)
+    assert.ok(buttons.length > 0)
+    for (const btn of buttons) {
+      let prevented = false
+      assert.equal(typeof btn.props.onMouseDown, 'function', `button ${JSON.stringify(btn.props.children)} must define onMouseDown`)
+      btn.props.onMouseDown({ preventDefault() { prevented = true } })
+      assert.equal(prevented, true, `button ${JSON.stringify(btn.props.children)} must call preventDefault on mousedown`)
+    }
+    const clearBtn = buttons.find(b => b.props.children === 'Clear filter')
+    assert.ok(clearBtn, 'Clear filter button present')
+    clearBtn.props.onClick()
+    assert.deepEqual(applied, EMPTY_AGENT_PANEL_FILTER)
+    assert.equal(closed, true)
+  }
+  void React
+})

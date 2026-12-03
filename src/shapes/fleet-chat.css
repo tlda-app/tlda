@@ -2667,9 +2667,27 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   margin: 0;
   z-index: 2;
   pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--text-dim);
   /* The field's own size, so the count reads as part of its ghost text. */
   font-size: calc(var(--fleet-base-font, 11px) * 0.727273);
+}
+.fleet-agents-shape .fleet-agents-clear-filter-btn {
+  pointer-events: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  padding: 0 3px;
+  line-height: 1;
+  font-size: 1.25em;
+  cursor: pointer;
+  border-radius: 3px;
+}
+.fleet-agents-shape .fleet-agents-clear-filter-btn:hover {
+  color: var(--text-bright);
+  background: var(--glass-4);
 }
 @media (max-width: 600px) {
   .fleet-agents-shape .fleet-agents-spawn-input-wrap > .fleet-agents-awake-count {

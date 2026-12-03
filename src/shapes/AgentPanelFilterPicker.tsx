@@ -27,14 +27,14 @@ export function AgentPanelFilterPicker({ filter, field, query, options, currentP
       {FIELDS.map(([key, label]) => <button key={key} type="button"
         className={'fleet-agents-mint-field' + (field === key ? ' is-active' : '')}
         onMouseDown={e => e.preventDefault()} onClick={() => onField(key)}>{label}</button>)}
-      <button type="button" className="fleet-agents-mint-field" onClick={() => apply({ ...EMPTY_AGENT_PANEL_FILTER })}>Clear filter</button>
-      <button type="button" className="fleet-agents-mint-field" onClick={onClose}>Done</button>
+      <button type="button" className="fleet-agents-mint-field" onMouseDown={e => e.preventDefault()} onClick={() => apply({ ...EMPTY_AGENT_PANEL_FILTER })}>Clear filter</button>
+      <button type="button" className="fleet-agents-mint-field" onMouseDown={e => e.preventDefault()} onClick={onClose}>Done</button>
     </div>
     <div className="fleet-agents-mint-choices">
       {field === 'activity' ? <>
         {[['Last hour', 1], ['Last day', 24], ['Last week', 168]].map(([label, hours]) => <button key={label} type="button" className="fleet-agents-mint-choice"
-          onClick={() => apply({ ...filter, activeWithinMs: Number(hours) * 3600000, activeSince: '', activeUntil: '' })}>{label}</button>)}
-        <button type="button" className="fleet-agents-mint-choice" onClick={() => apply({ ...filter, activeWithinMs: 0, activeSince: '', activeUntil: '' })}>Any time</button>
+          onMouseDown={e => e.preventDefault()} onClick={() => apply({ ...filter, activeWithinMs: Number(hours) * 3600000, activeSince: '', activeUntil: '' })}>{label}</button>)}
+        <button type="button" className="fleet-agents-mint-choice" onMouseDown={e => e.preventDefault()} onClick={() => apply({ ...filter, activeWithinMs: 0, activeSince: '', activeUntil: '' })}>Any time</button>
         {(['activeSince', 'activeUntil'] as const).map(key => <label key={key} className="fleet-agents-filter-date">
           {key === 'activeSince' ? 'From' : 'Until'}
           <input type="datetime-local" aria-label={key === 'activeSince' ? 'Activity from' : 'Activity until'} value={localDateValue(filter[key])}
@@ -43,9 +43,9 @@ export function AgentPanelFilterPicker({ filter, field, query, options, currentP
         <span className="fleet-agents-mint-empty">Actual activity, including hibernating agents</span>
       </> : field === 'talked' ? <>
         <button type="button" className={'fleet-agents-mint-choice' + (filter.talkedToMe ? ' is-active' : '')}
-          onClick={() => apply({ ...filter, talkedToMe: true })}>Agents I have talked to</button>
+          onMouseDown={e => e.preventDefault()} onClick={() => apply({ ...filter, talkedToMe: true })}>Agents I have talked to</button>
         <button type="button" className={'fleet-agents-mint-choice' + (!filter.talkedToMe ? ' is-active' : '')}
-          onClick={() => apply({ ...filter, talkedToMe: false })}>Anyone</button>
+          onMouseDown={e => e.preventDefault()} onClick={() => apply({ ...filter, talkedToMe: false })}>Anyone</button>
       </> : <>
         {visibleChoices.map(value => <button key={value} type="button"
           className={'fleet-agents-mint-choice' + ((value || field === 'project') && filter[field] === value ? ' is-active' : '')}

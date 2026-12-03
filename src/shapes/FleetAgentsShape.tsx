@@ -1493,8 +1493,23 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   onClick={e => { if (e.detail === 0) openFieldSelector('filter') }}><AgentFilterGlyph /></button>
               </PersistentCornerButtonSlider>
               {/* The footer is the field (chat#10978782): the awake count sits inside it,
-                  on the right, and gives way when the field is clicked into. */}
-              {!fieldOpen && <span className="fleet-agents-awake-count">{awakeLabel}</span>}
+                  on the right, and gives way when the field is clicked into. When a filter
+                  is active, a 1-click × sits beside it so clearing never requires opening the picker. */}
+              {!fieldOpen && (
+                <span className="fleet-agents-awake-count">
+                  {filteredRoster.active && (
+                    <button
+                      type="button"
+                      className="fleet-agents-clear-filter-btn"
+                      aria-label="Clear agent filter"
+                      title={`Clear filter (${filterSummary})`}
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={e => { e.stopPropagation(); updatePanelFilter({ ...EMPTY_AGENT_PANEL_FILTER }) }}
+                    >×</button>
+                  )}
+                  {awakeLabel}
+                </span>
+              )}
               {spawnFocused && !filterOpen && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, mintOptions)}</span>}
               {spawnFocused && !filterOpen && (spawnInvalid || spawnNotice) && (
                 <span id="fleet-agents-spawn-error" className={'fleet-agents-spawn-error' + (!spawnInvalid ? ' fleet-agents-spawn-notice' : '')} role={spawnInvalid ? 'alert' : 'status'}>
