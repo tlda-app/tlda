@@ -477,3 +477,63 @@ test('inline math click toggles raw TeX on that line and toggles back to KaTeX',
     assert.equal(view.state.doc.toString(), source)
   } finally { view.destroy() }
 })
+
+test('lengthy YAML frontmatter collapses to a titled chip and expands/refolds cleanly', () => {
+  const source = [
+    '---',
+    'title: "Randomization: Precision and Power"',
+    'format:',
+    '  tlda-labs/tlda-revealjs:',
+    '    output-file: nsw-precision-nov05.html',
+    '    html-math-method: katex',
+    '---',
+    '',
+    '# Revisiting the NSW Study',
+    '',
+  ].join('\n')
+  const view = open(source)
+  try {
+    const chip = view.contentDOM.querySelector('.cm-outline-collapsed-block button') as HTMLButtonElement
+    assert.equal(chip?.textContent, 'frontmatter · Randomization: Precision and Power (7 lines)')
+    assert.doesNotMatch(view.contentDOM.textContent || '', /html-math-method/)
+    chip.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.match(view.contentDOM.textContent || '', /html-math-method/)
+    const hideBtn = [...view.contentDOM.querySelectorAll('.cm-outline-fence-badge--raw')].find(b => b.textContent === 'hide frontmatter')!
+    hideBtn.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    assert.doesNotMatch(view.contentDOM.textContent || '', /html-math-method/)
+    assert.equal(view.state.doc.toString(), source)
+  } finally { view.destroy() }
+})
+
+test('Markdown links hide raw URLs into tooltips while staying directly editable, and dim trailing hard breaks', () => {
+  const source = [
+    '## Slide',
+    '',
+    '- [The last time we talked about this](/docs/bias/app/decks/bias.html#people):\\',
+    '  Compare [mean income]{.bg style="--col: #0f0"} and ![plot](figs/p.png).',
+    '{{< include shared/macros.qmd >}}',
+    '',
+  ].join('\n')
+  const view = open(source)
+  try {
+    const text = view.contentDOM.textContent || ''
+    assert.ok(text.includes('The last time we talked about this'))
+    assert.doesNotMatch(text, /\/docs\/bias\/app/)
+    assert.ok(text.includes('![plot](figs/p.png)'), 'Markdown image syntax is not mistaken for a link')
+    const link = view.contentDOM.querySelector('.cm-outline-link') as HTMLElement
+    assert.equal(link?.textContent, 'The last time we talked about this')
+    assert.equal(link?.title, '/docs/bias/app/decks/bias.html#people')
+    const sc = view.contentDOM.querySelector('.cm-outline-shortcode') as HTMLElement
+    assert.equal(sc?.textContent, '{{< include shared/macros.qmd >}}')
+    // Caret moves without shifting DOM
+    const before = view.contentDOM.innerHTML
+    for (let n = 1; n <= view.state.doc.lines; n++) {
+      view.dispatch({ selection: { anchor: view.state.doc.line(n).from } })
+      assert.equal(view.contentDOM.innerHTML, before)
+    }
+    // Editing the link label updates the source cleanly
+    const at = source.indexOf('talked')
+    view.dispatch({ changes: { from: at, to: at + 'talked'.length, insert: 'spoke' }, userEvent: 'input.type' })
+    assert.equal(view.state.doc.toString(), source.replace('talked', 'spoke'))
+  } finally { view.destroy() }
+})

@@ -157,6 +157,7 @@ function isMacroOnlyTex(tex: string): boolean {
 type InlineToken =
   | { kind: 'code'; from: number; to: number }
   | { kind: 'span'; from: number; closeBracket: number; to: number; attrs: string }
+  | { kind: 'link'; from: number; closeBracket: number; to: number; url: string }
   | { kind: 'math'; from: number; to: number; tex: string }
   | { kind: 'bold' | 'italic'; from: number; to: number; markerLen: number }
 
@@ -186,7 +187,7 @@ export function scanOutlineInline(line: string): InlineToken[] {
   const codeSpans = findBacktickCodeSpans(line)
   const tokens: InlineToken[] = []
 
-  // 1. Pandoc bracketed spans: [inner]{attrs} (not image ![alt](url){attrs})
+  // 1. Pandoc bracketed spans `[inner]{attrs}` and Markdown links `[label](url)` (not images `![alt](url)`)
   for (let i = 0; i < line.length; i++) {
     if (line[i] !== '[' || insideAny(i, codeSpans)) continue
     if (i > 0 && (line[i - 1] === '!' || line[i - 1] === '\\')) continue
@@ -201,13 +202,31 @@ export function scanOutlineInline(line: string): InlineToken[] {
       if (line[j] === '[' || line[j] === ']') break
       j++
     }
-    if (j >= line.length || line[j] !== ']' || j === i + 1 || line[j + 1] !== '{') continue
-    const closeBrace = line.indexOf('}', j + 2)
-    if (closeBrace < 0) continue
-    const attrs = line.slice(j + 2, closeBrace).trim()
-    if (!attrs || !PANDOC_ATTR_START.test(attrs)) continue
-    tokens.push({ kind: 'span', from: i, closeBracket: j, to: closeBrace + 1, attrs })
-    i = closeBrace
+    if (j >= line.length || line[j] !== ']' || j === i + 1) continue
+    if (line[j + 1] === '{') {
+      const closeBrace = line.indexOf('}', j + 2)
+      if (closeBrace < 0) continue
+      const attrs = line.slice(j + 2, closeBrace).trim()
+      if (!attrs || !PANDOC_ATTR_START.test(attrs)) continue
+      tokens.push({ kind: 'span', from: i, closeBracket: j, to: closeBrace + 1, attrs })
+      i = closeBrace
+    } else if (line[j + 1] === '(') {
+      let k = j + 2
+      let depth = 1
+      while (k < line.length && depth > 0) {
+        if (line[k] === '\\') { k += 2; continue }
+        if (line[k] === '(') depth++
+        else if (line[k] === ')') depth--
+        if (depth > 0) k++
+      }
+      if (depth === 0 && k > j + 2) {
+        const url = line.slice(j + 2, k).trim()
+        if (url && !/\s/.test(url.replace(/\s+"[^"]*"$/, ''))) {
+          tokens.push({ kind: 'link', from: i, closeBracket: j, to: k + 1, url })
+          i = k
+        }
+      }
+    }
   }
 
   // 2. Inline math: $...$ (Pandoc rules: no space after opening $, no space before closing $,
@@ -232,9 +251,12 @@ export function scanOutlineInline(line: string): InlineToken[] {
     }
     if (found > i + 1) {
       const tex = line.slice(i + 1, found)
-      // Don't cross a span delimiter `]{`
-      const crossesAttr = tokens.some(t => t.kind === 'span' && ((i < t.closeBracket && found >= t.closeBracket) || (i >= t.closeBracket && i < t.to)))
-      if (!crossesAttr) {
+      // Don't cross a span delimiter `]{` or link URL `](...)`
+      const crossesTail = tokens.some(t =>
+        (t.kind === 'span' || t.kind === 'link')
+        && ((i < t.closeBracket && found >= t.closeBracket) || (i >= t.closeBracket && i < t.to)),
+      )
+      if (!crossesTail) {
         tokens.push({ kind: 'math', from: i, to: found + 1, tex })
         mathRanges.push({ from: i, to: found + 1 })
         i = found
@@ -242,11 +264,13 @@ export function scanOutlineInline(line: string): InlineToken[] {
     }
   }
 
-  // 3. Lightweight bold (**...**) and italic (*...*) outside code/math/span-attrs
+  // 3. Lightweight bold (**...**) and italic (*...*) outside code/math/span-attrs/link-urls
   const blocked = [
     ...codeSpans,
     ...mathRanges,
-    ...tokens.filter((t): t is Extract<InlineToken, { kind: 'span' }> => t.kind === 'span').map(t => ({ from: t.closeBracket, to: t.to })),
+    ...tokens
+      .filter((t): t is Extract<InlineToken, { kind: 'span' | 'link' }> => t.kind === 'span' || t.kind === 'link')
+      .map(t => ({ from: t.closeBracket, to: t.to })),
   ]
   const boldRe = /\*\*([^*\n]+?)\*\*/g
   let m: RegExpExecArray | null
@@ -290,14 +314,18 @@ type Outline = {
   rChunkContext: number[]
   /** The fragment-index of the innermost fragment div around each R chunk, or -1. */
   chunkFragment: number[]
-  /** Outermost `::: {.r-stack}` blocks: their opening and closing lines, and the chunks inside. */
-  stacks: { open: number; close: number; chunks: number[] }[]
+  /** Outermost `::: {.r-stack}` blocks: their opening and closing lines, context level, and chunks inside. */
+  stacks: { open: number; close: number; contextLevel: number; chunks: number[] }[]
   /** Matched `::: ... :::` fenced divs in opening order. */
   fencedDivs: FencedDiv[]
   /** Matched `$$ ... $$` display math blocks (multi-line or single-line). */
   mathBlocks: MathBlock[]
   /** Matched ` ```{=html} ... ``` ` blocks (style/script/html). */
   htmlBlocks: HtmlBlock[]
+  /** Closing line of YAML frontmatter (0 if none or unclosed). */
+  frontMatterEnd: number
+  /** Extracted `title:` value from YAML frontmatter, if present. */
+  frontMatterTitle: string
   /** Macros declared directly inside this document (`\newcommand` / `\DeclareMathOperator`). */
   docMacros: Record<string, string>
 }
@@ -326,12 +354,21 @@ function scanOutline(doc: Text): Outline {
   let commentOpen = false
   let hasMacroDecl = false
   let frontMatter = doc.lines > 0 && doc.line(1).text.trim() === '---'
+  let frontMatterEnd = 0
+  let frontMatterTitle = ''
   for (let n = 1; n <= doc.lines; n++) {
     const text = doc.line(n).text
     if (!hasMacroDecl && (text.includes('\\newcommand') || text.includes('\\DeclareMathOperator'))) hasMacroDecl = true
     if (frontMatter) {
       inFence[n] = 1
-      if (n > 1 && text.trim() === '---') frontMatter = false
+      if (n > 1 && !frontMatterTitle) {
+        const tm = /^title\s*:\s*(.+)$/.exec(text.trim())
+        if (tm) frontMatterTitle = tm[1].trim().replace(/^["']|["']$/g, '')
+      }
+      if (n > 1 && text.trim() === '---') {
+        frontMatterEnd = n
+        frontMatter = false
+      }
       continue
     }
     const mathMarks = (text.match(/\$\$/g) || []).length
@@ -442,7 +479,7 @@ function scanOutline(doc: Text): Outline {
       }
     } else if (DIV_OPEN.test(text)) {
       const stack = R_STACK.test(text) && !divs.some(d => d.stack)
-      if (stack) stacks.push({ open: n, close: 0, chunks: [] })
+      if (stack) stacks.push({ open: n, close: 0, contextLevel: level, chunks: [] })
       const { label, kind } = fenceAnnotation(text)
       const divIndex = fencedDivs.length
       fencedDivs.push({ open: n, close: 0, rawOpen: text.trim(), label, kind, contextLevel: level, anchorLine: 0 })
@@ -473,6 +510,8 @@ function scanOutline(doc: Text): Outline {
     fencedDivs: matchedDivs,
     mathBlocks,
     htmlBlocks,
+    frontMatterEnd,
+    frontMatterTitle,
     docMacros,
   }
 }
@@ -500,6 +539,7 @@ const commentLine = [0, 1, 2, 3, 4, 5, 6].map(level => Decoration.line({
 const marker = Decoration.mark({ class: 'cm-outline-marker' })
 const boldMark = Decoration.mark({ class: 'cm-outline-bold' })
 const italicMark = Decoration.mark({ class: 'cm-outline-italic' })
+const shortcodeMark = Decoration.mark({ class: 'cm-outline-shortcode' })
 const hiddenSyntax = Decoration.replace({})
 
 class BulletArrow extends WidgetType {
@@ -629,17 +669,19 @@ const imageHosts = new WeakMap<HTMLElement, Root>()
 class OutlineImage extends WidgetType {
   readonly urls: string[]
   readonly label: string
+  readonly contextLevel: number
   readonly toggle: (() => void) | null
-  constructor(urls: string[], label: string, toggle: (() => void) | null) {
-    super(); this.urls = urls; this.label = label; this.toggle = toggle
+  constructor(urls: string[], label: string, toggle: (() => void) | null, contextLevel = 2) {
+    super(); this.urls = urls; this.label = label; this.toggle = toggle; this.contextLevel = contextLevel
   }
   override eq(other: OutlineImage) {
-    return other.label === this.label && other.urls.length === this.urls.length
+    return other.label === this.label && other.contextLevel === this.contextLevel && other.urls.length === this.urls.length
       && other.urls.every((url, i) => url === this.urls[i]) && !!other.toggle === !!this.toggle
   }
   override toDOM() {
     const host = document.createElement('div')
     host.className = 'cm-outline-image'
+    host.style.marginLeft = `${this.contextLevel * STEP_EM}em`
     host.title = this.label
     for (const url of this.urls) {
       const img = document.createElement('img')
@@ -666,16 +708,18 @@ class OutlineImage extends WidgetType {
 /** A whole r-stack as one row: one thumbnail per fragment step, in fragment order, and one code toggle. */
 class StackStrip extends WidgetType {
   readonly steps: { urls: string[]; label: string; html: boolean }[]
+  readonly contextLevel: number
   readonly toggle: () => void
-  constructor(steps: { urls: string[]; label: string; html: boolean }[], toggle: () => void) {
-    super(); this.steps = steps; this.toggle = toggle
+  constructor(steps: { urls: string[]; label: string; html: boolean }[], toggle: () => void, contextLevel = 2) {
+    super(); this.steps = steps; this.toggle = toggle; this.contextLevel = contextLevel
   }
   override eq(other: StackStrip) {
-    return JSON.stringify(other.steps) === JSON.stringify(this.steps)
+    return other.contextLevel === this.contextLevel && JSON.stringify(other.steps) === JSON.stringify(this.steps)
   }
   override toDOM() {
     const host = document.createElement('div')
     host.className = 'cm-outline-stack'
+    host.style.marginLeft = `${this.contextLevel * STEP_EM}em`
     host.title = this.steps.map(s => s.label).filter(Boolean).join(' · ')
     // The toggle leads, so a long strip never pushes it out of view.
     const button = document.createElement('button')
@@ -922,6 +966,7 @@ const toggleStackCode = StateEffect.define<number>()
 const toggleFenceCode = StateEffect.define<number>()
 const toggleMathCode = StateEffect.define<number>()
 const toggleHtmlCode = StateEffect.define<number>()
+const toggleFrontMatterCode = StateEffect.define<void>()
 const toggleInlineMathLine = StateEffect.define<number>()
 
 function toggleSetMember(set: Set<number>, key: number): Set<number> {
@@ -943,6 +988,7 @@ export function outlineReading(options: ReadingOptions): Extension {
     fenceCode: Set<number>
     mathCode: Set<number>
     htmlCode: Set<number>
+    frontMatterOpen: boolean
     inlineMathCode: Set<number>
   }
   // The R chunks whose code was asked for, by their order in the file, and the
@@ -956,6 +1002,7 @@ export function outlineReading(options: ReadingOptions): Extension {
       fenceCode: new Set(),
       mathCode: new Set(),
       htmlCode: new Set(),
+      frontMatterOpen: false,
       inlineMathCode: new Set(),
     }),
     update(value, tr) {
@@ -968,6 +1015,7 @@ export function outlineReading(options: ReadingOptions): Extension {
         if (effect.is(toggleFenceCode)) next = { ...next, fenceCode: toggleSetMember(next.fenceCode, effect.value) }
         if (effect.is(toggleMathCode)) next = { ...next, mathCode: toggleSetMember(next.mathCode, effect.value) }
         if (effect.is(toggleHtmlCode)) next = { ...next, htmlCode: toggleSetMember(next.htmlCode, effect.value) }
+        if (effect.is(toggleFrontMatterCode)) next = { ...next, frontMatterOpen: !next.frontMatterOpen }
         if (effect.is(toggleInlineMathLine)) next = { ...next, inlineMathCode: toggleSetMember(next.inlineMathCode, effect.value) }
       }
       return next
@@ -1008,12 +1056,33 @@ export function outlineReading(options: ReadingOptions): Extension {
   }
 
   const blocks = (state: EditorState, view: () => EditorView | null): DecorationSet => {
-    const { heading, rChunks, rChunkEnds, rChunkContext, chunkFragment, stacks, fencedDivs, mathBlocks, htmlBlocks } = state.field(outlineField)
-    const { figures, showingCode, stackCode, fenceCode, mathCode, htmlCode } = state.field(figureState)
+    const { heading, context, rChunks, rChunkEnds, rChunkContext, chunkFragment, stacks, fencedDivs, mathBlocks, htmlBlocks, frontMatterEnd, frontMatterTitle } = state.field(outlineField)
+    const { figures, showingCode, stackCode, fenceCode, mathCode, htmlCode, frontMatterOpen } = state.field(figureState)
     const ranges: Range<Decoration>[] = []
     const inStack = new Set<number>()
     const activeStackRanges: { open: number; close: number }[] = []
     const collapsedHiddenRanges: { open: number; close: number }[] = []
+
+    // 0. Collapse lengthy YAML frontmatter (>= 5 lines) into a quiet expandable header chip
+    if (frontMatterEnd >= 5) {
+      const open = state.doc.line(1)
+      const close = state.doc.line(frontMatterEnd)
+      const toggle = () => view()?.dispatch({ effects: toggleFrontMatterCode.of(undefined) })
+      if (frontMatterOpen) {
+        ranges.push(Decoration.widget({
+          widget: new SmallToggleBadge('hide frontmatter', 'Collapse YAML frontmatter', toggle),
+          side: 1,
+        }).range(open.to))
+      } else {
+        const chipLabel = frontMatterTitle
+          ? `frontmatter · ${frontMatterTitle} (${frontMatterEnd} lines)`
+          : `frontmatter (${frontMatterEnd} lines)`
+        ranges.push(Decoration.replace({
+          widget: new CollapsedCodeChip(chipLabel, 'YAML frontmatter', 0, toggle),
+          block: true,
+        }).range(open.from, close.to))
+      }
+    }
 
     // 1. Collapsed ::: {.hidden} setup blocks (e.g., 755 lines of R/CSS setup at top of deck)
     fencedDivs.forEach((div, index) => {
@@ -1066,7 +1135,7 @@ export function outlineReading(options: ReadingOptions): Extension {
         foldedRanges(v.state).between(from, to, (a, b) => { unfold.push(unfoldEffect.of({ from: a, to: b })) })
         v.dispatch({ effects: [toggleStackCode.of(index), ...unfold] })
       }
-      ranges.push(Decoration.replace({ widget: new StackStrip(steps, toggle), block: true }).range(open.from, state.doc.line(stack.close).to))
+      ranges.push(Decoration.replace({ widget: new StackStrip(steps, toggle, stack.contextLevel), block: true }).range(open.from, state.doc.line(stack.close).to))
     })
 
     // 3. Fenced divs (non-hidden, outside active r-stacks and collapsed hidden blocks)
@@ -1179,7 +1248,7 @@ export function outlineReading(options: ReadingOptions): Extension {
       }
       if (hasFigure) {
         ranges.push(Decoration.replace({
-          widget: new OutlineImage(urls!, label || `figure ${ordinal + 1}`, toggle),
+          widget: new OutlineImage(urls!, label || `figure ${ordinal + 1}`, toggle, rChunkContext[ordinal] || 0),
           block: true,
         }).range(line.from, endLine.to))
       } else {
@@ -1201,7 +1270,7 @@ export function outlineReading(options: ReadingOptions): Extension {
         const urls: string[] = []
         let label = ''
         for (const m of line.text.matchAll(IMAGE)) { urls.push(sourceImageUrl(options.project, options.file, m[2])); label ||= m[1] }
-        if (urls.length) ranges.push(Decoration.widget({ widget: new OutlineImage(urls, label, null), block: true, side: 1 }).range(line.to))
+        if (urls.length) ranges.push(Decoration.widget({ widget: new OutlineImage(urls, label, null, context[n] || 0), block: true, side: 1 }).range(line.to))
       }
       if (options.pictures && heading[n] >= 2) {
         const id = SLIDE_ID.exec(line.text)?.[1]
@@ -1217,7 +1286,8 @@ export function outlineReading(options: ReadingOptions): Extension {
     update(value, tr) {
       const touched = tr.docChanged || tr.effects.some(e =>
         e.is(setFigures) || e.is(setBuiltMacros) || e.is(toggleChunkCode)
-        || e.is(toggleStackCode) || e.is(toggleFenceCode) || e.is(toggleMathCode) || e.is(toggleHtmlCode),
+        || e.is(toggleStackCode) || e.is(toggleFenceCode) || e.is(toggleMathCode)
+        || e.is(toggleHtmlCode) || e.is(toggleFrontMatterCode),
       )
       return touched ? blocks(tr.state, () => currentView) : value
     },
@@ -1295,7 +1365,7 @@ export function outlineReading(options: ReadingOptions): Extension {
                   ranges.push(hiddenSyntax.range(attrStart, attrStart + attrText.length))
                 }
               }
-              // Inline Pandoc spans, inline KaTeX math, and emphasis
+              // Inline Pandoc spans, Markdown links, inline KaTeX math, and emphasis
               if (line.text.includes('[') || line.text.includes('$') || line.text.includes('*')) {
                 const tokens = scanOutlineInline(line.text)
                 const spanTokens = tokens.filter((t): t is Extract<InlineToken, { kind: 'span' }> => t.kind === 'span')
@@ -1307,6 +1377,10 @@ export function outlineReading(options: ReadingOptions): Extension {
                     if (style) attributes.style = style
                     ranges.push(hiddenSyntax.range(line.from + tok.from, line.from + tok.from + 1))
                     ranges.push(Decoration.mark({ class: className, attributes }).range(line.from + tok.from + 1, line.from + tok.closeBracket))
+                    ranges.push(hiddenSyntax.range(line.from + tok.closeBracket, line.from + tok.to))
+                  } else if (tok.kind === 'link') {
+                    ranges.push(hiddenSyntax.range(line.from + tok.from, line.from + tok.from + 1))
+                    ranges.push(Decoration.mark({ class: 'cm-outline-link', attributes: { title: tok.url } }).range(line.from + tok.from + 1, line.from + tok.closeBracket))
                     ranges.push(hiddenSyntax.range(line.from + tok.closeBracket, line.from + tok.to))
                   } else if (tok.kind === 'math') {
                     if (inlineMathCode.has(n)) {
@@ -1335,6 +1409,15 @@ export function outlineReading(options: ReadingOptions): Extension {
                     side: 1,
                   }).range(line.to))
                 }
+              }
+              // Quietly style Quarto shortcodes (`{{< include ... >}}`) and dim trailing hard-break `\`
+              if (line.text.includes('{{<')) {
+                for (const sm of line.text.matchAll(/\{\{<[^>\n]+>\}\}/g)) {
+                  ranges.push(shortcodeMark.range(line.from + sm.index!, line.from + sm.index! + sm[0].length))
+                }
+              }
+              if (line.text.endsWith('\\') && !line.text.endsWith('\\\\')) {
+                ranges.push(marker.range(line.to - 1, line.to))
               }
             }
           }
@@ -1429,12 +1512,14 @@ export function outlineReading(options: ReadingOptions): Extension {
     '.cm-outline-marker': { opacity: '0.3' },
     '.cm-outline-bold': { fontWeight: '600' },
     '.cm-outline-italic': { fontStyle: 'italic' },
+    '.cm-outline-link': { textDecoration: 'underline', textDecorationStyle: 'dotted', textUnderlineOffset: '2px', color: 'var(--link, #58a6ff)' },
+    '.cm-outline-shortcode': { opacity: '0.52', fontSize: '0.9em', fontFamily: 'var(--font-mono, monospace)' },
     '.cm-outline-bullet-arrow': { cursor: 'pointer', display: 'inline-block', width: '1ch', opacity: '0.7' },
     '.cm-outline-span-bg': { borderRadius: '3px', padding: '0 3px' },
     '.cm-outline-span-shadedpurple': { backgroundColor: 'rgba(226, 184, 248, 0.42)', borderRadius: '3px', padding: '0 3px' },
     '.cm-outline-span-groupa': { color: '#d9534f' },
     '.cm-outline-span-groupb': { color: '#00969a' },
-    '.cm-outline-span-polla': { color: '#073b4c' },
+    '.cm-outline-span-polla': { color: '#38a3d1' },
     '.cm-outline-span-pollb': { color: '#ef476f' },
     '.cm-outline-span-pollc': { color: '#118ab2' },
     '.cm-outline-span-polld': { color: '#059669' },
@@ -1476,7 +1561,7 @@ export function outlineReading(options: ReadingOptions): Extension {
       flexWrap: 'wrap',
       gap: '6px',
       alignItems: 'flex-start',
-      margin: '4px 0 8px 3em',
+      margin: '4px 0 8px 0',
       padding: '6px',
       borderRadius: '6px',
       border: '1px solid var(--border, #8883)',
@@ -1489,7 +1574,7 @@ export function outlineReading(options: ReadingOptions): Extension {
       gap: '6px',
       alignItems: 'flex-start',
       overflowX: 'auto',
-      margin: '4px 0 8px 3em',
+      margin: '4px 0 8px 0',
       padding: '6px',
       borderRadius: '6px',
       border: '1px solid var(--border, #8883)',
