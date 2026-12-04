@@ -58,9 +58,15 @@ const pages = [];
 for (const renderedFile of renderedFiles) {
   const file = relativeOutputFile(renderedFile);
   const html = await Deno.readTextFile(`${outputDir}/${file}`);
-  const chapterTitle = html.match(/<span[^>]*\bclass=["'][^"']*\bchapter-title\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)?.[1];
-  const heading = chapterTitle
-    || html.match(/<h1(?![^>]*\bclass=["'][^"']*\btitle\b)[^>]*>([\s\S]*?)<\/h1>/i)?.[1];
+  // The page's own title block, never navigation: a book's sidebar lists every
+  // chapter in a `chapter-title` span, so a page whose own heading has none
+  // (the index, a part page) would otherwise take the first chapter's title.
+  // The class must be exactly `title`, not e.g. `quarto-secondary-nav-title`.
+  // Inside the title block, the `chapter-title` span drops the chapter number.
+  const titleBlock = html.match(/<h1\b[^>]*\bclass=["'](?:[^"']*\s)?title(?:\s[^"']*)?["'][^>]*>([\s\S]*?)<\/h1>/i)?.[1];
+  const heading = titleBlock
+    ?.match(/<span[^>]*\bclass=["'][^"']*\bchapter-title\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)?.[1]
+    || titleBlock;
   const documentTitle = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
   const sourceFile = sourceByOutput.get(file)
     || file.replace(/\.html$/i, ".qmd");
