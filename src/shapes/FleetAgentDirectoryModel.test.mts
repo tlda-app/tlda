@@ -27,12 +27,19 @@ const catalog = {
   spawnModels: [
     { alias: 'muse', id: 'muse-spark-1.3-contributor' },
     { alias: 'opus', id: 'claude-opus-5' },
+    { alias: 'astra', id: 'gpt-6.2-astra', aliasOf: 'astra62' },
+    { alias: 'astra62', id: 'gpt-6.2-astra', aliasedBy: 'astra' },
+    { alias: 'sol', id: 'gpt-6.2-sol', aliasOf: 'sol62' },
+    { alias: 'sol62', id: 'gpt-6.2-sol', aliasedBy: 'sol' },
   ],
 }
 
 // A row minted before the rename and a row minted after show one name.
 equal(formatFleetAgentModel('muse-meta', catalog), 'muse', 'retired alias resolves to current')
 equal(formatFleetAgentModel('muse', catalog), 'muse', 'current alias unchanged')
+equal(formatFleetAgentModel('astra62', catalog), 'astra', 'aliased versioned model shows canonical short alias')
+equal(formatFleetAgentModel('sol62', catalog), 'sol', 'aliased versioned sol62 shows sol')
+equal(formatFleetAgentModel('astra', catalog), 'astra', 'canonical alias unchanged')
 
 // A raw model id still matches the entry by id.
 equal(formatFleetAgentModel('muse-spark-1.3-contributor', catalog), 'muse', 'id matches by id')

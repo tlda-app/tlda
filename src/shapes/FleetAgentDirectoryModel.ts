@@ -97,6 +97,8 @@ export type SpawnModelCatalogEntry = {
   group?: string | null
   kind?: string | null
   level?: number | null
+  aliasOf?: string | null
+  aliasedBy?: string | null
 }
 
 export type FleetAgentDirectoryFormatOptions = {
@@ -122,7 +124,13 @@ export function formatFleetAgentModel(model: string | null | undefined, options:
   const current = resolveModelAlias(model)
   const catalog = options.spawnModels || []
   const match = catalog.find((entry) => entry.alias === current || entry.id === current)
-  if (match) return match.description || match.alias || current
+  if (match) {
+    if (match.aliasedBy) {
+      const canonical = catalog.find((entry) => entry.alias === match.aliasedBy)
+      return canonical?.description || canonical?.alias || match.aliasedBy
+    }
+    return match.description || match.alias || current
+  }
   let s = current.includes('/') ? current.split('/').pop()! : current
   s = s.replace(/^claude-/, '')
   return s.replace(/[.\-]/g, '')
