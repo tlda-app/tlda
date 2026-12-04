@@ -42,7 +42,7 @@ depending on a keyboard or mouse.
 
 - [Join someone’s project](#join-a-project)
 - [Host a project](#host-a-project)
-- [Self-host on Fly.io with Tailscale & Claude cloud agents](docs/hosting.md#self-hosting-on-flyio-with-tailscale)
+- [Claude Cloud + tlda setup guide](docs/claude-cloud-setup.md) (private Fly.io + Tailscale server, Overleaf, and Claude Code on the web agents)
 - [Use tlda seriously](docs/using-tlda.md)
 
 Suggestions and contributions are welcome. Prior web-development experience is
@@ -482,9 +482,10 @@ names. The app pretty-prints the rotation like this:
 ## Host a project
 
 Hosting means running the document build, the tlda server, and a daemon on a
-machine your collaborators can reach. To run your own private instance on
-Fly.io behind Tailscale (with Overleaf linking and Claude cloud agents), follow
-[Self-hosting on Fly.io (with Tailscale)](docs/hosting.md#self-hosting-on-flyio-with-tailscale).
+machine your collaborators can reach. To set up your own private instance on
+Fly.io behind Tailscale with Overleaf and Claude cloud agents (including a
+step-by-step guide you can hand directly to Claude), see the
+[Claude Cloud + tlda setup guide](docs/claude-cloud-setup.md).
 
 ### Install the host
 

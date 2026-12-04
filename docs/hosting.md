@@ -247,20 +247,13 @@ for the full protocol):
 
 ### Setting up and administering with Claude
 
-A colleague can hand this whole runbook to Claude (locally or in Claude Code on
-the web) with their `FLY_API_TOKEN`, `TS_AUTHKEY`, and Overleaf Git URL using
-one short prompt:
+For a beginner-friendly, interactive setup guide that walks someone step by step
+through Fly.io, Tailscale, choosing where the frontend is hosted, Overleaf
+linking, and Claude cloud agents — assuming no prior familiarity with any of
+them — see the [Claude Cloud + tlda setup guide](claude-cloud-setup.md). A user
+can simply tell Claude:
 
-> Set up my private tlda server on Fly.io with Claude cloud agents and my
-> Overleaf project by following
-> `docs/hosting.md#self-hosting-on-flyio-with-tailscale`.
-
-The agent should complete all four stages above (deploy the Fly + Tailscale
-server with zero public ports and verify `/api/health`, clone and link the
-Overleaf repo under `/data/projects/`, wire `cloudMachines` + walk the owner
-through the one-time `claude auth login --claudeai` + output the exact Claude.ai
-cloud environment settings, and verify a cloud agent joins, receives a chat, and
-replies), reporting back the `.ts.net` URL and any gap it hits.
+> Take a look at the Claude Cloud + tlda instructions in `tlda-app/tlda` on GitHub. Let's do it.
 
 If tlda ever stops answering later, the same Claude session can diagnose and
 restart it directly without needing tlda itself to be up:
