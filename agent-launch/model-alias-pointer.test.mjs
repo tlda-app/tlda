@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { withDaemonModelAliases } from './permission-ledger.mjs'
-import { resolveLaunchModelSpec } from './models.mjs'
+import { listModels, resolveLaunchModelSpec } from './models.mjs'
 import { mintSeatOf } from '../daemon/mint-seat-verdict.mjs'
 
 test('aliasOf and extends let defaults move in one line without duplicating specs or breaking pinned versions', () => {
@@ -46,6 +46,12 @@ test('aliasOf and extends let defaults move in one line without duplicating spec
   assert.equal(fable51.id, 'claude-fable-5-1')
   assert.equal(fable51.pinned, true)
   assert.equal(fable51.aliasedBy, undefined)
+
+  // listModels (used by availability.mjs) must also forward aliasOf/aliasedBy/pinned.
+  const listed = Object.fromEntries(listModels(cfg).models.map(m => [m.alias, m]))
+  assert.equal(listed.fable.aliasOf, 'fable52')
+  assert.equal(listed.fable52.aliasedBy, 'fable')
+  assert.equal(listed.fable51.pinned, true)
 })
 
 test('aliasOf and extends reject missing targets and cycles loudly', () => {

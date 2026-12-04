@@ -398,6 +398,9 @@ export function listModels(config = {}) {
       level: spec.level,
       description: spec.description,
       tags: spec.tags,
+      ...(spec.aliasOf ? { aliasOf: spec.aliasOf } : {}),
+      ...(spec.aliasedBy ? { aliasedBy: spec.aliasedBy } : {}),
+      ...(spec.pinned ? { pinned: true } : {}),
       options: spec.options || {},
       harnessOptions: spec.harnessOptions || {},
     }))
