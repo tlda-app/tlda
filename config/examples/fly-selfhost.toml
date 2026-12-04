@@ -1,0 +1,28 @@
+# Example Fly.io configuration for a private self-hosted tlda server.
+#
+# Copy this file to `fly.toml`, change `app` and `primary_region` to your own
+# values, create a persistent volume (`fly volumes create tlda_data --size 10`),
+# set your Tailscale auth key (`fly secrets set TS_AUTHKEY=tskey-auth-...`),
+# and run `fly deploy`.
+#
+# Deliberately has NO [http_service] or [[services]] block: nothing is exposed
+# to the public internet. Access is strictly over HTTPS inside your own
+# Tailscale tailnet (`https://<TS_HOSTNAME>.<your-tailnet>.ts.net/`).
+
+app = "my-tlda-host"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile.selfhost"
+
+[env]
+  PORT = "5176"
+  TS_HOSTNAME = "my-tlda"
+
+[mounts]
+  source = "tlda_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "2gb"

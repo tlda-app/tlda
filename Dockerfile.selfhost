@@ -1,0 +1,88 @@
+# Dockerfile.selfhost — self-hosted single-machine tlda on Fly.io behind Tailscale.
+#
+# Builds cleanly from the public tlda repository with zero private configuration
+# payloads. Runs NATS JetStream, unified-server (viewer + API + WS + /nats),
+# fleet-daemon, and Tailscale (`tailscale serve` HTTPS inside the owner's tailnet)
+# on one Fly machine with a persistent volume mounted at /data.
+#
+# See docs/hosting.md#self-hosting-on-flyio-with-tailscale for setup and
+# Claude Code on the web administration instructions.
+
+FROM node:22-bookworm-slim AS builder
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential python3 git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY package.json package-lock.json ./
+COPY patches/ ./patches/
+RUN npm install --ignore-scripts
+
+COPY . .
+
+# Build the production viewer bundle against a temporary starter config.
+# Runtime config lives on the persistent /data volume (written on first boot).
+RUN TLDA_CONFIG_DIR=/tmp/tlda-build-cfg node cli/tlda.mjs config init \
+    && npm rebuild \
+    && TLDA_CONFIG_DIR=/tmp/tlda-build-cfg npm install \
+    && rm -rf /tmp/tlda-build-cfg
+
+FROM node:22-bookworm-slim
+WORKDIR /app
+
+ARG NATS_VERSION=2.15.2
+
+# TeX Live (pdfLaTeX + dvisvgm + latexdiff), git, curl, tmux, and Tailscale.
+RUN apt-get update && apt-get install -y \
+      texlive-latex-recommended texlive-latex-extra texlive-science \
+      texlive-fonts-recommended texlive-fonts-extra texlive-bibtex-extra \
+      texlive-pictures texlive-plain-generic \
+      lmodern dvisvgm biber latexmk latexdiff ghostscript poppler-utils \
+      git ca-certificates curl tmux \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN . /etc/os-release \
+    && curl -fsSL "https://pkgs.tailscale.com/stable/debian/${VERSION_CODENAME}.noarmor.gpg" -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
+    && curl -fsSL "https://pkgs.tailscale.com/stable/debian/${VERSION_CODENAME}.tailscale-keyring.list" -o /etc/apt/sources.list.d/tailscale.list \
+    && apt-get update && apt-get install -y --no-install-recommends tailscale \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install nats-server (JetStream broker for daemon/agent notifications).
+RUN ARCH="$(dpkg --print-architecture)" \
+    && case "$ARCH" in amd64|arm64) ;; *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;; esac \
+    && curl -fsSL -o /tmp/nats.tar.gz \
+      "https://github.com/nats-io/nats-server/releases/download/v${NATS_VERSION}/nats-server-v${NATS_VERSION}-linux-${ARCH}.tar.gz" \
+    && tar -xzf /tmp/nats.tar.gz -C /tmp \
+    && mv "/tmp/nats-server-v${NATS_VERSION}-linux-${ARCH}/nats-server" /usr/local/bin/nats-server \
+    && chmod +x /usr/local/bin/nats-server \
+    && rm -rf /tmp/nats.tar.gz "/tmp/nats-server-v${NATS_VERSION}-linux-${ARCH}" \
+    && nats-server --version
+
+COPY --from=builder /app/package.json /app/package-lock.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/server ./server
+COPY --from=builder /app/shared ./shared
+COPY --from=builder /app/cli ./cli
+COPY --from=builder /app/bin ./bin
+COPY --from=builder /app/daemon ./daemon
+COPY --from=builder /app/agent-launch ./agent-launch
+COPY --from=builder /app/agent-runtime ./agent-runtime
+COPY --from=builder /app/mcp-server ./mcp-server
+COPY --from=builder /app/migrations ./migrations
+COPY --from=builder /app/scripts ./scripts
+COPY --from=builder /app/config/examples ./config/examples
+COPY --from=builder /app/src/fleet/thread-markdown.mjs /app/src/fleet/chat-card-markdown.mjs /app/src/fleet/build-failure-retention.mjs ./src/fleet/
+COPY --from=builder /app/extensions/tlda-classroom-positron/src/classroom-upload.js ./extensions/tlda-classroom-positron/src/classroom-upload.js
+
+RUN chmod +x /app/cli/tlda.mjs /app/scripts/fly-entrypoint-selfhost.sh /app/scripts/configure-selfhost-fly.mjs \
+    && ln -sf /app/cli/tlda.mjs /usr/local/bin/tlda
+
+ENV PORT=5176
+ENV TLDA_PERSIST_DIR=/data
+ENV TLDA_APP_DIR=/app
+
+# No EXPOSE / public Fly HTTP service: Tailscale (`tailscale serve`) is the
+# authentication and HTTPS boundary inside the owner's tailnet.
+CMD ["/app/scripts/fly-entrypoint-selfhost.sh"]

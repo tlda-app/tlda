@@ -110,6 +110,95 @@ agents must run on a machine whose daemon connects to the same tlda server. The
 operator can provide that machine; it does not have to be the collaborator's
 computer.
 
+## Self-hosting on Fly.io (with Tailscale)
+
+To host your own private tlda server on Fly.io without exposing any public port,
+use the self-contained bundle shipped in this repository:
+
+- `Dockerfile.selfhost` — builds the viewer and packages Node 22, TeX Live
+  (`latexmk`, `dvisvgm`, `latexdiff`), `nats-server`, and Tailscale into one
+  image with no private build payloads.
+- `config/examples/fly-selfhost.toml` — Fly app template with a persistent
+  volume mounted at `/data` and **no** `[http_service]` or `[[services]]`
+  block, so nothing is reachable from the public internet.
+- `scripts/fly-entrypoint-selfhost.sh` — joins your Tailscale tailnet via
+  `TS_AUTHKEY`, runs `tailscale serve --bg --https=443 http://127.0.0.1:5176`,
+  runs `tlda config init` on `/data/config` (idempotent across redeploys),
+  points the served viewer config at your `.ts.net` HTTPS origin, and runs
+  `nats-server`, `unified-server.mjs`, and `fleet-daemon.mjs` together.
+
+### One-time Fly setup
+
+Prerequisites: a [Fly.io](https://fly.io) account with `flyctl` (`fly`), and a
+[Tailscale](https://tailscale.com) tailnet with HTTPS certificates enabled
+(`tailscale.com` admin console → DNS → Enable HTTPS).
+
+1. Clone this repository and copy the Fly template:
+
+   ```bash
+   git clone https://github.com/tlda-app/tlda
+   cd tlda
+   cp config/examples/fly-selfhost.toml fly.toml
+   ```
+
+2. Edit `fly.toml` to pick your own unique `app` name, `primary_region`, and
+   `TS_HOSTNAME` (the machine name that will appear on your tailnet as
+   `https://<TS_HOSTNAME>.<your-tailnet>.ts.net/`).
+
+3. Create the app, persistent volume, and Tailscale auth secret, then deploy:
+
+   ```bash
+   fly apps create <your-app-name>
+   fly volumes create tlda_data --app <your-app-name> --region <region> --size 10
+   fly secrets set --app <your-app-name> TS_AUTHKEY="tskey-auth-..."
+   fly deploy --config fly.toml
+   ```
+
+   If you have a [tldraw license key](https://tldraw.dev/get-a-license/plans)
+   covering your `<TS_HOSTNAME>.<your-tailnet>.ts.net` hostname (or want to
+   remove the unlicensed check on a non-localhost domain), set it as an optional
+   secret too:
+
+   ```bash
+   fly secrets set --app <your-app-name> TLDA_TLDRAW_LICENSE_KEY="..."
+   ```
+
+4. Check `fly logs --app <your-app-name>` for `[selfhost] ready — open https://<TS_HOSTNAME>.<your-tailnet>.ts.net/` and verify health from any device on your tailnet:
+
+   ```bash
+   curl -fsS "https://<TS_HOSTNAME>.<your-tailnet>.ts.net/api/health"
+   ```
+
+   Expected: `"ok":true`, `"broker":"up"`, and your Fly machine listed in
+   `"machines"`.
+
+### Setting up and administering from Claude Code on the web
+
+A colleague can run the whole setup — and later diagnose, restart, or redeploy
+the box if tlda ever goes down — from Claude Code on the web under their own
+account. Give the Claude Code environment their own `FLY_API_TOKEN` (from
+`fly tokens create deploy` or `fly tokens create org`) and `TS_AUTHKEY`
+(reusable Tailscale auth key from their own tailnet), attach this repository,
+and use this prompt:
+
+> Set up my own private tlda instance on Fly.io using `Dockerfile.selfhost` and
+> `config/examples/fly-selfhost.toml` (see `docs/hosting.md`). Do not expose any
+> public `[http_service]` port; access must be via Tailscale (`tailscale serve`
+> HTTPS) using my `TS_AUTHKEY` secret. Create the Fly app and a 10 GB `tlda_data`
+> volume mounted at `/data`, deploy it, and verify from `fly logs` and
+> `fly ssh console -C "curl -fsS http://127.0.0.1:5176/api/health"` that the
+> server, NATS broker, and daemon are all up. Report back my `.ts.net` URL.
+
+If tlda ever stops answering later, the same Claude Code session can administer
+it directly without needing tlda itself to be up:
+
+```bash
+fly status --app <your-app-name>
+fly logs --app <your-app-name> --no-tail
+fly ssh console --app <your-app-name> -C "curl -fsS http://127.0.0.1:5176/api/health"
+fly machine restart --app <your-app-name>
+```
+
 ## The message broker
 
 A tlda server needs a NATS server (with JetStream) beside it. Daemons talk to
@@ -118,6 +207,16 @@ server still serves documents, but no daemon connects and no agent is notified,
 and the server says so in its log at startup. Clients need nothing extra: the
 daemon and the MCP reach the broker through the server's own origin, at
 `/nats`. See [The fleet message broker](messaging-broker.md) for the design.
+
+On a local machine (and inside `Dockerfile.selfhost`), this is automatic once
+`nats-server` (2.11 or later) is on `PATH`: `tlda config init` writes
+`~/.config/tlda/broker/nats-server.conf`, generates a private `broker/password`,
+and adds the matching `broker:` block to `server.yaml`; `tlda server start`
+starts `nats-server` automatically when nothing is listening on its loopback
+ports.
+
+For a custom or launchd/systemd-supervised host where you manage the broker
+yourself:
 
 1. Install `nats-server` (2.11 or later) on the serving machine.
 2. Copy `config/examples/nats-server.conf`, replacing `@PORT@` and
