@@ -17,8 +17,7 @@ The user-visible browser result is the contract:
 
 - Images, including screenshots, should render inline in fleet chat.
 - Non-image files should render as attachment chips with server-visible URLs.
-- Missing local files do not block chat delivery. They remain plain text and
-  the sender receives a visible warning that the file was not uploaded.
+- Missing local files **block** agent `chat()` delivery (`mcp-server/fleet-tools.mjs` calls `missingLocalReferences` in `shared/message-processing.mjs` and returns an error refusing to send). Human senders are not blocked.
 - A bare path such as `/tmp/foo.png` or a manually constructed
   `/api/file?path=/tmp/foo.png` URL is not acceptable proof unless that exact file
   already exists on the fleet server and the browser-visible URL has been
@@ -47,16 +46,16 @@ machine; arbitrary off-origin `/api/file?...` links remain ordinary links.
 
 If files upload successfully, the stored chat event contains
 `metadata.inline_attachments`, and the message text contains `{{att:N}}`
-placeholders. Unresolved path-looking text is delivered unchanged and reported
-back to the sender as a warning.
+placeholders. For non-human senders, missing local file paths (including
+backticked paths) refuse the send before delivery so dead paths do not reach
+readers.
 
 ### Shared Markdown File Messages
 
-When `chat()` is called with `file` plus `section`,
+When `chat()` is called with `file` plus `selector`,
 `bundleSharedMarkdownImages()` uploads local image dependencies referenced by
-that markdown and rewrites image URLs to fleet-server URLs. This is for image
-includes inside the shared markdown content, not for chipifying every path in the
-prose.
+that markdown and rewrites image URLs to fleet-server URLs, and
+`withUploadedSourceFile()` uploads the shared source file itself.
 
 ### Browser Upload And Drag-Drop
 
@@ -75,7 +74,7 @@ event, merges `inline_attachments`, and broadcasts an `event-update`.
 
 ## Intended Render Paths
 
-`src/fleet/fleet-data.mjs` reads event metadata and maps
+`src/fleet/convert-chat-event.mjs` reads event metadata and maps
 `metadata.inline_attachments` to `msg._inlineAttachments`.
 
 `src/fleet/chat-render.mjs` expands `{{att:N}}` markers. Image attachments become
@@ -94,28 +93,29 @@ visible to the server.
 
 ## What `/api/file` Means
 
-`GET /api/file?path=...` calls `res.sendFile(filePath)` on the server process.
-The path is interpreted on the server filesystem. It is not an RPC to the
-sender's machine, not an upload, and not proof that a sender-local file can be
-viewed from the browser.
+`GET /api/file?path=...` (`server/routes/fleet.mjs`) serves files **strictly
+inside `RESOLVED_UPLOAD_DIR`** (`TLDA_UPLOAD_DIR`, default
+`~/.config/tlda/uploads`) and returns HTTP 404 for any path outside that
+directory. It is not an RPC to the sender's machine and cannot read arbitrary
+server paths.
 
 Therefore:
 
 - `/api/file?path=.../uploads/foo.png` is valid after `/api/upload` wrote that
   file on the fleet server.
-- `/api/file?path=/tmp/some-agent-output.png` is usually invalid in multi-machine
-  deployment unless that path is also present on the fleet server.
-- If a report has only a local path, resend through `chat()` as a bare,
+- `/api/file?path=/tmp/some-agent-output.png` returns HTTP 404 even if the file
+  exists on the server.
+- If a report has only a local path, send it through `chat()` as a bare,
   non-backticked path or explicitly upload through `/api/upload` and verify the
   returned URL.
 
 ## Backticks Matter
 
-Backticked local paths are treated as literal code and intentionally skipped by
-attachment detection. This means:
+Backticked local paths are skipped by attachment upload (`detectAttachments`),
+so they stay literal text and do **not** upload. However, for non-human senders,
+`missingLocalReferences` still validates inline backticked file paths and
+blocks delivery if a referenced path does not exist on disk:
 
-- `Artifact: /tmp/foo.png` should upload `/tmp/foo.png`.
-- ``Artifact: `/tmp/foo.png` `` should stay literal and should not upload.
-
-Use backticks only when the path is prose/code, not when the file is the artifact
-the user needs to see.
+- `Artifact: /tmp/foo.png` uploads `/tmp/foo.png` (and renders as an image/chip).
+- ``Artifact: `/tmp/foo.png` `` stays literal without uploading (if `/tmp/foo.png` exists).
+- A nonexistent path — bare or backticked — is refused for agent sends.

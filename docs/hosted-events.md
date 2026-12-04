@@ -114,22 +114,25 @@ Source remains on the live TLDA server, independent of cloud sandbox uploads.
 The scoped credential stays private and unchanged; the server performs only
 the bounded reads exposed by these tools.
 
-An enabled binding gains three tools:
+An enabled binding gains five tools (`server/lib/hosted-documents.mjs`):
 
 - `documents`: list/search permitted projects, or pass `project` to list its
   source files and rendered pages. `offset` and `limit` page the results;
   `nextOffset` is null at the end.
-- `ref`: read current synchronized source with `project`, optional `file`,
-  and a source window (`startLine`, `lines` or `endLine`, at most 400 lines).
-  The result reports the revision returned with those source bytes, the exact
-  returned line window, total lines and whether more remain. A source response
-  without a revision refuses rather than guessing from project metadata.
+- `ref`: read synchronized source with `project`, optional `file`, optional
+  `version` / `sourceRevision` for historical reads, and a source window
+  (`startLine`, `lines` or `endLine`, at most 400 lines). The result reports
+  the revision returned with those source bytes, the exact returned line window,
+  total lines and whether more remain. A source response without a revision
+  refuses rather than guessing from project metadata.
 - `view`: use the local reader's chapter heading/line or deck slide/fragment
   selectors and chapter controls. A receipt returns promptly; the canonical
   operation-mailbox completion reaches the bound recipient's existing inbox.
   It carries the captured text, artifact identity, rendered revision/build,
   and the separately observed current accepted-source revision. These revisions
   may differ when source advanced before a newer page was rendered.
+- `annotations`: read project annotations and highlights for a permitted project.
+- `document_search`: search text inside permitted project documents.
 
 Hosted `inbox` delivers verified view completion images as native MCP image
 content blocks, alongside its structured message batch and acknowledgment
@@ -429,7 +432,7 @@ code `-32603`, and a generic message without internal details.
 | --- | --- |
 | `server/discover` | Advertises tools and events for this authenticated connection. |
 | `events/list` | Lists `tlda.inbox.notification`, filtered to the configured recipient. |
-| `events/subscribe` | Accepts that name, `arguments: {recipient_id}`, and `delivery: {mode: "webhook", url, secret}`. Grants at most one hour, including for omitted/null `ttlMs`. Only one active callback per binding. Non-null replay cursors are rejected. |
+| `events/subscribe` | Accepts that name, `arguments: {recipient_id}`, and `delivery: {mode: "webhook", url, secret}`. Grants at most one hour per lease, including for omitted/null `ttlMs`; expiring active callbacks are automatically re-proved and renewed by the server's renewal sweep (`startRenewalSweep()` / `reproveExpiringCallbacks()`). Only one active callback per binding. Non-null replay cursors are rejected. |
 | `events/unsubscribe` | Uses the same name, arguments, and delivery mode/URL, without the secret. Scoped and idempotent. |
 | `hosted_binding` | Takes `{}` and returns `recipient_id` and `hosted_thread_id`. |
 | `report_turn` | Claude cloud bindings only. Takes `phase` (`start` or `end`), the exact bound `hosted_thread_id`, and the hook's `prompt_id`. Reports only that worker's turn through the existing runtime evidence path. Start expires after 30 minutes unless a matching end arrives first. Does not read mail, change grants or alter delivery. |

@@ -50,102 +50,29 @@ it then fetches the artifact from the source itself. The caller supplies only
 - exactly one bundle and one build log.
 - the imported bundle's head **is** `revision` and its tree matches the header.
 - for `format === 'qmd'`, accepted source is materialized into `source/`.
-- **the project must not already exist** — see below.
+- existing projects are republished in place by `importProjectPromotionStream`
+  (carrying forward non-stream state such as classroom/rooms/submissions).
 - activation is a single `rename` of a staged `.promotion-*` dir; failure before
   that leaves nothing.
 
 It does **not** touch checkout, bindings, classroom, rooms, or submissions
 (there is a test asserting exactly that).
 
-## 2. Was it what put `4244d363` on `pic` on 09-10? No — but it is fully configured
+## 2. Current callers, deployment wiring, and wire tests
 
-**The evidence that it was not promotion.** `4244d363` lives in the course repo
-(`~/work/teaching/qtm285-1`, branch `tlda/qtm285-course`) with subject
-`tlda settled edit cluster`. That string is written by
-`daemon/git-project-sync.mjs:474` — the **daemon settle path**. The promote
-endpoint ships a bundle of an already-existing ref and authors no commit at
-all, let alone one with that subject. And nothing anywhere calls the endpoint:
-zero callers in `cli/`, `bin/`, `scripts/`, or the rest of the tree.
-
-**The configuration, however, is complete and live.** An earlier version of
-this note claimed the shared secret and the peer store URL were set nowhere.
-That was wrong, and wrong by a bad instrument: it grepped the repository, which
-cannot see `fly secrets`. Measured directly with `fly secrets list`:
-
-| box | fly app | `TLDA_PROMOTION_EXPORT_TOKEN` | `TLDA_PROMOTION_SOURCE_URL` |
-|---|---|---|---|
-| `pic` | `tlda-pic` | `e766a4028a39617d`, Deployed | `1b34fb2b56c148cf`, Deployed |
-| `pic-preview` | `pic-preview` | `e766a4028a39617d`, Deployed | — |
-| `pic-dev` | `tlda-pic-dev` | `e766a4028a39617d`, Deployed | — |
-
-**The export-token digest is identical on all three**, so the shared secret is
-genuinely shared. Only `pic` carries a source URL, which is right — it is the
-only destination.
-
-And `config/deployments/pic/daemon.yaml` **does** declare the peer: a
-`pic-preview` environment whose `database` and `store` are the sentinel
-`__TLDA_PROMOTION_SOURCE_URL__`. `scripts/fly-entrypoint-live.sh:67` runs
-`scripts/install-private-environment-url.mjs`, which substitutes
-`TLDA_PROMOTION_SOURCE_URL` and **throws if it is unset**. The entrypoint is
-`set -e`, so **`pic` could not boot without it.** `pic` is up and serving, which
-is independent proof the value is there.
-
-So a caller passes `sourceEnvironment: "pic-preview"` — that is the env key the
-destination resolves.
-
-**Conclusion.** This is not an unexercised sketch with missing plumbing. It is a
-fully provisioned, secret-backed, boot-enforced path with **no button**. The
-config is not the gap; §3 is.
-
-> **Superseded, 2026-09-12.** §3 below describes the defect as it was found.
-> It is fixed: `importProjectPromotionStream` now republishes over an existing
-> project, carrying forward everything the stream does not itself carry, and
-> `tlda project promote` is the caller. §3 is kept because it is the reason the
-> rest of this document exists and the reason the fix looks the way it does —
-> not as a description of current behaviour. The v1/v2 table is still current:
-> the v1 pair remains dead code with no production caller.
-
-## 3. The finding that shaped the caller: it could not re-publish
-
-`importProjectPromotionStream` opens with:
-
-```js
-const destination = join(projectsRoot, name)
-if (existsSync(destination)) throw new Error(`Project "${name}" already exists`)
-```
-
-There is no update path and no idempotent path. **It can only create a project
-that is absent on the destination.** Promoting a newer revision of a project
-already on `pic` is a `409`.
-
-This looks like a guard dropped in a rewrite rather than a decision:
-
-| | idempotent retry | streaming | called by the route |
-|---|---|---|---|
-| v1 `exportProjectPromotion` / `importProjectPromotion` | **yes** — `existingPromotionMatches` → `{ alreadyPromoted: true }`, and a differing retry refuses | no (base64 in one JSON blob) | **no** |
-| v2 `writeProjectPromotionStream` / `importProjectPromotionStream` | **no** | yes | **yes** |
-
-The v1 pair has **zero production callers** — only tests. And five of the
-suite's twenty-one tests (`identical retry is idempotent and differing retry
-refuses`, `same revision with different existing output is not an identical
-retry`, `activation race preserves the winner`, and two others) exercise
-**only** the dead v1 path. So the tests that cover re-promotion cover the
-function nobody calls, which is why the gap reads as covered.
-
-## 4. What the test suite does and does not establish
-
-Twenty-one tests, and they are genuinely thorough on the stream format:
-truncation, trailing data, member corruption, traversal, duplicates, size
-overruns, symlink refusal, backpressure past the v1 string limit, destination
-disconnect, activation races, post-activation index failure.
-
-They call `writeProjectPromotionStream` and `importProjectPromotionStream`
-**from one process**, over an in-memory stream. So per `AGENTS.md` §"Prove the
-wire, not the two ends": the sender and the receiver are proven; the wire is
-not. Never exercised by any test or any run:
-
-- the `/promote` and `/promotion-export/:revision` routes themselves
-- `requirePromotionExport` against a live request
-- `getServerUrl(<peer env>)` resolution on a deployed box
-- `validatePromotionSourceOrigin` against a real origin
-- HTTP transport, the content-type check, and the 300s timeout
+- **Callers:** `tlda project promote` (`cli/tlda.mjs`) and
+  `server/lib/preview-delivery.mjs` call `POST /api/projects/:name/promote`.
+  The routes live on the unified server (`server/routes/projects.mjs`); note
+  that the Fly `pic` deployment now runs `TLDA_SERVER_ENTRY=classroom`
+  (`server/classroom-server.mjs`), which does **not** mount `/promote`.
+  Fly boot configuration is installed by `scripts/install-fly-config.mjs`
+  (invoked from `scripts/fly-entrypoint-live.sh`); `TLDA_PROMOTION_SOURCE_URL`
+  is retained only for rollback.
+- **v1 vs. v2:** the streaming v2 pair (`writeProjectPromotionStream` /
+  `importProjectPromotionStream`) handles both initial promotion and
+  re-publication over an existing project. The older JSON v1 pair
+  (`exportProjectPromotion` / `importProjectPromotion`) remains test-only with
+  no production caller.
+- **Wire tests:** `bin/promotion-crosses-the-wire-test.mjs` exercises the real
+  `/promote` and `/promotion-export/:revision` HTTP routes, `requirePromotionExport`,
+  origin validation, HTTP transport, and `tlda project promote` end-to-end.

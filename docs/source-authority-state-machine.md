@@ -157,8 +157,8 @@ different facts about the history and a reader acts on them differently.
 New shas on the target side are expected and are not a problem to be solved.
 Commits are matched by `git patch-id` — a hash of the normalised diff, identical
 for two commits that make the same change whatever their shas. The technique is
-already in this tree, in `bin/branch-landed.mjs`, for the same reason: `main` is
-assembled by cherry-pick, so shas differ there too.
+already in this tree, in `bin/branch-landed.mjs` (originally built for historical
+cherry-picked commits on `main`; new work lands by fast-forward merge).
 
 ### Marching forward, not all at once
 
@@ -217,7 +217,7 @@ come from Skip directly are marked **inferred** rather than presented as his.
 | replay the patches one by one onto a clean copy of the target, then merge | Skip, 14:33:57 |
 | the operation is `git am` | Skip, 14:46:31 |
 | new shas are fine; what matters is that commits are matchable | Skip, 14:36:34 |
-| matching is by `patch-id` | **inferred.** Skip said "matchable via tagging pretty fucking simply" (14:36:34); `patch-id` was proposed to him at 14:38:14 as getting it for free, and he moved on without choosing between them. See the open point below. |
+| matching is by `patch-id` | **inferred.** Matching by commit metadata/tagging was requested; `patch-id` was proposed as a zero-metadata alternative and left open. See the open point below. |
 | marching forward, not all at once | Skip, 14:47:18 |
 | `--ff-only` plays the whole sequence atomically; the default plays until a merge is required, stops, and is called again after resolution | Skip, 14:47:45 |
 | `--ff-only` applies to a scratch ref | Skip, 14:49:03 — "Yes. Scratch ref. Of course" |
@@ -484,50 +484,15 @@ three-way classifications derived from its base, current, and incoming
 snapshots.
 
 Project source operations are serialized per project before this rule runs.
-After an accepted mutation, the server durably sends that exact accepted
-revision and changed bytes to every connected daemon except the daemon that
-originated it. A daemon that does not own a linked checkout declines with
-`project-not-watched`.
 
-## Outbound linked-checkout changes
-
-For each linked project, the daemon tracks one accepted revision and permits one
-source submission in flight. Additional local filesystem changes are merged
-into one queued payload.
-
-```mermaid
-stateDiagram-v2
-    [*] --> idle
-    idle --> in_flight: local change\nsubmit(expected = accepted revision)
-    in_flight --> queued: another local change
-    in_flight --> idle: accepted\nadvance accepted revision
-    queued --> in_flight: accepted\nadvance revision; submit merged queue
-    in_flight --> retrying: first stale-base\nlearn current revision; retry once
-    retrying --> blocked: second stale-base
-    retrying --> idle: conflict reported\nlocal copy untouched\nwait for human save
-    blocked --> idle: authoritative project sync supplies a new revision
-    in_flight --> queued: connection lost\nmerge unknown request into queue
-    queued --> in_flight: reconnect + authoritative revision seed
-```
-
-The retry is bounded to one stale-base response. If the server supplied a
-textual merge conflict, the daemon **reports it and stops deciding**, leaving
-the linked checkout byte-identical to whatever its owner wrote. The person's
-next save is a new ordinary submission. A second stale-base without a conflict
-to report blocks automatic submission until an authoritative project sync
-changes the known revision.
-
-This document said until 2026-08-18 that the daemon *writes those markers into
-the linked checkout*. It stopped doing that in `a859bcc94`, because it was
-overwriting a file its owner was editing — on 2026-08-17 it replaced
-voice-dictated text four times in one session. **The merged text is on the
-server and is not currently surfaced anywhere a person can see it.** That is a
-known gap, recorded here rather than described as working.
-
-Known follow-up: non-conflict source-change rejections now surface as critical
-daemon warnings, but the warning goes to the server owner and not to whoever
-made the push that was rejected. So the person who can fix it is the one person
-not told.
+> **Current daemon sync architecture:** The older WebSocket `source-change`
+> push/pull protocol (`handleSourceChangeResult`, per-file `baseline`/`pending`/
+> `drifted`/`remoteApplied` apply table) was retired and replaced by Git
+> proposals (`daemon/git-sync-manager.mjs`, `daemon/git-project-sync.mjs`).
+> See [The sync model](the-sync-model.md) for the live daemon sync path.
+>
+> The compare-and-set revision rule above and the `tlda project merge` section
+> earlier in this document remain current.
 
 The ownership shape it was waiting on has since landed, and the remaining work
 is smaller than "route it to the owner" sounds — but not as small, and the
@@ -671,33 +636,10 @@ Three things to get right, for whoever takes it:
 
 ## Applying an accepted remote revision locally
 
-The local decision is per changed path. Let:
-
-- `baseline` be the fingerprint recorded when the watcher last knew the path
-  was synchronized;
-- `pending` mean the watcher has observed a local edit that has not yet been
-  submitted;
-- `drifted` mean the current filesystem fingerprint differs from `baseline`;
-- `same` mean the current bytes already equal the accepted remote bytes.
-
-| Local condition | Text file | Binary file |
-| --- | --- | --- |
-| `same` | Leave unchanged | Leave unchanged |
-| neither `pending` nor `drifted` | Apply accepted bytes | Apply accepted bytes |
-| `pending` or `drifted` | Refuse, report the conflict, leave the file untouched | Refuse and emit a critical warning |
-
-Deletion uses the same rule: an unchanged path is deleted; a pending or drifted
-text path is refused and reported rather than rewritten; a binary delete
-conflict is refused and surfaced.
-
-`pending` and `drifted` are deliberately independent. A filesystem watcher
-updates its recorded fingerprint when it observes an edit, so checking only
-fingerprint drift can misclassify that observed-but-not-yet-submitted edit as a
-clean baseline. The pending set preserves that state until submission.
-
-Writes made by an accepted remote update are marked `remoteApplied`; the watcher
-consumes that marker instead of echoing the same bytes back to the server.
-After a successful apply, the daemon advances to the accepted `sourceRevision`.
+See [The sync model](the-sync-model.md) — linked checkouts now reconcile
+accepted server revisions through Git fetch/merge in
+`daemon/git-sync-manager.mjs` rather than per-file WebSocket `source-change`
+payloads. Local uncommitted or conflicting edits are never silently overwritten.
 
 ## Executable checks
 

@@ -31,15 +31,16 @@ ggplot(georgia.anchors) +
 :::
 ```
 
-The chunk has to produce an **SVG** figure, which is the Quarto default for
-R graphics, and the six anchor points have to be at the positions
+The chunk has to produce an **SVG** figure whose points are `<circle>` elements
+(use `dev: svglite` in knitr; standard Cairo `fig-format: svg` draws `<path>`
+elements and fails calibration), with anchor points at the positions
 `data-guides` names. They can be invisible (`alpha=0` above); they are read
 out of the SVG, not off the screen.
 
 | Attribute | Meaning |
 | --- | --- |
 | `data-ojs-name` | **Required.** The base name the grid publishes under. A plain identifier, written exactly — no surrounding spaces, not a name another grid on the page uses, and not one of the figures registered in `canvasMarksCore`. |
-| `data-guides` | **Required.** The six anchor points, as `x,y` pairs. Any order; three low and three high. Each point is exactly two numbers. |
+| `data-guides` | **Required.** Anchor points as `x,y` pairs in any order, with at least two distinct values on each axis (e.g. a 2×3 or 2×2 lattice). Each point is exactly two numbers. |
 | `data-x-ticks`, `data-y-ticks` | Where marks snap. `1:10` is the inclusive range, `0,1` a list, omitted a continuous axis that passes positions through. Range ends are whole numbers and an axis takes at most 10000 ticks. |
 | `data-annotate` | `"true"` draws group-mean annotations on the figure. Off by default. |
 | `data-label-by` | `"x"` numbers each dot by its snapped x coordinate rather than by drawing order. |
@@ -51,16 +52,17 @@ them was something that used to be quietly accepted and then produced a
 grid calibrated against the wrong thing — which arrives looking like the
 reader's data rather than like a mistake.
 
-**Why six anchors, and why they can be invisible.** They are calibration.
-The resolver fits an affine map from their positions in the figure's SVG to
-the data positions you declared, and then reads every dot's position through
-that map. It is the figure that says where its own axes are, so a figure can
-be any size, be re-rendered, or be zoomed, and the dots still land on the
-right units.
+**Why calibration anchors, and why they can be invisible.** The resolver
+(`shared/canvas-marks-calibration.mjs`) fits an affine map from the anchors'
+positions in the figure's SVG to the data positions you declared, and then reads
+every dot's position through that map. It is the figure that says where its own
+axes are, so a figure can be any size, be re-rendered, or be zoomed, and the
+dots still land on the right units.
 
-**Guide order is not your problem.** The pairing inside the resolver wants
-its rows in a particular order; `orderGuideRows` puts whatever order you
-wrote into that one. Write the points however you read them off the plot.
+**Guide order is not your problem.** `parseGuidePoints`, `clusterAxis`, and
+`calibrateFromLattice` cluster and sort the anchors along both axes regardless
+of the order you wrote them in. Write the points however you read them off the
+plot.
 
 ## What the page gets
 

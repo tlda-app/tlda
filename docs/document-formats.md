@@ -46,11 +46,12 @@ and the boundary does the one thing `runBuild` does not — put the manifest on
 disk. Every other adapter gets the full tail.
 
 The manifest's `view.kind` and capabilities are the client contract. Direct
-open and foreign auto-open both call the registry in
-`src/loaders/documentLoaderRegistry.ts`; neither reconstructs a loader choice
-from project source or renderer fields. Thus a new artifact kind adds one
+open and foreign auto-open both route through
+`src/loaders/documentFormatLoader.ts` (`loadDocumentByFormat`) and
+`src/loaders/documentFormatRouting.ts` rather than reconstructing a loader
+choice from project source or renderer fields. Thus a new artifact kind adds one
 builder registration and, only if the artifact kind itself is new, one loader
-registration.
+branch.
 
 The combinations currently implemented are:
 
@@ -58,10 +59,9 @@ The combinations currently implemented are:
 | --- | --- | --- | --- | --- |
 | TeX | LaTeX | paged | lazy SVG pages | SyncTeX |
 | TeX | LaTeX | slides | lazy SVG pages | SyncTeX |
-| Markdown | Markdown | HTML | rendered HTML | page/source |
-| QMD | Quarto | HTML | rendered HTML | page/source |
+| Markdown | Markdown | HTML | rendered HTML | none |
+| QMD | Quarto | HTML | rendered HTML | none |
 | QMD | Quarto | slides | RevealJS slide pages | none |
-| QMD | Quarto | paged | preserved PDF plus extracted SVG pages | none |
 | HTML | identity | HTML or slides | preserved HTML and assets | optional page/source |
 | PDF | identity | paged | preserved PDF plus extracted SVG pages | none |
 

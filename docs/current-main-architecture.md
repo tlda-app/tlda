@@ -89,12 +89,12 @@ it. The CLI resolves each argument against `git rev-parse --show-toplevel` and
 refuses a path outside it; with `--from <branch>` it runs
 `git checkout <branch> -- <path>` for a file the working tree does not have, and
 refuses rather than overwriting one it does; it runs `git add -- <path>` when
-`git ls-files --error-unmatch` says the file is untracked; then it
-read-modify-writes the record through `PATCH /api/projects/:name/document-roots`
-with the existing roots followed by the new ones, and calls the daemon with
-`project-source-link` for the same `sourceDir` — no unlink, no `seedBranch` or
-`seedRevision`, so `refs/heads/tlda/<project>` and the revision chain are
-untouched. A file that is already a root writes nothing.
+`git ls-files --error-unmatch` says the file is untracked; then it registers
+each new root additively through `POST /api/projects/:name/document-roots` with
+`{ path }`, and calls the daemon with `project-source-link` for the same
+`sourceDir` — no unlink, no `seedBranch` or `seedRevision`, so
+`refs/heads/tlda/<project>` and the revision chain are untouched. A file that
+is already a root writes nothing.
 
 **Staging and declaring do two different jobs, and both are needed.** The settle
 stages tracked changes only, so an untracked file is not in the settled tree —
@@ -103,7 +103,7 @@ include graph in `documentRootsIn`, not read from the stored declaration. The
 stored declaration is what the server renders from: `latexDocumentRootPaths` in
 `build-runner.mjs` takes it as the render entry points, and `/:name/files` builds
 its document list from it. So `git add` is what puts the file in the revision,
-and the `PATCH` is what makes the server treat it as a document of the project.
+and the `POST` is what makes the server treat it as a document of the project.
 The order matters in the other direction too: `filteredProjectCommit` throws
 `configured document root is absent` for a declared root that is not in the
 settled tree, and that throw is caught at warn, so declaring before staging stops
@@ -124,8 +124,7 @@ failures and is silent on success**, so the log answers "did something go wrong"
 and does not answer "did my edit get picked up".
 
 The daemon writes to `~/.config/tlda/fleet-daemon<env-suffix>.log`, which
-`tlda daemon log` tails. (The unified `tlda logs` command was retired with
-`cli/lib/unified-logs.mjs`; there is no top-level `logs` command.) On the
+`tlda daemon log` tails. (There is no top-level `tlda logs` command.) On the
 settle path the daemon emits, all prefixed with the
 project name:
 
@@ -245,9 +244,9 @@ points at, and **they do not all point at the same checkout.** As of 2026-08-18:
 
 | LaunchAgent | checkout |
 |---|---|
-| `com.tlda.fleet-daemon.testing` | `/Users/you/worktrees/daemon-testing` |
-| `com.tlda.fleet-daemon.stable` | `/Users/you/work/tlda` |
-| `com.tlda.fleet-daemon.pic` | `/Users/you/work/tlda` |
+| `com.tlda.fleet-daemon.testing` | `~/worktrees/daemon-testing` |
+| `com.tlda.fleet-daemon.stable` | `~/work/tlda` |
+| `com.tlda.fleet-daemon.pic` | `~/work/tlda` |
 
 Read the plist rather than this table — that is the authority, and this line has
 already been stale once. `testing` is the environment Skip uses, so the one most
@@ -307,8 +306,8 @@ that move a project between environments.
 name and looks like it decides the same thing. **It does not. It is inert**,
 and editing it to unstick a move accomplishes nothing:
 
-- `writeProjectWorld` in `shared/project-worlds.mjs` is exported and has no
-  caller in the repository, so nothing maintains the file.
+- `writeProjectWorld` in `shared/project-worlds.mjs` is only called during
+  project move (`cli/tlda.mjs`), not on ordinary links.
 - `projectBelongsToWorld` returns `true` whenever `project.sourceDir` is falsy.
   The projects it filters come from `loadLocallyBoundProjects`, which builds
   them from the server's `/api/projects/<name>`, and that payload carries no
@@ -359,11 +358,10 @@ unmatched name, keep accepting the connection. Until then the cost is the one
 [Push-to-deploy](live-deploy.md) already names for the half-live case: *"the pair
 reads as working while being half-live."*
 
-Four types in this namespace are currently one-sided: `prompt-auto-accepted`
-(three senders in `daemon/`, no handler — and it is in `DURABLE_TYPES`, so it is
-persisted, retried across reconnects, and positively acked by a server that
-cannot act on it), `daemon-sync-ok`, `reaper-status`, and `agent-activity`
-(handlers with no sender).
+Two types in this namespace remain one-sided: `reaper-status` and
+`agent-activity` (handlers with no sender). (`prompt-auto-accepted` is handled
+in `server/unified-server.mjs`, and `daemon-sync-ok` is emitted by
+`bin/fleet-daemon.mjs`.)
 
 ## Persistent state and transient signals
 
@@ -387,14 +385,11 @@ there is no IndexedDB and no `localStorage` copy of document content anywhere in
 the client. While sync is down, an edit lives in the tab's heap and nowhere else:
 a refresh loses it, and so does closing the tab.
 
-`EmergencyDumpButton` in the table-of-contents panel is the exit — it reads
+`EmergencyDumpButton` in the table-of-contents panel (and `<EmergencyDumpRescue>`
+on the fatal-error screens in `src/SvgDocument.tsx`) is the exit — it reads
 `editor.store` locally and downloads a Markdown file with no network in the path.
 It exists because Skip spent fifteen minutes hand-copying stranded iPad notes on
 2026-08-12, screenshots being the only alternative he could find.
-
-**It is inside the canvas UI, so it is absent from the fatal-error screen**
-(`src/SvgDocument.tsx`, `storeWithStatus.status === 'error'`), which replaces the
-editor entirely while the unsynced shapes are still in the store.
 
 ### A schema change on deploy stops a long-lived tab forever
 
@@ -414,17 +409,11 @@ change that can permanently disconnect every tab already open.**
 
 Two things follow that are easy to get wrong in opposite directions.
 
-**The remedy on offer is destructive and the problem is not.** A stranded tab is
-running older code than the server. Nothing is broken and nothing needs clearing,
-yet the error surface carries a "Clear broken shapes" action. A version mismatch
-is the one case where deleting the user's shapes cannot be the answer, because
-their work is intact on both sides of the wire.
-
-**And the fix is not to reload the tab.** An open tab must never reload under
-someone — see the deploy runbook and the ruling behind it. What a stranded tab can
-honestly do is say what happened, keep the work readable, and leave the timing to
-the person: this tab is running code older than the server, nothing is lost, open
-a new one when it suits you.
+**The version-mismatch error screen is non-destructive.** `src/SvgDocument.tsx`
+branches on `CLIENT_TOO_OLD` / `SERVER_TOO_OLD` and renders a non-destructive
+message (with `<EmergencyDumpRescue>`, and without "Clear broken shapes") so an
+open tab tells the reader it is running code older than the server without
+reloading under them or offering to delete intact work.
 
 The other half is prevention, and it is already in place: a shape's props are
 defined once in `shared/shapes/` and imported by both the client utility and the

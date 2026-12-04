@@ -19,10 +19,11 @@ ref(project: "example", file: "paper.md", output: "/tmp/source.md")
 ```
 
 The file contains the exact UTF-8 text blocks, in response order, with no added
-separators or trailing newline. This includes existing headers and pagination;
-it does not turn a window into a whole-document read. Images still arrive as
-images. The response returns the absolute file path instead of repeating the
-text or its structured copy.
+separators or trailing newline. For most tools this includes existing headers
+and pagination; for `thread()` without `task_id`/`message_id`, `output` pages
+through the requested range (up to `THREAD_OUTPUT_MAX_MESSAGES`) into the file.
+Images still arrive as images. The response returns the absolute file path
+instead of repeating the text or its structured copy.
 
 Paths are on the machine running the local MCP process. Relative paths use its
 working directory, and parent directories must already exist. An existing file
@@ -65,20 +66,20 @@ other, in both directions, oldest first. Use it to recover what you were asked.
 `search(query: ...)` searches fleet chat and the text of project documents. Chat
 rows are labelled `[fleet]`, document rows `[document]`.
 
-Join every term and filter with an operator. The MCP grammar rejects adjacent
-terms:
+Adjacent terms and filters auto-conjoin with `&`, matching the browser search
+box (`autoConjoin: true`):
 
 ```text
+from:skip since:2d "candy"
 from:skip & since:2d & "candy"
 agent:(reviewer | writer) & before:1d
 id:9800804
 ```
 
-`from:skip since:2d` fails with "juxtaposition is not valid syntax" and names the
-corrected query. `id:<number>` returns the whole message rather than a snippet.
-`since` and `before` also exist as separate parameters. A page that fills up says
-whether it kept the oldest or newest end; narrow with `since:`/`before:` and
-read the next page.
+`id:<number>` returns the whole message rather than a snippet. `since` and
+`before` also exist as separate parameters. A page that fills up says whether it
+kept the oldest or newest end; narrow with `since:`/`before:` and read the next
+page.
 
 ## Mark a planning conversation: `chat_mark()`
 

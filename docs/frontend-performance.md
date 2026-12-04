@@ -21,7 +21,7 @@ assuming a workstation's default config directory is the server's directory.
 
 | Signal | Existing source and exact limits |
 | --- | --- |
-| CPU stacks | `src/main.tsx` calls `installSelfProfiler()` without a flag. `src/selfProfiler.ts` requests 10 ms sampling, rolls every 10 seconds, retains 60 windows in the tab, and uploads human-session windows to `POST /api/client-profile-window`. The sink writes `CONFIG_DIR/client-evidence/human` under a shared 30 GiB human-evidence budget; agent evidence has a separate 256 MiB pool. Earlier windows remain in `CONFIG_DIR/client-profiles`. Actual sample interval and availability must be checked, not assumed. |
+| CPU stacks | `src/main.tsx` calls `installSelfProfiler()` without a flag. `src/selfProfiler.ts` requests 10 ms sampling, rolls every 30 seconds (`WINDOW_MS = 30_000`, `MAX_BUFFER_SIZE = 4500`), retains 20 windows in the tab (`MAX_RETAINED_WINDOWS = 20`), and uploads human-session windows to `POST /api/client-profile-window`. The sink writes `CONFIG_DIR/client-evidence/human` under a shared 30 GiB human-evidence budget; agent evidence has a separate 256 MiB pool. Earlier windows remain in `CONFIG_DIR/client-profiles`. Actual sample interval and availability must be checked, not assumed. |
 | Memory, task timestamps, visibility, counts | `src/livePerfProbe.ts` uploads the existing ten-second sample through `/api/log`. `GET /api/diagnostics/live-perf?since=<ISO-UTC>&limit=250` returns the latest bounded ring; `doc` is an optional local filter. The ring is shared across clients and event types; 250 entries do not imply 250 periodic samples. Older entries are in the serving process's `~/.config/tlda/client.log` and rotated files. |
 | Activity updates and rendering | Periodic `data.fleet.activityDelivery.byStage` has cumulative `browserConverted`, `browserRendered`, and `browserErrors` totals. Difference adjacent totals within the same session to obtain rates. Rendered activity IDs are deduplicated: this measures newly rendered activity, **not React commit frequency**. `data.dom.visibleActivityLatency.summary` supplies latency distributions. |
 | Natural pan gestures | `usePanPerfLog` writes a `live-perf` row with `data.kind=pan`, `data.tabId` and `data.viewer` to `client.log`: frames, median/p95/max delta, over33/over50, node/page counts and zoom. It requires at least 12 frames and ends after 200 ms camera quiet. Rows before this change are `ns=pan-perf`, `msg=pan` and carry only a logger session. They are also incomplete: on 2026-10-24, 12 of 13 slow pans that posted a `pan-profile` have no matching row, a gap whose cause is still being established. No gesture should be induced. |
@@ -145,23 +145,21 @@ timestamped numeric values with a verified process-to-tab mapping. Otherwise
 mark these as unmeasured rather than creating another instrument or requesting
 artificial activity. Await the actual packet before proposing further fixes.
 
-## Review-branch monitor changes
+## Live sampler details
 
-The existing live sampler runs every ten seconds unless `perf=0` disables it.
-It records heap usage where the browser supports it, DOM and shape counts,
-visibility, synchronization state, activity delivery latency, and long tasks.
-Long-task summaries cover the interval between samples. `supported: false`
+The live sampler (`src/livePerfProbe.ts`) runs every ten seconds unless `perf=0`
+disables it. It records heap usage where the browser supports it, DOM and shape
+counts, visibility, synchronization state, activity delivery latency, and long
+tasks. Long-task summaries cover the interval between samples. `supported: false`
 means the browser cannot supply that measurement, not that it had no stalls.
-Recent task details are bounded by the existing 80-event ring and include
-frame roles where the browser can attribute them. The summaries count all
-tasks even when details have rolled out of the ring. They do not identify
-JavaScript stacks or measure total process CPU.
+Recent task details are bounded by the 80-event ring (`MAX_EVENT_BUFFER = 80`)
+and include frame roles where the browser can attribute them. The summaries
+count all tasks even when details have rolled out of the ring. They do not
+identify JavaScript stacks or measure total process CPU.
 
-These interval summaries and the locally returned `sample()` value exist on
-the review branch; do not assume the already-open tab has them. Main at
-`7fb17668` caps live long-task events at 60 over the probe lifetime. The independent
-continuous CPU sampler still retains windows. A quiet legacy long-task stream
-after its quota cannot establish that the user's later session was healthy.
+Note that an older already-open tab from before the 80-event ring landed may
+still carry the legacy 60-event lifetime cap; check `loadedSha` before relying
+on a quiet long-task stream from a long-lived tab.
 
 ## Reproducing the bounded-timer regression
 

@@ -1,9 +1,10 @@
 # Joining existing performance recordings
 
-The sampler requests ten-second windows and 3,000 samples per browser buffer,
-with 60 retained browser windows. The server retains human CPU windows,
-triggered profiles and live samples together under a 30 GiB budget. Agent and
-automated-browser evidence has a separate 256 MiB budget. Trimming removes the
+The sampler (`src/selfProfiler.ts`) requests 30-second windows (`WINDOW_MS =
+30_000`) and 4,500 samples per browser buffer (`MAX_BUFFER_SIZE = 4500`), with
+20 retained browser windows (`MAX_RETAINED_WINDOWS = 20`). The server retains
+human CPU windows, triggered profiles and live samples together under a 30 GiB
+budget. Agent and automated-browser evidence has a separate 256 MiB budget. Trimming removes the
 oldest files within each audience; agent traffic cannot evict human evidence.
 Metadata is co-retained in each profile. Sampling rates are unchanged.
 Records whose viewer is not yet known also use the human pool, so identity

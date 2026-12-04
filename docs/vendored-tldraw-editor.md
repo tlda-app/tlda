@@ -2,22 +2,24 @@
 
 `@tldraw/editor` comes from the public `tlda-app/tldraw-fork` repository rather
 than npm. `package.json` and `package-lock.json` pin one immutable package-root
-artifact commit over HTTPS:
+artifact commit as an HTTPS tarball URL:
 
 ```json
-"@tldraw/editor": "git+https://github.com/tlda-app/tldraw-fork.git#b8ae2f885e3311129e788f67c4bbdacc8f2aef19"
+"@tldraw/editor": "https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/734324d039c5061d09cb21e26661a2a6f36b189e"
 ```
 
 The wrapper package `tldraw` and the editor's six sibling packages remain the
 ordinary published `5.2.0` packages. Only the editor is forked, from upstream
 `5.2.0`.
 
-The published `tldraw@5.2.0` wrapper has one local package patch:
-`patches/tldraw+5.2.0.patch`. It caps pattern-fill raster generation at 16,384
-pixels so tlda's extended spatial-map zoom range cannot ask the browser for
-32,768- or 65,536-pixel canvases. `postinstall` applies the patch with
-`patch-package`; a context mismatch is an installation failure, not a skipped
-patch.
+The published `tldraw@5.2.0` wrapper carries a local patch
+(`patches/tldraw+5.2.0.patch`) applied to both `dist-cjs/` and `dist-esm/`
+across five modules: `CollaboratorCursorOverlayUtil`,
+`SelectionForegroundOverlayUtil`, `ShapeHandleOverlayUtil`,
+`ShapeIndicatorOverlayUtil`, and `defaultStyleDefs` (which also caps
+pattern-fill raster generation at 16,384 pixels for extended zoom).
+`postinstall` applies the patch with `patch-package`; a context mismatch is an
+installation failure, not a skipped patch.
 
 ## Why the pin names an artifact commit
 
@@ -46,17 +48,11 @@ workspace dependencies are concrete, and `dist-cjs/`, `dist-esm/`, and `src/`
 are already present. npm clones that commit as an ordinary Git dependency and
 has nothing to build inside the fork.
 
-The artifact commit is a child of the source commit it was built from. For the
-current pin:
-
-- `1d61d011c5a122cdabeb0893fe2f7d0b4f8d735d` is the source commit.
-- `b8ae2f885e3311129e788f67c4bbdacc8f2aef19` is the package-root artifact
-  commit.
-- `artifact/editor-5.2.0-tlda.12` is the public branch that keeps the artifact
-  commit reachable.
-
-That parent relation makes the built package traceable without making the
-monorepo root pretend to be the editor package.
+The artifact commit is a child of the source commit it was built from. Check
+`package.json` (`@tldraw/editor`) for the exact pinned artifact SHA (currently
+`734324d039c5061d09cb21e26661a2a6f36b189e`). That parent relation makes the
+built package traceable without making the monorepo root pretend to be the
+editor package.
 
 ## What the fork carries
 
@@ -124,14 +120,13 @@ tlda.
 4. Create a package-root artifact commit from the archive contents, with the
    source commit as its parent.
 5. Put the artifact commit on a public `artifact/editor-...` branch.
-6. Pin the artifact commit's full SHA in both tlda manifests using
-   `git+https://github.com/tlda-app/tldraw-fork.git#<sha>`.
+6. Pin the artifact commit's full SHA in `package.json` using the HTTPS tarball
+   URL `https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/<sha>`.
 7. Regenerate `package-lock.json` and check that its `resolved` entry is also
-   `git+https://`, never `git+ssh://` or `git@github.com:`.
+   HTTPS, never `git+ssh://` or `git@github.com:`.
 8. In a clean tlda checkout with a fresh npm cache, run `npm ci` with SSH
-   disabled. This crosses the same public network boundary as the clean Fly
-   builder the push hook still builds on (no local Docker on the deploy
-   machine; pending the iMac cutover).
+   disabled (`GIT_SSH_COMMAND=/usr/bin/false`) so clean deploy builds on
+   remote machines can fetch it without SSH keys.
 
 The current dependency was verified with a fresh cache and
 `GIT_SSH_COMMAND=/usr/bin/false`; `npm ci` installed the artifact successfully.
@@ -144,12 +139,6 @@ A tldraw upgrade is a re-fork rather than a version bump. Carry the viewport
 and gesture features onto the new upstream base, then re-test the two gesture
 defects, viewport wheel direction, and stylus panning before publishing a new
 artifact commit.
-
-Also check whether upstream fixed the vertical-toolbar safe-area bug worked
-around in `src/App.css`. Against tldraw `5.2.0`, upstream uses
-`safe-area-inset-bottom` for the vertical toolbar's left padding, which moves
-the toolbar away from the iPad edge. Delete the workaround if upstream has
-fixed the underlying rule.
 
 Before changing tlda's pin, compare the packed artifact with the previous
 artifact. A build includes the entire current fork checkout, so the package

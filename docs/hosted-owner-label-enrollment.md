@@ -94,11 +94,12 @@ enforces uniqueness and the cap across concurrent requests/connections. Identifi
 or name collisions refuse enrollment rather than taking over an existing agent.
 
 The cap counts all enrolled selectors, including revoked entries, per owner and
-namespace. There is no automatic deletion or recycling. Restart reuses the stored
-mapping; the first request after restart must carry its selector to reconstruct
-the in-memory route (no provider wake or callback-restoration guarantee is added).
-Changing the stored template's settings refuses reuse instead of silently widening
-an existing label's scope. Disabling the policy or removing/deactivating its
+namespace. There is no automatic deletion or recycling. On startup,
+`hostedEvents.rehydrate()` (`server/lib/hosted-events.mjs`) preloads all
+non-revoked matching `hosted_owner_labels` rows into memory before serving, so
+outbound notifications work immediately after a server restart without waiting
+for an inbound selector request. Changing the stored template's settings refuses
+reuse instead of silently widening an existing label's scope. Disabling the policy or removing/deactivating its
 template prevents dynamic label access. Existing explicit bindings remain usable.
 
 Use the existing agent removal/death path to revoke a member. Both `markDead`
