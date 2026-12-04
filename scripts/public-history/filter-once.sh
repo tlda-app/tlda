@@ -50,9 +50,10 @@ ROOT_NOTES = {
   b'marking-why-report.md', b'teaching-system-reliability-plan.md',
   b'class-app-assessment-20261009.md', b'modes-survey.md', b'edit-loop-watch-state.md',
   b'course-release-proposal.md', b'course-tooling-worklist.md', b'modes-design-note.md',
-  b'modes-implementation-report.md', b'TODO.md',
+  b'modes-implementation-report.md', b'TODO.md', b'.CLAUDE.md',
 }
-if filename == b'scratch' or filename.startswith(b'scratch/') or filename in ROOT_NOTES:
+DROP_DIRS = (b'scratch/', b'.evidence/', b'.fleet-verification/')
+if filename in (b'scratch', b'.evidence', b'.fleet-verification') or filename.startswith(DROP_DIRS) or filename in ROOT_NOTES:
   return (None, mode, blob_id)
 if filename == b'AGENTS.md':
   return (filename, mode, b'$AGENTS_BLOB')
