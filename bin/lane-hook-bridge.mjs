@@ -14,7 +14,6 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { resolveLaneArtifacts } from '../agent-launch/harness/lane-hooks.mjs'
 
 export function matcherMatchesTool(matcher, toolName) {
@@ -529,7 +528,12 @@ async function main() {
   process.stdout.write(`${JSON.stringify(out)}\n`)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// On Node releases without import.meta.main, resolve the runtime symlink on
+// both paths before deciding whether the harness invoked this file directly.
+const entry = process.argv[1]
+const isMain = import.meta.main ?? (entry && fs.existsSync(entry) &&
+  fs.realpathSync(entry) === fs.realpathSync(new URL(import.meta.url)))
+if (isMain) {
   main().catch(() => {
     const harness = (process.argv[3] || process.env.FLEET_HARNESS || '').toLowerCase()
     const event = process.argv[2] || 'PreToolUse'

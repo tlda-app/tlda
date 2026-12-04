@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -56,5 +57,11 @@ test('the mode hook and the lane bridge are named through the runtime root when 
   fs.symlinkSync(repo, current)
   const options = { runtime: { runtimeRoot: current, declared: true }, releaseRoot: repo }
   assert.equal(agentModeHookPath(options), path.join(current, 'bin', 'agent-mode-hook.mjs'))
-  assert.equal(laneHookBridgePath(options), path.join(current, 'bin', 'lane-hook-bridge.mjs'))
+  const bridge = laneHookBridgePath(options)
+  assert.equal(bridge, path.join(current, 'bin', 'lane-hook-bridge.mjs'))
+  const response = execFileSync(process.execPath, [bridge, 'PostInvocation', 'agy'], {
+    input: JSON.stringify({ conversationId: path.basename(dir) }),
+    encoding: 'utf8',
+  })
+  assert.deepEqual(JSON.parse(response), {}, 'even an empty invocation returns a hook response')
 })
