@@ -22,7 +22,7 @@ import { CLASSROOM_NEW_KINDS, scaffoldCourseItem } from './lib/classroom-new.mjs
 import {
   loadCliConfig, saveCliConfig, loadServerConfig, initConfig, resolveConfig, listEnvironments, getServerUrl, getFleetServerUrl, getRwToken, getReadToken, saveTokens, getActiveEnvName, DEFAULT_PORT,
   CONFIG_DIR, hasTls, TLS_CA_PATH, getManagedBots, getManagedBotEnvironments, getMachineId,
-  readAgentCap, saveAgentCap,
+  readAgentCap, saveAgentCap, machineBrokerFiles,
 } from '../shared/config.mjs'
 import { tldaFetch } from '../shared/http-client.mjs'
 import { BOOK_OWNED_REASON, BOOK_OWNED_REMEDY, partitionDropped } from '../shared/dropped-documents.mjs'
@@ -3236,8 +3236,7 @@ function botManagerLog(message) {
 }
 
 // A bot's code is the tree its declared script lives in, minus `node_modules`
-// and `.git`. Skip, 2026-08-19 03:01 EDT: "the fucking bot manager should
-// restart on fucking code change too."
+// and `.git`. The bot manager restarts a supervised bot when its code changes.
 //
 // Why the tree and not the entry file's mtime: a bot is more than one file, and
 // an entry-mtime check silently misses a change to a module the bot imports from
@@ -3820,6 +3819,73 @@ function currentDaemonCodeSha() {
   }
 }
 
+/**
+ * `tlda daemon start` where there is no launchd: the daemon detached from this
+ * shell, stdout and stderr appended to the daemon log (as launchd does on
+ * macOS), and this command attached until that process logs `daemon-ready`.
+ * A daemon this one did not start is reported, not replaced.
+ */
+async function startUnsupervisedFleetDaemon(daemonScript) {
+  const running = runningFleetDaemonPid()
+  if (running) {
+    console.log(`Fleet daemon already running (pid ${running}).`)
+    return
+  }
+  if (!existsSync(daemonScript)) {
+    console.error(red(`Daemon script not found: ${daemonScript}`))
+    process.exit(1)
+  }
+  mkdirSync(dirname(FLEET_DAEMON_LOGFILE), { recursive: true })
+  const offset = existsSync(FLEET_DAEMON_LOGFILE) ? statSync(FLEET_DAEMON_LOGFILE).size : 0
+  const logFd = openSync(FLEET_DAEMON_LOGFILE, 'a')
+  const child = cpSpawn(process.execPath, ['--import', 'tsx', daemonScript], {
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+    ...(process.env.TLDA_DAEMON_PROCESS_TITLE ? { argv0: process.env.TLDA_DAEMON_PROCESS_TITLE } : {}),
+    env: {
+      ...process.env,
+      TMUX: undefined,
+      TMUX_PANE: undefined,
+      ...(hasTls && !process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: TLS_CA_PATH } : {}),
+    },
+  })
+  closeSync(logFd)
+  let exited = null
+  child.on('exit', (code, signal) => { exited = { code, signal } })
+  child.unref()
+  const logSince = () => {
+    try {
+      const fd = openSync(FLEET_DAEMON_LOGFILE, 'r')
+      try {
+        const length = Math.max(0, statSync(FLEET_DAEMON_LOGFILE).size - offset)
+        const buffer = Buffer.alloc(length)
+        readSync(fd, buffer, 0, length, offset)
+        return buffer.toString('utf8')
+      } finally { closeSync(fd) }
+    } catch { return '' }
+  }
+  const timeoutMs = parseInt(process.env.TLDA_DAEMON_START_TIMEOUT_MS, 10) || 60_000
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (logSince().includes(`daemon-ready pid=${child.pid}`)) {
+      console.log(green('Fleet daemon running') + dim(` (pid ${child.pid}, unsupervised: it does not restart after a crash or reboot)`))
+      console.log(dim(`  Config target: ${getFleetServerUrl()}`))
+      console.log(dim(`  Log: ${FLEET_DAEMON_LOGFILE}`))
+      return
+    }
+    if (exited) break
+    await new Promise(r => setTimeout(r, 250))
+  }
+  const tail = logSince().split('\n').slice(-30).join('\n')
+  if (exited) {
+    console.error(red(`Fleet daemon exited before it was ready (pid ${child.pid}, ${exited.signal ? `signal ${exited.signal}` : `exit ${exited.code}`}). Its log since this start, ${FLEET_DAEMON_LOGFILE}:`))
+  } else {
+    console.error(red(`Fleet daemon (pid ${child.pid}) is running but logged no daemon-ready line within ${Math.round(timeoutMs / 1000)}s; it was left running. Its log since this start, ${FLEET_DAEMON_LOGFILE}:`))
+  }
+  console.error(tail || dim('  (nothing logged)'))
+  process.exit(1)
+}
+
 async function cmdFleetWatch(sub) {
   const daemonScript = FLEET_DAEMON_SCRIPT
 
@@ -3911,6 +3977,15 @@ async function cmdFleetWatch(sub) {
       const pid = parseInt(readFileSync(FLEET_DAEMON_PIDFILE, 'utf8').trim(), 10)
       try {
         process.kill(pid, 0)
+        if (process.platform !== 'darwin') {
+          // No launchd here: a detached daemon is the normal state, not a fault.
+          console.log(green('Fleet daemon running') + dim(` (pid ${pid}, unsupervised: it does not restart after a crash or reboot)`))
+          console.log(dim(`  Config target: ${getFleetServerUrl()}`))
+          const connectedTarget = lastDaemonConnectedTarget()
+          if (connectedTarget) console.log(dim(`  Last WS target: ${connectedTarget}`))
+          console.log(dim(`  Log: ${FLEET_DAEMON_LOGFILE}`))
+          return
+        }
         console.error(red('UNSUPERVISED: fleet daemon is running outside launchd') + dim(` (pid ${pid})`))
         console.error(dim(`  Config target: ${getFleetServerUrl()}`))
         const connectedTarget = lastDaemonConnectedTarget()
@@ -3952,6 +4027,10 @@ async function cmdFleetWatch(sub) {
   }
 
   if (sub === 'start') {
+    // Off macOS there is no launchd to supervise the daemon, so start runs it
+    // detached, as `server start` does the server (docs/hosting.md has systemd
+    // user units for restart on crash and boot).
+    if (process.platform !== 'darwin') return startUnsupervisedFleetDaemon(daemonScript)
     requireLaunchd()
     printSupervisedJobRefusal('daemon start', { label: FLEET_DAEMON_LABEL, restartCommand: 'tlda daemon restart' })
     if (!(await launchdDaemonPid())) printLaunchdLoadInstructions(FLEET_DAEMON_LABEL, FLEET_DAEMON_PLIST)
@@ -4171,8 +4250,8 @@ async function cmdShare() {
   // The destination says whether it uses token login. A server that does not
   // gets the plain project URL and no token in it; one that does gets the
   // token-login link, checked against that server; one that cannot answer gets
-  // the plain URL and the reason, never a credential (Skip, 2026-10-21: "in
-  // servers that don't use token auth maybe don't use fking tokens in share").
+  // the plain URL and the reason, never a credential (servers without token
+  // auth should never receive token-login share links).
   const auth = await detectAuthMode(sel.base)
   const link = shareLinkFor({ base: sel.base, docName: name, mode: auth.mode, readToken, reason: auth.error })
   if (link.error) {
@@ -6089,8 +6168,7 @@ function printLocalDaemonOutcome(result = {}) {
 }
 
 // `mint` makes a FRESH agent only. Adopting an already-running external session
-// is a separate verb (`enlist`) so the two are never confused (Skip: "the create
-// command now is overloaded, to both create fresh agents and enroll extant agents").
+// is a separate verb (`enlist`) so creating and enrolling are never overloaded.
 function agentMintArgs(rawArgs) {
   if (flagFromRaw(rawArgs, 'session')) {
     console.error(red('`tlda agent mint` makes a FRESH agent. To adopt an existing session, use:\n  tlda agent enlist --kind <codex|claude> <session-id> [name]'))
@@ -6153,7 +6231,7 @@ export async function runFleetSpawn(spawnArgs, {
     process.exit(1)
   }
   // The ONE permission knob is --permissions <profile>, a named profile from
-  // daemon.yaml (Skip: "in terms of the CLI, I just want my fucking profiles").
+  // daemon.yaml.
   // Naming a profile asks for that configured profile. Without --permissions,
   // fresh spawns use the configured default and wake restores the durable grant.
   const spawnMode = session ? 'session' : (refresh ? 'refresh' : (fresh ? 'fresh' : 'respawn'))
@@ -6202,8 +6280,8 @@ export async function runFleetSpawn(spawnArgs, {
     // operator. It stopped being operator-only the moment this flag started
     // working: it had been dropped before the RPC, so the door was shut by
     // accident, not by a check. Same gate as `agent permissions`, for the same
-    // reason and in Skip's words — "the agents can't run it thing is a privilege
-    // escalation thing. It's for real."
+    // reason: agents must not be able to invoke it because it is a real
+    // privilege-escalation boundary.
     //
     // Scoped to the flag, not the command: an agent may still mint and wake, it
     // just cannot choose the grant. Do not relax this to a clamp — the daemon
@@ -8533,6 +8611,46 @@ async function cmdDoctorYolo() {
 
 
 
+/**
+ * The broker `tlda config init` wrote for this machine (shared/config.mjs
+ * machineBrokerFiles), brought up for an unsupervised `server start`/`restart`.
+ * Returns the environment the server child needs: the broker password from
+ * broker/password, unless the variable server.yaml names is already set.
+ *
+ * Acts only when server.yaml has a `broker:` block AND broker/nats-server.conf
+ * exists, so a broker someone runs themselves (a Mini role, a supervised
+ * nats-server, a hand-written block) is left exactly as it was. launchd-
+ * supervised servers never reach here. If nothing listens on the configured
+ * port, nats-server is started from that conf; if it cannot be, the server is
+ * not started and the reason says what was tried and the command to run.
+ */
+async function ensureMachineBroker() {
+  const broker = loadServerConfig().broker
+  const files = machineBrokerFiles(CONFIG_DIR)
+  if (!broker || !existsSync(files.conf)) return {}
+  const env = {}
+  if (broker.passwordEnv && !process.env[broker.passwordEnv] && existsSync(files.passwordFile)) {
+    env[broker.passwordEnv] = readFileSync(files.passwordFile, 'utf8').trim()
+  }
+  const port = Number(new URL(broker.url).port)
+  const wsPort = broker.clientWebsocketUrl ? Number(new URL(broker.clientWebsocketUrl).port) : null
+  const { natsServerBinary, spawnBroker, brokerPortListening } = await import('./lib/preview-broker.mjs')
+  if (await brokerPortListening(port)) {
+    console.log(dim(`  Broker already listening on 127.0.0.1:${port}`))
+    return env
+  }
+  const nats = natsServerBinary()
+  if (!nats.path) {
+    console.error(red(`Server not started: server.yaml's broker (${broker.url}) is not running, and nats-server could not be run to start it.`))
+    console.error(dim(`  Tried: ${nats.tried} (${nats.error}). Install nats-server 2.11 or later on PATH, or set NATS_SERVER to its path.`))
+    console.error(dim(`  Or start it yourself, then rerun tlda server start:  nats-server -c ${JSON.stringify(files.conf)}`))
+    process.exit(1)
+  }
+  const child = await spawnBroker({ dir: files.dir, conf: files.conf, binary: nats.path, port, wsPort: wsPort || port, label: 'broker' })
+  console.log(dim(`  Broker started: ${nats.version} (pid ${child.pid}) on 127.0.0.1:${port}; log ${join(files.dir, 'nats-server.log')}`))
+  return env
+}
+
 async function cmdServer(action) {
   const sub = action || getPositional(0) || 'start'
 
@@ -8705,8 +8823,9 @@ ${hasTls ? `        <key>NODE_EXTRA_CA_CERTS</key>\n        <string>${TLS_CA_PAT
 
     if (sub === 'restart') {
       if (!hasLaunchd) {
+        const brokerEnv = await ensureMachineBroker()
         const { spawnDetachedServer } = await import('./lib/server-start.mjs')
-        spawnDetachedServer({ serverScript, port, logFile: LOGFILE, reclaimPort: true, extraCaPath: hasTls ? TLS_CA_PATH : null })
+        spawnDetachedServer({ serverScript, port, logFile: LOGFILE, reclaimPort: true, env: brokerEnv, extraCaPath: hasTls ? TLS_CA_PATH : null })
       }
       const timeoutMs = parseInt(process.env.TLDA_SERVER_RESTART_TIMEOUT_MS, 10) || DEFAULT_SUPERVISED_START_TIMEOUT_MS
       const deadline = Date.now() + timeoutMs
@@ -8786,9 +8905,10 @@ ${hasTls ? `        <key>NODE_EXTRA_CA_CERTS</key>\n        <string>${TLS_CA_PAT
     // Ensure log directory exists
     if (!existsSync(dirname(LOGFILE))) mkdirSync(dirname(LOGFILE), { recursive: true })
 
+    const brokerEnv = await ensureMachineBroker()
     const { spawnDetachedServer } = await import('./lib/server-start.mjs')
     spawnDetachedServer({
-      serverScript, port, logFile: LOGFILE, reclaimPort: true,
+      serverScript, port, logFile: LOGFILE, reclaimPort: true, env: brokerEnv,
       extraCaPath: hasTls ? TLS_CA_PATH : null,
     })
 
@@ -8872,7 +8992,7 @@ async function inferProjectName() {
     //
     // Returning the first match is picking one arbitrarily, which is the same
     // fault as the basename guess this replaced, wearing a lookup's clothes.
-    // Measured on this machine: `/Users/you/work/balancing-act` is bound to TWO
+    // Measured on a real workspace: `~/work/example-paper` was bound to TWO
     // projects, and iteration order handed back the one the caller did not mean,
     // so `tlda project status` there answered "Project not found" about a project
     // that exists and is syncing. The old basename guess got it right by luck,
@@ -8895,9 +9015,8 @@ async function inferProjectName() {
   // Not bound: say so, rather than guessing this project's name from the
   // directory's.
   //
-  // Skip, 2026-08-25: "you've been fucked over by the app guessing shit IT
-  // ISN'T WRITING DOWN. like these fallbacks are not to like, help the user or
-  // whatever, they're to enable the app to be half-broken all the time."
+  // Never guess state that the app did not explicitly record; silent fallbacks
+  // mask broken bindings instead of failing clearly.
   //
   // This is the worked example. The lookup above read a binding as a string
   // when a binding is an object, so it matched nothing and every caller

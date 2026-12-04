@@ -6,12 +6,14 @@
  */
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
+import { randomBytes } from 'crypto'
 import { parseDurationMs } from './inbox-attention.mjs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from 'yaml'
 import { resolveStrictEnvironmentAuthority, validateServerConfigTopLevel } from './daemon-config-schema.mjs'
 import { resolveRuntimeRootForEnv } from './runtime-root.mjs'
+import { brokerYamlLines, writeNatsServerConf } from './broker-conf.mjs'
 
 // Preview servers receive an isolated config directory from `tlda-dev serve`.
 // Production keeps the normal shared location; previews must never mutate it.
@@ -152,13 +154,19 @@ export function saveCliConfig(value = {}) {
  * `licenseKey: ""` is the documented "explicitly unlicensed" value, not a
  * placeholder to fill in.
  */
+/**
+ * The model a fresh install's daemon.yaml selects by default. One constant so it
+ * is changed in one place; it must name an alias in the starter list below.
+ */
+export const STARTER_DEFAULT_MODEL = 'sonnet'
+
 const STARTER_DAEMON_YAML = `# tlda daemon settings.
 #
 # Models tlda can launch through the installed Claude Code, Codex, and Goose
 # harnesses. The app checks which harnesses are installed and authenticated on
 # this machine before offering their models.
 models:
-  default: gpt
+  default: ${STARTER_DEFAULT_MODEL}
   values:
     opus:
       id: claude-opus-5
@@ -329,6 +337,10 @@ environments:
     local:
       database: http://localhost:${DEFAULT_PORT}
       store: http://localhost:${DEFAULT_PORT}
+      # Your tldraw license key goes here. It must cover the hostname your
+      # browser uses to reach this server (for example <machine>.<tailnet>.ts.net).
+      # "" is explicitly unlicensed: fine on localhost; from any other host the
+      # canvas hides a few seconds after it loads.
       licenseKey: ""
 
 # How often the daemon asks each box which agents are running and what they are
@@ -496,14 +508,56 @@ buildMaxConcurrency: 2
  *
  * Returns one { path, created } per file, in the order they are written.
  */
+/**
+ * This machine's own message broker, as `tlda config init` writes it and
+ * `tlda server start` starts it: a nats-server conf rendered from the shipped
+ * example, its JetStream store, and the server's broker password, each under
+ * `<config dir>/broker/`. The password file is the source `server start` passes
+ * to the server as TLDA_BROKER_PASSWORD when that is not already set.
+ */
+export function machineBrokerFiles(configDir = CONFIG_DIR) {
+  const dir = join(configDir, 'broker')
+  return { dir, conf: join(dir, 'nats-server.conf'), passwordFile: join(dir, 'password'), storeDir: join(dir, 'jetstream') }
+}
+
+// Loopback ports for a fresh install's broker. Fixed so they stay stable across
+// restarts; change them in both broker/nats-server.conf and server.yaml.
+export const STARTER_BROKER_PORTS = Object.freeze({ port: 14322, wsPort: 14323 })
+// The limits docs/hosting.md documents for a server's broker.
+const STARTER_BROKER_LIMITS = Object.freeze({ maxBytes: 268435456, maxAge: '168h', duplicateWindow: '2m', ackWait: '30s' })
+
+// The broker files for a server.yaml being created now, and the block that
+// server.yaml carries to reach them. Nothing is written when broker/ already
+// exists: a directory this did not create is not one to fill in.
+function starterBroker(configDir) {
+  const files = machineBrokerFiles(configDir)
+  if (existsSync(files.dir)) return null
+  mkdirSync(files.dir, { recursive: true, mode: 0o700 })
+  // Letters and digits only: the example config quotes it, and a value of this
+  // shape is valid there whatever it starts with.
+  const password = randomBytes(18).toString('hex')
+  writeFileSync(files.passwordFile, `${password}\n`, { mode: 0o600 })
+  writeNatsServerConf({ conf: files.conf, ...STARTER_BROKER_PORTS, storeDir: files.storeDir, password })
+  return [
+    '',
+    '# This machine\'s message broker (docs/messaging-broker.md). `tlda config init`',
+    '# wrote broker/nats-server.conf and broker/password beside this file;',
+    '# `tlda server start` starts nats-server (2.11 or later, on PATH) from that',
+    '# conf when nothing is listening, and passes the password to the server.',
+    ...brokerYamlLines({ ...STARTER_BROKER_PORTS, ...STARTER_BROKER_LIMITS }),
+    '',
+  ].join('\n')
+}
+
 export function initConfig() {
   if (!existsSync(CONFIG_DIR)) mkdirSync(CONFIG_DIR, { recursive: true })
   return [
-    [DAEMON_FILE, STARTER_DAEMON_YAML],
-    [SERVER_FILE, STARTER_SERVER_YAML],
+    [DAEMON_FILE, () => STARTER_DAEMON_YAML],
+    [SERVER_FILE, () => STARTER_SERVER_YAML + (starterBroker(CONFIG_DIR) || '')],
   ].map(([path, contents]) => {
+    if (existsSync(path)) return { path, created: false }
     try {
-      writeFileSync(path, contents, { flag: 'wx' })
+      writeFileSync(path, contents(), { flag: 'wx' })
       return { path, created: true }
     } catch (e) {
       if (e.code === 'EEXIST') return { path, created: false }
@@ -934,7 +988,7 @@ const BOTS_FILE = join(CONFIG_DIR, 'bots.yaml')
  * does not manage them. Shape:
  *
  *   bots:
- *     todd: { script: /Users/you/work/tlda-bots/todd/todd.mjs }
+ *     todd: { script: ~/work/tlda-bots/todd/todd.mjs }
  *   environments:
  *     testing: [todd]
  *
