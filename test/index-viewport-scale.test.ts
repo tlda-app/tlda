@@ -41,6 +41,60 @@ test('a page that opens zoomed says so', () => {
   assert.equal(readViewportScale(null), null)
 })
 
+// Skip's phone, 2026-12-04 (index-chat-viewport rows): after a rotation or a
+// toolbar change the page sat at scrollY 50 / offsetTop 50 with the keyboard
+// closed, and touches landed about 50px above what was drawn. With the keyboard
+// open iOS legitimately scrolls (offsetTop 378, scrollY 378) to the field.
+function fakePage(scrollY: number, focused: string | null) {
+  const page = {
+    scrollY,
+    scrolledTo: [] as number[],
+    scrollTo(_x: number, y: number) { page.scrollY = y; page.scrolledTo.push(y) },
+    document: { activeElement: focused ? ({ tagName: focused, isContentEditable: false } as unknown as Element) : null },
+  }
+  return page
+}
+
+test('a page left scrolled with no field focused is returned to 0, and says so', () => {
+  const viewport = fakeViewport()
+  const page = fakePage(0, 'BODY')
+  const rows: string[] = []
+  const detach = watchViewportScale(viewport, msg => rows.push(msg), page)
+  assert.deepEqual(page.scrolledTo, [], 'an unscrolled page is left alone')
+  page.scrollY = 50
+  Object.assign(viewport, { height: 762, offsetTop: 50 })
+  viewport.dispatchEvent(new Event('scroll'))
+  assert.deepEqual(page.scrolledTo, [0])
+  assert.deepEqual(rows, ['index page left scrolled to 50; returned to 0'])
+  viewport.dispatchEvent(new Event('scroll'))
+  assert.equal(rows.length, 1, 'nothing more once back at 0')
+  detach()
+  page.scrollY = 50
+  viewport.dispatchEvent(new Event('scroll'))
+  assert.deepEqual(page.scrolledTo, [0], 'detached')
+})
+
+test('a page opened already scrolled is returned to 0', () => {
+  const page = fakePage(50, null)
+  watchViewportScale(fakeViewport(), () => {}, page)()
+  assert.deepEqual(page.scrolledTo, [0])
+})
+
+test('the keyboard scroll and a zoomed page are left alone', () => {
+  const viewport = fakeViewport()
+  const typing = fakePage(378, 'TEXTAREA')
+  watchViewportScale(viewport, () => {}, typing)
+  Object.assign(viewport, { height: 384, offsetTop: 378 })
+  viewport.dispatchEvent(new Event('resize'))
+  assert.deepEqual(typing.scrolledTo, [], 'focused composer: iOS scrolled to it')
+
+  const zoomedViewport = fakeViewport(1.154)
+  const zoomed = fakePage(50, null)
+  watchViewportScale(zoomedViewport, () => {}, zoomed)
+  zoomedViewport.dispatchEvent(new Event('scroll'))
+  assert.deepEqual(zoomed.scrolledTo, [], 'a zoomed page may pan')
+})
+
 test('PANEL NOT PAINTED carries the page scale', async () => {
   const { log } = await import('../src/logger.ts')
   const { notePanelPaint } = await import('../src/fleet/chat-freeze-probe.mjs')
