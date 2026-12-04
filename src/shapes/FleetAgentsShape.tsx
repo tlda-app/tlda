@@ -21,7 +21,7 @@ import {
 import { fleetAgentsProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 // @ts-ignore — shared vanilla module used by server + frontend.
 import { seatMintVerdict, seatUsageSummary } from '../../shared/spawn-model-options.mjs'
-import { Fragment, useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
+import { Fragment, useState, useCallback, useMemo, useRef, useEffect, useLayoutEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
 import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 import { useHeldOrder } from './held-order'
 
@@ -777,6 +777,19 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const [fieldOpen, setFieldOpen] = useState(false)
   const filterOpen = fieldOpen && fieldMode === 'filter'
   const spawnFocused = fieldOpen && fieldMode === 'mint'
+  // The open picker sits above the footer, over the agent list, so its height
+  // is the room from the panel's top to the footer, measured while it is open.
+  const footerRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const footer = footerRef.current
+    const panel = footer?.offsetParent
+    if (!fieldOpen || !footer || !panel) return
+    const measure = () => footer.style.setProperty('--fleet-agents-mint-room', `${footer.offsetTop}px`)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [fieldOpen])
   const [filterField, setFilterField] = useState<AgentFilterField>('name')
   const [filterQuery, setFilterQuery] = useState('')
   const filteredRoster = useAgentPanelFilter(panelFilter, userId || '', false, filterOpen, !!frameId?.startsWith('shape:'))
@@ -990,7 +1003,12 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const selectedSeatVerdict = seatIsDeclared
     ? seatMintVerdict(accountUsage(chosenSeat!), { label: `seat ${chosenSeat}'s` })
     : selectedSpawnModel
-    ? seatMintVerdict(spawnModelInfo.models.find(model => model.alias === selectedSpawnModel)?.usage, { label: `${selectedSpawnModel}'s` })
+    ? seatMintVerdict(spawnModelInfo.models.find(model => model.alias === selectedSpawnModel)?.usage, {
+        // A Claude model with no seat chosen launches on the daemon's default seat: name it.
+        label: selectedModelKind === 'claude' && spawnModelInfo.defaultClaudeAccount
+          ? `seat ${spawnModelInfo.defaultClaudeAccount}'s`
+          : `${selectedSpawnModel}'s`,
+      })
     : null
   const segCandidates = segPos === 1 ? projectCandidateRows.filter(row => rawCandidates.includes(row.project)).map(row => row.project) : rawCandidates
   const selectedMintProject = parsedSpawn.project || defaultMintProject
@@ -1334,7 +1352,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
           {filteredRoster.loading ? 'Searching agents…' : 'Search more agents'}
         </button>}
 
-        <div className="fleet-agents-footer" onPointerDown={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}>
+        <div ref={footerRef} className="fleet-agents-footer" onPointerDown={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}>
           <span ref={fieldSelectorRef} className={'fleet-agents-spawn-btns' + (fieldOpen ? ' is-open' : '')} onPointerDown={stopEventPropagation}
             onBlur={e => {
               if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
@@ -1416,7 +1434,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                 </div>
                 {selectedSeatVerdict && (
                   <div className="fleet-agents-mint-seat-warning" role="alert">
-                    {selectedSeatVerdict.refuse ? selectedSeatVerdict.refuse.replace(' Pass force to mint anyway.', '') : selectedSeatVerdict.warn}
+                    {/* The panel is short: the seat and its reset, with the full reading on hover. */}
+                    {selectedSeatVerdict.refuse
+                      ? <span title={selectedSeatVerdict.refuse.replace(' Pass force to mint anyway.', '')}>{seatIsDeclared ? `Seat ${chosenSeat}` : selectedModelKind === 'claude' && spawnModelInfo.defaultClaudeAccount ? `Seat ${spawnModelInfo.defaultClaudeAccount}` : `${selectedSpawnModel}'s seat`} is {selectedSeatVerdict.seat.text}. </span>
+                      : selectedSeatVerdict.warn}
                     {selectedSeatVerdict.refuse && (
                       <button type="button" className="fleet-agents-mint-anyway"
                         onMouseDown={e => { e.preventDefault(); submitSpawn({ force: true }) }}>Mint anyway</button>
