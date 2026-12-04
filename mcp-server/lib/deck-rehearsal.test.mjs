@@ -208,7 +208,8 @@ test('inventory: columns, fragments, display math and figure panels, never raw S
   ]);
   const [, columns, fragments, facets] = inv;
   assert.equal(columns.targets[0].label, 'Left: the data');
-  assert.equal(columns.targets[1].label, 'histogram of the draws');
+  assert.equal(columns.targets[1].label, 'figure');
+  assert.ok(!columns.targets[1].label.includes('histogram of the draws'), 'img[alt] must never leak into presenter targets');
   assert.deepEqual(fragments.targets.map(t => t.visibleAt), [1, 2]);
   assert.deepEqual(facets.targets.map(t => t.label), ['Group A', 'Group B']);
   assert.equal(facets.targets[0].figureLabel, 'Draws by group');
@@ -287,7 +288,7 @@ test('finish files a folded document: flagged slides open, clean slides folded, 
   assert.match(sections[1], /^ open>/, 'flagged slide 2 is unfolded');
   for (const i of [0, 2, 3, 4]) assert.match(sections[i], /^>/, `clean slide ${i + 1} is folded`);
   assert.match(markdown, /## Open attention index\n\n- \[Slide 2: Columns and figure\]\(\/docs\/deck-project\/deck.html#\/columns\) — ⚠ 1/);
-  assert.match(markdown, /`s2-fig-1` figure “histogram of the draws” — ⚠ flagged \(frame 1\): histogram has no axis label/);
+  assert.match(markdown, /`s2-fig-1` figure “figure” — ⚠ flagged \(frame 1\): histogram has no axis label/);
   assert.match(markdown, /dismissed \(frame 1\): the two panels read the same way/);
   assert.ok(!markdown.includes('SECRET NOTE'));
   const submit = server.calls.find(c => c.url.endsWith('/source-room/files'));
@@ -724,4 +725,49 @@ test('rehearse and attend pass pinRevision: true, and attendStart prewarms from 
     'attendStart prewarms from pos 0 (slides 1,2,3) with attendee agentId and pinRevision: true');
   assert.ok(attendReads.some(call => call.range === '4,5' && call.agentId === 'fleet:student-1' && call.pinRevision === true),
     'attendStart prewarms remaining slides 4,5 with attendee agentId and pinRevision: true');
+});
+
+test('rehearse never leaks img[alt] or aria-label, emits per-frame .r-stack figure targets inside .cell-output-display, and returns previous+current images on frame > 1', async () => {
+  const RSTACK_DECK = `<!doctype html><html><body><div class="reveal"><div class="slides">
+    <section id="s-rstack" class="slide level2">
+      <h2>Stacked Figures</h2>
+      <div class="cell-output-display">
+        <div class="r-stack">
+          <div class="fragment fade-out" data-fragment-index="0"><img src="a.svg" alt="SECRET ALT FRAME 1" aria-label="SECRET ARIA 1"></div>
+          <div class="fragment current-visible" data-fragment-index="0"><img src="b.svg" alt="SECRET ALT FRAME 2"></div>
+          <div class="fragment fade-in" data-fragment-index="1"><figure><img src="c.svg" alt="SECRET ALT FRAME 3"><figcaption>Visible caption 3</figcaption></figure></div>
+        </div>
+      </div>
+    </section>
+  </div></div></body></html>`;
+  const rstackSlides = parseRevealSlides(RSTACK_DECK).slides;
+  const inv = deckInventory(RSTACK_DECK, rstackSlides);
+  const targets = inv[0].targets;
+  assert.equal(targets.length, 3, 'each .r-stack figure fragment inside .cell-output-display gets its own target');
+  assert.deepEqual(targets.map(t => t.visibleAt), [1, 2, 3], 'fade-out is visible at frame 1; subsequent fragments at frames 2 and 3');
+  assert.equal(targets[0].label, 'figure (frame 1)');
+  assert.equal(targets[1].label, 'figure (frame 2)');
+  assert.equal(targets[2].label, 'Visible caption 3');
+  assert.ok(!JSON.stringify(targets).includes('SECRET ALT'), 'fig-alt never leaks into targets');
+  assert.ok(!JSON.stringify(targets).includes('SECRET ARIA'), 'aria-label never leaks into targets');
+
+  // Verify presentCurrent returns 1 image on frame 1 and both previous + current images on frame > 1.
+  const { tools } = setup();
+  const start = await tools.rehearse({ action: 'start', project: 'deck-project' });
+  const rehearsalId = idOf(start);
+  const step = args => tools.rehearse({ action: 'step', rehearsalId, ...args });
+  await step({ say: 'Slide 1.' });
+  await step({ say: 'Slide 2.', point: ['s2-col-1', 's2-fig-1'] });
+  const slide3Frame1 = await tools.rehearse({ action: 'status', rehearsalId });
+  assert.equal(slide3Frame1.content.filter(b => b.type === 'image').length, 1, 'frame 1 returns only the current image');
+  const slide3Frame2 = await step({ say: 'Look at the sum.', point: ['s3-math-1'] });
+  const frame2Images = slide3Frame2.content.filter(b => b.type === 'image');
+  assert.equal(frame2Images.length, 2, 'frame > 1 returns both previous and current frame images');
+  assert.equal(Buffer.from(frame2Images[0].data, 'base64').toString('utf8'), 'png 3:1', 'first image is Previous frame (Frame 1)');
+  assert.equal(Buffer.from(frame2Images[1].data, 'base64').toString('utf8'), 'png 3:2', 'second image is Current frame (Frame 2)');
+  const frame2Text = textOf(slide3Frame2);
+  assert.match(frame2Text, /Previous frame \(Frame 1\)/);
+  assert.match(frame2Text, /Current frame \(Frame 2\)/);
+  assert.match(frame2Text, /do not invent spoken narrative transitions/);
+  assert.match(frame2Text, /more than one uncoupled visual change/);
 });

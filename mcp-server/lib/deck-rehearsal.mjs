@@ -101,15 +101,15 @@ function residualText(el, excluded) {
   return norm(clone.textContent);
 }
 
-function figureLabel(unit) {
+function figureLabel(unit, { frame = null } = {}) {
   const caption = unit.querySelector?.('figcaption') || unit.closest?.('figure')?.querySelector('figcaption');
   if (caption && norm(caption.textContent)) return snippet(caption.textContent);
+  // Never read img[alt], aria-label, or SVG <title>: students do not see hidden
+  // alt/fig-alt text on screen, so exposing it leaks author explanations to a
+  // blind presenter. Use only visually rendered labels or a generic media label.
   const media = mediaWithin(unit);
-  for (const m of media) {
-    const alt = m.getAttribute('alt') || m.getAttribute('aria-label') || m.querySelector?.('title')?.textContent;
-    if (norm(alt)) return snippet(alt);
-  }
-  return media.some(m => m.tagName.toLowerCase() === 'svg') ? 'svg figure' : 'image';
+  const base = media.some(m => m.tagName.toLowerCase() === 'svg') ? 'svg figure' : 'figure';
+  return frame != null ? `${base} (frame ${frame})` : base;
 }
 
 function stripPanels(svg) {
@@ -135,15 +135,30 @@ export function slideInventory(section, { slideIndex, totalFrames }) {
   const visibleAt = el => {
     let step = 0;
     for (let node = el; node && node !== section; node = node.parentElement) {
-      if (stepOf.has(node)) step = Math.max(step, stepOf.get(node));
+      if (!stepOf.has(node)) continue;
+      // A pure `.fragment.fade-out` (not `fade-in-then-out`) is visible from
+      // frame 1 and disappears on its fragment step.
+      const cls = node.classList;
+      if (cls?.contains('fade-out') && !cls.contains('fade-in-then-out')) continue;
+      step = Math.max(step, stepOf.get(node));
     }
     return Math.min(step + 1, totalFrames);
   };
 
-  // Figure units: outermost elements holding media.
+  // Figure units: outermost elements holding media, except container wrappers
+  // (`.cell-output-display`, `.quarto-layout-panel`) that hold an `.r-stack` or
+  // multiple media items revealed on distinct fragment steps — unwrap those so
+  // each stepped figure fragment produces its own target at its visibleAt frame.
   const unitCandidates = [...section.querySelectorAll(FIGURE_UNIT)]
     .filter(el => !el.closest(IN_MATH) && mediaWithin(el).length > 0)
-    .filter(el => el.tagName.toLowerCase() !== 'svg' || isMedia(el));
+    .filter(el => el.tagName.toLowerCase() !== 'svg' || isMedia(el))
+    .filter(el => {
+      if (!el.matches('.cell-output-display, .quarto-layout-panel')) return true;
+      if (el.querySelector('.r-stack')) return false;
+      const media = mediaWithin(el);
+      if (media.length > 1 && new Set(media.map(m => visibleAt(m))).size > 1) return false;
+      return true;
+    });
   const units = unitCandidates.filter(el => !unitCandidates.some(other => other !== el && other.contains(el)));
   const unitSet = new Set(units);
 
@@ -172,7 +187,9 @@ export function slideInventory(section, { slideIndex, totalFrames }) {
     raw.push({ kind: 'math', el: math, label: snippet(math.textContent), visibleAt: visibleAt(math) });
   }
   for (const unit of units) {
-    raw.push({ kind: 'fig', el: unit, label: figureLabel(unit), visibleAt: visibleAt(unit) });
+    const unitFrame = visibleAt(unit);
+    const inRStack = Boolean(unit.closest?.('.r-stack'));
+    raw.push({ kind: 'fig', el: unit, label: figureLabel(unit, { frame: inRStack ? unitFrame : null }), visibleAt: unitFrame });
   }
 
   const before = (a, b) => (a.el === b.el ? 0 : (a.el.compareDocumentPosition(b.el) & 4 ? -1 : 1));
@@ -191,7 +208,7 @@ export function slideInventory(section, { slideIndex, totalFrames }) {
         panels = media.map((m, j) => {
           const fig = m.closest('figure');
           const cap = fig && fig !== item.el ? fig.querySelector('figcaption')?.textContent : null;
-          return { label: snippet(cap || m.getAttribute('alt') || m.getAttribute('aria-label') || `panel ${j + 1}`), visibleAt: Math.max(item.visibleAt, visibleAt(m)) };
+          return { label: snippet(cap || `panel ${j + 1}`), visibleAt: Math.max(item.visibleAt, visibleAt(m)) };
         });
       } else if (media.length === 1 && media[0].tagName.toLowerCase() === 'svg') {
         panels = stripPanels(media[0]).map(label => ({ label: snippet(label), visibleAt: item.visibleAt }));
@@ -528,7 +545,7 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
     }
     lines.push('',
       `Next: rehearse({ action: "step", rehearsalId: "${r.rehearsalId}", say: "<what you say aloud on this frame>", point: [<target ids>], dismiss: [{ targets: [...], why: "..." }], flag: [{ target: "<id>", issue: "..." } or "<issue>"] })`,
-      'Speak only from what the slides so far have shown. Where the slide does not support what you would need to say, flag it ⚠ rather than supplying the missing definition or explanation yourself.');
+      'Speak only from what the slides so far have shown — do not invent spoken narrative transitions to bridge silent visual jumps. Where the slide does not support what you would need to say, flag it ⚠ rather than supplying the missing definition or explanation yourself. Always flag ⚠ when (a) a single click makes more than one uncoupled visual change in a plot (e.g. changing coordinates/layout AND adding new marks, or introducing unintroduced visual elements), or (b) picture and math advance without visible words or a .step-cue on screen supporting what changed.');
     return lines.join('\n');
   }
 
@@ -539,6 +556,14 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
       view = await captureFrame(r, slide.slideIndex, r.cursor.frame);
     } catch (e) {
       return fail(`${prefix ? `${prefix}\n` : ''}rehearse: capturing slide ${slide.slideIndex} frame ${r.cursor.frame} failed: ${e.message}\nThe rehearsal is saved at this frame; rehearse({ action: "status", rehearsalId: "${r.rehearsalId}" }) captures it again.`);
+    }
+    let prevView = null;
+    if (r.cursor.frame > 1) {
+      try {
+        prevView = await captureFrame(r, slide.slideIndex, r.cursor.frame - 1);
+      } catch {
+        prevView = null;
+      }
     }
     r.currentView = { slideIndex: slide.slideIndex, frame: r.cursor.frame, text: view.text };
     const { rehearsal: latest } = loadRehearsal(r.rehearsalId);
@@ -551,7 +576,19 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
     ) {
       writeJsonAtomic(rehearsalPath(r.rehearsalId), { ...latest, currentView: r.currentView });
     }
-    return { content: [text(`${prefix ? `${prefix}\n\n` : ''}${frameText(r, view)}`), view.image] };
+    const header = text(`${prefix ? `${prefix}\n\n` : ''}${frameText(r, view)}`);
+    if (prevView?.image) {
+      return {
+        content: [
+          header,
+          text(`Previous frame (Frame ${r.cursor.frame - 1}):`),
+          prevView.image,
+          text(`Current frame (Frame ${r.cursor.frame}):`),
+          view.image,
+        ],
+      };
+    }
+    return { content: [header, view.image] };
   }
 
   // ---- filing ----
