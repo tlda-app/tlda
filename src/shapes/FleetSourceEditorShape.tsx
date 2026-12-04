@@ -33,6 +33,7 @@ import { anchorLineForOutlineDepth, foldStillness, foldToDepth, unfoldOutlineToR
 import { quartoLockExtension, toggleHeadingLockInView } from './source-editor-lock'
 import { DeckOutlinePreviewFace, type PreviewOutlineDepth } from './DeckOutlinePreviewFace'
 import { outlineReading } from './source-editor-reading'
+import { chooseTrackFocus, type TrackFocus } from './source-editor-tracks'
 import { cursorLaserPoints } from './source-cursor-laser'
 import { hasConflictMarkers, conflictMarkersAfterChanges } from './source-editor-conflict-markers'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
@@ -384,7 +385,7 @@ const SETTINGS: Array<{ pref: 'source-editor-motion' | 'source-save-trigger' | '
 ]
 
 // How long after the last key the editor's place is read for the rest of the app:
-// a real pause, then the browser's idle time (Skip: "maybe it should chill a little").
+// a real pause, then the browser's idle time.
 const AFTER_INPUT_MS = 500
 const AFTER_INPUT_IDLE_TIMEOUT_MS = 500
 
@@ -1005,6 +1006,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const initialFaceState = useMemo(() => readPersistedQmdFaceState(doc?.projectName, file), [doc?.projectName, file])
   const [qmdFace, setQmdFace] = useState<QmdEditorFace>(initialFaceState.face)
   const [outlineDepth, setOutlineDepth] = useState<OutlineFoldDepth>(initialFaceState.outlineDepth)
+  const [trackFocus, setTrackFocus] = useState<TrackFocus | null>(null)
   const [previewDepth, setPreviewDepth] = useState<PreviewOutlineDepth>(initialFaceState.previewDepth)
   const [previewNotes, setPreviewNotes] = useState<boolean>(initialFaceState.previewNotes)
   const [previewPictures, setPreviewPictures] = useState<boolean>(initialFaceState.previewPictures)
@@ -2737,7 +2739,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   useEffect(() => {
     const extension = isQmd && qmdFace === 'outline'
       ? outlineReading({ project: doc?.projectName || '', file, pictures: previewPictures, notes: previewNotes,
-        macros: { ...getActiveMacros(), ...projectMacros }, jump: showLineInDocument })
+        macros: { ...getActiveMacros(), ...projectMacros }, jump: showLineInDocument, onTrackFocus: setTrackFocus })
       : []
     readingExtensionRef.current = extension
     const view = cmViewRef.current
@@ -3388,6 +3390,18 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             </div>
             {qmdFace === 'outline' && (
               <>
+                {trackFocus !== null && (
+                  <div className="fleet-source-editor-depths" role="group" aria-label="Editing focus">
+                    {(['both', 'prose', 'slides'] as const).map(focus => (
+                      <button type="button" key={focus} aria-pressed={trackFocus === focus}
+                        className={`fleet-source-editor-depth-btn${trackFocus === focus ? ' is-active' : ''}`}
+                        onMouseDown={event => event.preventDefault()}
+                        onClick={() => { if (cmViewRef.current) chooseTrackFocus(cmViewRef.current, focus) }}>
+                        {{ both: 'Both', prose: 'Prose', slides: 'Slides' }[focus]}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button type="button" className={`fleet-source-editor-notes-btn${previewPictures ? ' is-active' : ''}`}
                   aria-pressed={previewPictures} onClick={() => setPreviewPictures(value => !value)}>
                   Pictures

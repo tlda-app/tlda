@@ -10,6 +10,8 @@ import { SlidePicture } from '../SlidePicture'
 import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
 import { documentBase } from '../pageSource'
+import { parsePandocAttrs } from '../../shared/deck-outline.mjs'
+import { decorateTrackGroup, groupTracks, isTrackOpen, trackVisibility, type TrackFocus, type TrackGroup } from './source-editor-tracks'
 
 interface ReadingOptions {
   project: string
@@ -18,6 +20,7 @@ interface ReadingOptions {
   notes?: boolean
   macros: KatexMacroMap
   jump: (line: number) => void
+  onTrackFocus?: (focus: TrackFocus | null) => void
 }
 
 // Outline is the file, edited as text, laid out as an outline. Skip,
@@ -61,7 +64,7 @@ export type FencedDiv = {
   close: number
   rawOpen: string
   label: string
-  kind: 'center' | 'notes' | 'hidden' | 'block'
+  kind: 'center' | 'notes' | 'hidden' | 'block' | 'slides' | 'prose' | 'solution'
   contextLevel: number
   /** First non-blank, non-fence, non-code/math content line inside (open, close), or 0 if none. */
   anchorLine: number
@@ -87,10 +90,19 @@ export type HtmlBlock = {
 export function fenceAnnotation(openText: string): { label: string; kind: FencedDiv['kind'] } {
   const body = openText.replace(/^\s*:{3,}\s*/, '').trim()
   const inner = body.startsWith('{') && body.endsWith('}') ? body.slice(1, -1).trim() : body
-  const classes = [...inner.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1])
+  const { classes: parsedClasses, attrs } = parsePandocAttrs(inner)
+  const classes = [...parsedClasses]
   if (!classes.length && /^[A-Za-z][A-Za-z0-9_-]*$/.test(inner)) classes.push(inner)
   const lower = classes.map(c => c.toLowerCase())
   if (lower.includes('hidden')) return { label: 'hidden', kind: 'hidden' }
+  if (classes.includes('prose')) return { label: 'Chapter prose', kind: 'prose' }
+  if (classes.includes('outline')) return { label: 'Slide outline', kind: 'slides' }
+  if (classes.includes('chapter-frosted')) return { label: attrs['data-reveal-label'] || 'Show solution', kind: 'solution' }
+  if (classes.includes('fragment') && classes.includes('answer')) {
+    const step = attrs['data-fragment-index']
+    const label = attrs['data-answer-label'] || attrs['data-reveal-label'] || 'Solution'
+    return { label: step === undefined ? label : `${label} · step ${step}`, kind: 'solution' }
+  }
   if (lower.includes('notes')) return { label: 'notes', kind: 'notes' }
   if (lower.includes('discussion')) return { label: 'discussion', kind: 'notes' }
   if (lower.includes('center') || lower.includes('centered') || /text-align\s*:\s*center\b/i.test(inner)) {
@@ -114,8 +126,9 @@ export function fenceAnnotation(openText: string): { label: string; kind: Fenced
 }
 
 /** Map a Pandoc bracketed-span attribute string (`{.bg style="--col: #7df97d;"}`) to clean outline classes & inline CSS. */
-export function parseSpanStyle(attrs: string): { className: string; style: string } {
-  const classes = [...attrs.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1].toLowerCase())
+export function parseSpanStyle(attrs: string, inProse = false): { className: string; style: string; title: string } {
+  const parsed = parsePandocAttrs(attrs)
+  const classes = [...parsed.classes].map(c => c.toLowerCase())
   const cls = ['cm-outline-span']
   const styles: string[] = []
   const styleAttr = /\bstyle\s*=\s*"([^"]*)"|\bstyle\s*=\s*'([^']*)'/i.exec(attrs)
@@ -138,11 +151,19 @@ export function parseSpanStyle(attrs: string): { className: string; style: strin
     styles.push(`background-color: color-mix(in srgb, ${bgCol} 42%, transparent)`)
   }
   if (fgCol) styles.push(`color: ${fgCol}`)
-  for (const name of ['groupa', 'groupb', 'polla', 'pollb', 'pollc', 'polld', 'blue', 'shadedpurple', 'step-cue', 'draft', 'todo', 'target']) {
+  for (const name of ['groupa', 'groupb', 'polla', 'pollb', 'pollc', 'polld', 'blue', 'shadedpurple', 'step-cue', 'role-label', 'panel-label', 'draft', 'todo', 'target']) {
     if (classes.includes(name)) cls.push(`cm-outline-span-${name}`)
   }
   if (cls.length === 1 && !styles.length) cls.push('cm-outline-span-generic')
-  return { className: cls.join(' '), style: styles.join('; ') }
+  let title = `{${attrs}}`
+  if (inProse && classes.includes('step-cue')) {
+    cls.push('cm-outline-prose-cue')
+    const steps = parsed.attrs['data-steps']?.split(',').map(s => s.trim()).join(', ')
+    const step = parsed.attrs['data-step']
+    const label = parsed.attrs['data-label']
+    title = [label, steps ? `Steps ${steps}` : step !== undefined ? `Step ${step}` : 'Step cue'].filter(Boolean).join(' · ')
+  }
+  return { className: cls.join(' '), style: styles.join('; '), title }
 }
 
 /** True when a display-math block contains only TeX macro definitions and comments (nothing visual). */
@@ -181,6 +202,16 @@ function insideAny(pos: number, ranges: { from: number; to: number }[]): boolean
 }
 
 const PANDOC_ATTR_START = /^(?:[.#]|[A-Za-z_-]+\s*=)/
+
+function chapterHeadingValue(attributes: string): { from: number; to: number } | null {
+  for (const match of attributes.matchAll(/(?:^|[\s{])([\w:-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s}]+))/g)) {
+    if (match[1] !== 'chapter-heading') continue
+    const value = match[3] ?? match[4] ?? match[5]
+    const from = match.index + match[0].length - match[2].length + (match[5] === undefined ? 1 : 0)
+    return value ? { from, to: from + value.length } : null
+  }
+  return null
+}
 
 /** Scan one prose line for Pandoc bracketed spans, inline math, and emphasis outside code spans. */
 export function scanOutlineInline(line: string): InlineToken[] {
@@ -313,11 +344,13 @@ type Outline = {
   /** Context heading level for each R chunk. */
   rChunkContext: number[]
   /** The fragment-index of the innermost fragment div around each R chunk, or -1. */
-  chunkFragment: number[]
+  chunkFragment: { index: number; solution?: string }[]
   /** Outermost `::: {.r-stack}` blocks: their opening and closing lines, context level, and chunks inside. */
   stacks: { open: number; close: number; contextLevel: number; chunks: number[] }[]
   /** Matched `::: ... :::` fenced divs in opening order. */
   fencedDivs: FencedDiv[]
+  tracks: TrackGroup[]
+  inProse: Uint8Array
   /** Matched `$$ ... $$` display math blocks (multi-line or single-line). */
   mathBlocks: MathBlock[]
   /** Matched ` ```{=html} ... ``` ` blocks (style/script/html). */
@@ -340,7 +373,7 @@ function scanOutline(doc: Text): Outline {
   const rChunks: number[] = []
   const rChunkEnds: number[] = []
   const rChunkContext: number[] = []
-  const chunkFragment: number[] = []
+  const chunkFragment: Outline['chunkFragment'] = []
   const stacks: Outline['stacks'] = []
   const fencedDivs: FencedDiv[] = []
   const mathBlocks: MathBlock[] = []
@@ -427,7 +460,12 @@ function scanOutline(doc: Text): Outline {
         rChunks.push(n)
         rChunkEnds.push(0)
         rChunkContext.push(level)
-        chunkFragment.push([...divs].reverse().find(d => d.fragment >= 0)?.fragment ?? -1)
+        const parents = [...divs].reverse()
+        const solution = parents.find(d => fencedDivs[d.divIndex].kind === 'solution')
+        chunkFragment.push({
+          index: parents.find(d => d.fragment >= 0)?.fragment ?? -1,
+          solution: solution && fencedDivs[solution.divIndex].label,
+        })
         const stack = divs.find(d => d.stack)
         if (stack) stacks.find(s => s.open === stack.line)?.chunks.push(rChunks.length - 1)
       } else if (HTML_FENCE.test(text)) {
@@ -493,7 +531,9 @@ function scanOutline(doc: Text): Outline {
     context[n] = level
   }
   const matchedDivs = fencedDivs.filter(d => d.close > d.open)
+  const inProse = new Uint8Array(doc.lines + 1)
   for (const div of matchedDivs) {
+    if (div.kind === 'prose') inProse.fill(1, div.open + 1, div.close)
     if (div.kind === 'notes' || div.kind === 'hidden' || NOTES_OR_DISCUSSION.test(div.rawOpen)) continue
     for (let n = div.open + 1; n < div.close; n++) {
       if (isDivDelimiter[n] || inFence[n]) continue
@@ -508,6 +548,7 @@ function scanOutline(doc: Text): Outline {
     heading, context, inFence, inComment, isDivDelimiter, rChunks, rChunkEnds, rChunkContext, chunkFragment,
     stacks: stacks.filter(s => s.close > s.open),
     fencedDivs: matchedDivs,
+    tracks: groupTracks(doc, matchedDivs), inProse,
     mathBlocks,
     htmlBlocks,
     frontMatterEnd,
@@ -520,6 +561,7 @@ const outlineField = StateField.define<Outline>({
   create: state => scanOutline(state.doc),
   update: (value, tr) => (tr.docChanged ? scanOutline(tr.newDoc) : value),
 })
+const trackField = trackVisibility(state => state.field(outlineField).tracks)
 
 const headingLine = [0, 1, 2, 3, 4, 5, 6].map(level => Decoration.line({
   class: `cm-outline-heading cm-outline-h${level}`,
@@ -706,11 +748,12 @@ class OutlineImage extends WidgetType {
 }
 
 /** A whole r-stack as one row: one thumbnail per fragment step, in fragment order, and one code toggle. */
+type StackStep = { urls: string[]; label: string; html: boolean; solution?: string }
 class StackStrip extends WidgetType {
-  readonly steps: { urls: string[]; label: string; html: boolean }[]
+  readonly steps: StackStep[]
   readonly contextLevel: number
   readonly toggle: () => void
-  constructor(steps: { urls: string[]; label: string; html: boolean }[], toggle: () => void, contextLevel = 2) {
+  constructor(steps: StackStep[], toggle: () => void, contextLevel = 2) {
     super(); this.steps = steps; this.toggle = toggle; this.contextLevel = contextLevel
   }
   override eq(other: StackStrip) {
@@ -730,13 +773,22 @@ class StackStrip extends WidgetType {
     button.addEventListener('mousedown', event => { event.preventDefault(); this.toggle() })
     host.appendChild(button)
     for (const step of this.steps) {
+      let container = host
+      if (step.solution) {
+        container = document.createElement('div')
+        container.className = 'cm-outline-solution-step'
+        const caption = document.createElement('span')
+        caption.textContent = step.solution
+        container.append(caption)
+        host.append(container)
+      }
       if (!step.urls.length && step.html) {
         // An `output: asis` chunk writes HTML into the page, not an image file.
         const box = document.createElement('div')
         box.className = 'cm-outline-stack-html'
         box.textContent = 'HTML figure'
         box.title = step.label
-        host.appendChild(box)
+        container.appendChild(box)
       }
       for (const url of step.urls) {
         const img = document.createElement('img')
@@ -744,7 +796,7 @@ class StackStrip extends WidgetType {
         img.alt = step.label
         img.title = step.label
         img.loading = 'lazy'
-        host.appendChild(img)
+        container.appendChild(img)
       }
     }
     return host
@@ -847,7 +899,7 @@ class ReadingPicture extends WidgetType {
   override ignoreEvent() { return true }
 }
 
-/** A chunk's label, from `{r label}` or `#| label:` -- shown only as a tooltip (Skip: "labels ... as sugar, probably tooltip only"). */
+/** A chunk's label, from `{r label}` or `#| label:` -- shown only as a tooltip. */
 function chunkLabel(doc: Text, fenceLine: number) {
   const inline = /^\s*```\s*\{\s*r[\s,]+([^\s,}=]+)\s*[,}]/i.exec(doc.line(fenceLine).text)?.[1]
   if (inline) return inline
@@ -1056,12 +1108,15 @@ export function outlineReading(options: ReadingOptions): Extension {
   }
 
   const blocks = (state: EditorState, view: () => EditorView | null): DecorationSet => {
-    const { heading, context, rChunks, rChunkEnds, rChunkContext, chunkFragment, stacks, fencedDivs, mathBlocks, htmlBlocks, frontMatterEnd, frontMatterTitle } = state.field(outlineField)
+    const { heading, context, rChunks, rChunkEnds, rChunkContext, chunkFragment, stacks, fencedDivs, tracks, mathBlocks, htmlBlocks, frontMatterEnd, frontMatterTitle } = state.field(outlineField)
     const { figures, showingCode, stackCode, fenceCode, mathCode, htmlCode, frontMatterOpen } = state.field(figureState)
     const ranges: Range<Decoration>[] = []
     const inStack = new Set<number>()
     const activeStackRanges: { open: number; close: number }[] = []
-    const collapsedHiddenRanges: { open: number; close: number }[] = []
+    const visibility = state.field(trackField)
+    const collapsedHiddenRanges: { open: number; close: number }[] = tracks.flat().filter(block => !isTrackOpen(visibility, block))
+    const inCollapsedHidden = (openLine: number, closeLine: number) =>
+      collapsedHiddenRanges.some(h => openLine >= h.open && closeLine <= h.close)
 
     // 0. Collapse lengthy YAML frontmatter (>= 5 lines) into a quiet expandable header chip
     if (frontMatterEnd >= 5) {
@@ -1086,7 +1141,7 @@ export function outlineReading(options: ReadingOptions): Extension {
 
     // 1. Collapsed ::: {.hidden} setup blocks (e.g., 755 lines of R/CSS setup at top of deck)
     fencedDivs.forEach((div, index) => {
-      if (div.kind !== 'hidden') return
+      if (div.kind !== 'hidden' || inCollapsedHidden(div.open, div.close)) return
       const open = state.doc.line(div.open)
       const close = state.doc.line(div.close)
       const toggle = () => view()?.dispatch({ effects: toggleFenceCode.of(index) })
@@ -1104,16 +1159,15 @@ export function outlineReading(options: ReadingOptions): Extension {
         block: true,
       }).range(open.from, close.to))
     })
-    const inCollapsedHidden = (openLine: number, closeLine: number) =>
-      collapsedHiddenRanges.some(h => openLine >= h.open && closeLine <= h.close)
-
     // 2. r-stack thumbnail strips
     stacks.forEach((stack, index) => {
       if (inCollapsedHidden(stack.open, stack.close)) return
+      // Keep an explicitly editable track inside a mixed stack reachable.
+      if (tracks.some(group => group[0].open > stack.open && group[0].open < stack.close)) return
       const steps = stack.chunks
-        .map((ordinal, i) => ({ ordinal, i, fragment: chunkFragment[ordinal] }))
+        .map((ordinal, i) => ({ ordinal, i, fragment: chunkFragment[ordinal].index }))
         .sort((a, b) => (a.fragment < 0 || b.fragment < 0 ? 0 : a.fragment - b.fragment) || a.i - b.i)
-        .map(({ ordinal }) => ({ urls: figures[ordinal] || [], label: chunkLabel(state.doc, rChunks[ordinal]), html: chunkIsAsis(state.doc, rChunks[ordinal]) }))
+        .map(({ ordinal }) => ({ urls: figures[ordinal] || [], label: chunkLabel(state.doc, rChunks[ordinal]), html: chunkIsAsis(state.doc, rChunks[ordinal]), solution: chunkFragment[ordinal].solution }))
         .filter(step => step.urls.length || step.html)
       if (!steps.some(step => step.urls.length)) return
       for (const ordinal of stack.chunks) inStack.add(ordinal)
@@ -1139,8 +1193,15 @@ export function outlineReading(options: ReadingOptions): Extension {
     })
 
     // 3. Fenced divs (non-hidden, outside active r-stacks and collapsed hidden blocks)
+    for (const group of tracks) {
+      const first = group[0].open
+      const last = group[group.length - 1].close
+      if (collapsedHiddenRanges.some(r => r.open < first && r.close >= last)) continue
+      if (activeStackRanges.some(r => r.open < first && r.close >= last)) continue
+      ranges.push(...decorateTrackGroup(state.doc, group, visibility, hiddenFenceLine))
+    }
     fencedDivs.forEach((div, index) => {
-      if (div.kind === 'hidden') return
+      if (div.kind === 'hidden' || div.kind === 'slides' || div.kind === 'prose') return
       if (inCollapsedHidden(div.open, div.close)) return
       // An r-stack handled by StackStrip owns all fences inside it (collapsed strip or raw code view).
       if (activeStackRanges.some(s => div.open >= s.open && div.close <= s.close)) return
@@ -1284,7 +1345,7 @@ export function outlineReading(options: ReadingOptions): Extension {
   const blockField = StateField.define<DecorationSet>({
     create: state => blocks(state, () => currentView),
     update(value, tr) {
-      const touched = tr.docChanged || tr.effects.some(e =>
+      const touched = tr.docChanged || tr.startState.field(trackField) !== tr.state.field(trackField) || tr.effects.some(e =>
         e.is(setFigures) || e.is(setBuiltMacros) || e.is(toggleChunkCode)
         || e.is(toggleStackCode) || e.is(toggleFenceCode) || e.is(toggleMathCode)
         || e.is(toggleHtmlCode) || e.is(toggleFrontMatterCode),
@@ -1293,8 +1354,12 @@ export function outlineReading(options: ReadingOptions): Extension {
     },
     provide: field => [
       EditorView.decorations.from(field),
-      // A collapsed block is one row to the caret as well: arrows step over it.
-      EditorView.atomicRanges.of(view => view.state.field(field)),
+      // A picture or chip is one object to the caret. A seam can stand for
+      // whole paragraphs: Backspace at its edge must never erase it as one atom.
+      EditorView.atomicRanges.compute([field], state => {
+        const atoms = state.field(field).update({ filter: (_from, _to, deco) => !deco.spec.chapterSeam })
+        return () => atoms
+      }),
     ],
   })
 
@@ -1308,7 +1373,7 @@ export function outlineReading(options: ReadingOptions): Extension {
       if (update.docChanged || update.viewportChanged || folds || effects) this.decorations = this.build(update.view)
     }
     build(view: EditorView) {
-      const { heading, context, inFence, inComment, isDivDelimiter } = view.state.field(outlineField)
+      const { heading, context, inFence, inComment, isDivDelimiter, inProse } = view.state.field(outlineField)
       const { inlineMathCode } = view.state.field(figureState)
       const folded = foldedRanges(view.state)
       const ranges: Range<Decoration>[] = []
@@ -1332,7 +1397,17 @@ export function outlineReading(options: ReadingOptions): Extension {
             const m = HEADING.exec(line.text)!
             ranges.push(marker.range(line.from, line.from + m[0].length))
             if (attrMatch) {
-              ranges.push(hiddenSyntax.range(line.from + attrMatch.index, line.to))
+              // Leave the chapter wording itself in the editor, so edits go straight
+              // into the attribute. Other heading metadata stays in its tooltip.
+              const role = chapterHeadingValue(attrMatch[0])
+              const start = line.from + attrMatch.index
+              if (role) {
+                ranges.push(hiddenSyntax.range(start, start + role.from))
+                ranges.push(Decoration.mark({ class: 'cm-outline-chapter-heading', attributes: { title: 'Chapter heading' } }).range(start + role.from, start + role.to))
+                ranges.push(hiddenSyntax.range(start + role.to, line.to))
+              } else {
+                ranges.push(hiddenSyntax.range(start, line.to))
+              }
             }
           } else {
             const isComment = Boolean(inComment[n])
@@ -1372,8 +1447,8 @@ export function outlineReading(options: ReadingOptions): Extension {
                 let hadRawMath = false
                 for (const tok of tokens) {
                   if (tok.kind === 'span') {
-                    const { className, style } = parseSpanStyle(tok.attrs)
-                    const attributes: Record<string, string> = { title: `{${tok.attrs}}` }
+                    const { className, style, title } = parseSpanStyle(tok.attrs, Boolean(inProse[n]))
+                    const attributes: Record<string, string> = { title }
                     if (style) attributes.style = style
                     ranges.push(hiddenSyntax.range(line.from + tok.from, line.from + tok.from + 1))
                     ranges.push(Decoration.mark({ class: className, attributes }).range(line.from + tok.from + 1, line.from + tok.closeBracket))
@@ -1389,7 +1464,7 @@ export function outlineReading(options: ReadingOptions): Extension {
                       const html = renderMath(view.state, tok.tex, false)
                       if (html) {
                         const parentSpan = spanTokens.find(s => tok.from >= s.from + 1 && tok.to <= s.closeBracket)
-                        const styled = parentSpan ? parseSpanStyle(parentSpan.attrs) : null
+                        const styled = parentSpan ? parseSpanStyle(parentSpan.attrs, Boolean(inProse[n])) : null
                         const toggle = () => view.dispatch({ effects: toggleInlineMathLine.of(n) })
                         ranges.push(Decoration.replace({
                           widget: new InlineMathWidget(tok.tex, html, toggle, styled?.className || '', styled?.style || ''),
@@ -1500,10 +1575,17 @@ export function outlineReading(options: ReadingOptions): Extension {
     destroy() { this.alive = false; if (currentView) currentView = null }
   })
 
-  return [outlineField, figureState, blockField, outlineLines, figureLoader, EditorView.theme({
+  const notifyTrackFocus = (state: EditorState) =>
+    options.onTrackFocus?.(state.field(outlineField).tracks.length ? state.field(trackField).focus : null)
+  const trackListener = ViewPlugin.fromClass(class {
+    constructor(view: EditorView) { notifyTrackFocus(view.state) }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.startState.field(trackField) !== update.state.field(trackField)) notifyTrackFocus(update.state)
+    }
+  })
+  return [outlineField, trackField, figureState, blockField, outlineLines, figureLoader, trackListener, EditorView.theme({
     '.cm-outline-heading': { fontFamily: 'var(--font-ui, sans-serif)', color: 'var(--text-bright)' },
-    // Size and weight together mark the level, so neither is heavy
-    // (Skip, 2026-12-01: "heavy ... not our thing").
+    // Size and weight together mark the level, so neither is heavy.
     '.cm-outline-h1': { fontWeight: '600', fontSize: '1.15em' },
     '.cm-outline-h2': { fontWeight: '500', fontSize: '1.05em' },
     '.cm-outline-h3, .cm-outline-h4, .cm-outline-h5, .cm-outline-h6': { fontWeight: '500' },
@@ -1524,7 +1606,7 @@ export function outlineReading(options: ReadingOptions): Extension {
     '.cm-outline-span-pollc': { color: '#118ab2' },
     '.cm-outline-span-polld': { color: '#059669' },
     '.cm-outline-span-blue': { color: '#2563eb' },
-    '.cm-outline-span-step-cue': {
+    '.cm-outline-span-step-cue:not(.cm-outline-prose-cue)': {
       display: 'inline-block',
       marginLeft: '0.35em',
       padding: '0 5px',
@@ -1536,6 +1618,19 @@ export function outlineReading(options: ReadingOptions): Extension {
       opacity: '0.82',
     },
     '.cm-outline-span-draft': { borderBottom: '1px dotted rgba(217, 119, 6, 0.55)' },
+    '.cm-outline-prose-cue': { textDecoration: 'underline dotted', textUnderlineOffset: '0.2em', textDecorationColor: 'var(--text-muted, #888)' },
+    '.cm-outline-chapter-heading, .cm-outline-span-role-label': { fontStyle: 'italic', fontWeight: '500' },
+    '.cm-outline-chapter-heading': { marginLeft: '0.7em', paddingLeft: '0.7em', borderLeft: '1px solid var(--border, #8886)', color: 'var(--text-muted, #888)' },
+    '.cm-outline-span-panel-label': { fontFamily: 'var(--font-ui, sans-serif)', fontWeight: '600' },
+    '.cm-outline-solution-step': { display: 'grid', gap: '2px' },
+    '.cm-outline-solution-step > span': { font: '500 0.85em var(--font-ui, sans-serif)' },
+    '.cm-track-seam': { display: 'flex', alignItems: 'center', gap: '0.65em', margin: '0.3em 0', minHeight: '1.45em' },
+    '.cm-track-seam::after': { content: '""', flex: '1', borderTop: '1px solid var(--border, #8885)' },
+    '.cm-track-seam button': { background: 'transparent', padding: '0 2px', border: 'none', color: 'var(--text-muted, #888)', cursor: 'pointer', font: '500 0.85em var(--font-ui, sans-serif)' },
+    '.cm-track-seam button:hover, .cm-track-seam button:focus-visible': { color: 'var(--text-bright, currentColor)', textDecoration: 'underline' },
+    '.cm-track-seam button::before': { content: '"▸ "', display: 'inline-block', width: '1em' },
+    '.cm-track-seam button[aria-expanded=true]::before': { content: '"▾ "' },
+    '.cm-track-seam:has(button + button) button[data-track=slides][aria-expanded=true]::before': { content: '"▴ "' },
     '.cm-outline-span-todo': { backgroundColor: 'rgba(251, 191, 36, 0.25)', borderRadius: '3px', padding: '0 3px' },
     '.cm-outline-span-generic': { borderBottom: '1px dotted var(--border, #8885)' },
     '.cm-outline-math-inline': { cursor: 'pointer', display: 'inline-block', verticalAlign: 'baseline' },

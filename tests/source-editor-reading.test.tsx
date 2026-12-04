@@ -24,10 +24,11 @@ Object.assign(globalThis, { window: dom.window, DOMParser: dom.window.DOMParser,
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) })
 const {EditorState, EditorSelection, Compartment} = await import('@codemirror/state')
 const {EditorView} = await import('@codemirror/view')
-const {history, undo, redo} = await import('@codemirror/commands')
+const {deleteCharBackward, history, undo, redo} = await import('@codemirror/commands')
 const {markdown} = await import('@codemirror/lang-markdown')
-const {codeFolding, foldEffect, unfoldEffect} = await import('@codemirror/language')
+const {codeFolding, foldedRanges, foldEffect, unfoldEffect} = await import('@codemirror/language')
 const {outlineReading} = await import('../src/shapes/source-editor-reading')
+const {chooseTrackFocus} = await import('../src/shapes/source-editor-tracks')
 const {quartoLockExtension} = await import('../src/shapes/source-editor-lock')
 const {foldToDepth, quartoCodeFolding, structuralFolds} = await import('../src/shapes/source-editor-fold')
 
@@ -252,7 +253,7 @@ test('display math renders with KaTeX, toggles to raw TeX where + or - lines are
 })
 
 test('an r-stack is one row: a thumbnail per fragment step in fragment order, one code toggle, and its text intact', async () => {
-  const source = ['## Cornfield', '', '::: {.r-stack}', '::: {.fragment fragment-index="2"}', '```{r}', '#| label: second', 'plot(2)', '```', ':::',
+  const source = ['## Cornfield', '', '::: {.r-stack}', '::: {.fragment .answer data-fragment-index="2"}', '```{r}', '#| label: second', 'plot(2)', '```', ':::',
     '::: {.fragment fragment-index="1"}', '```{r}', '#| label: first', 'plot(1)', '```', ':::', ':::', '', 'After the stack.', ''].join('\n')
   const built = '<div class="cell" data-source-line="5"><img data-src="d_files/second.svg"></div><div class="cell" data-source-line="11"><img data-src="d_files/first.svg"></div>'
   const realFetch = globalThis.fetch
@@ -263,6 +264,7 @@ test('an r-stack is one row: a thumbnail per fragment step in fragment order, on
     for (let i = 0; i < 20 && !view.contentDOM.querySelector('.cm-outline-stack'); i++) await new Promise(r => setTimeout(r, 10))
     const strip = view.contentDOM.querySelector('.cm-outline-stack') as HTMLElement
     assert.ok(strip, 'the block is one strip')
+    assert.equal(strip.querySelector('.cm-outline-solution-step span')?.textContent, 'Solution · step 2')
     assert.deepEqual([...strip.querySelectorAll('img')].map(i => i.getAttribute('src')!.split('/').pop()), ['first.svg', 'second.svg'], 'in fragment order')
     assert.deepEqual([...strip.querySelectorAll('img')].map(i => i.title), ['first', 'second'], 'labels as tooltips')
     assert.equal(view.contentDOM.querySelectorAll('.cm-outline-image').length, 0, 'no per-chunk figures inside the block')
@@ -379,6 +381,87 @@ test('unclosed ::: fences stay visible as plain text while typing', () => {
   try {
     assert.match(view.contentDOM.textContent || '', /::: \{\.center\}/)
     assert.equal(view.contentDOM.querySelectorAll('.cm-outline-fence-badge').length, 0)
+  } finally { view.destroy() }
+})
+
+test('paired tracks share one divider, peek independently, and preserve source and manual folds', () => {
+  const source = [
+    '## Figure comparison', ':::: {.columns}', '::: {.column}', '::: {.outline}',
+    'Slide caption', ':::', ':::', '::::', 'Shared figure description', '```{r}', 'plot(1)', '```', '',
+    '::: {.outline}', '- Slide bullets', ':::', '', '::: {.prose}',
+    'We draw a [random sample]{.step-cue data-steps="0,1,2" data-label="draw"}.', ':::', '',
+    '::: {.fragment .answer data-fragment-index="1"}', 'Shared answer', ':::',
+    '## Appendix', 'Manual fold',
+  ].join('\n')
+  const view = open(source)
+  const text = () => view.contentDOM.textContent || ''
+  const bars = () => [...view.contentDOM.querySelectorAll<HTMLElement>('.cm-track-seam')]
+  const appendix = view.state.doc.lineAt(source.indexOf('## Appendix'))
+  const chunk = view.state.doc.lineAt(source.indexOf('```{r}'))
+  try {
+    view.dispatch({ effects: [
+      foldEffect.of({ from: chunk.to, to: view.state.doc.line(chunk.number + 2).to }),
+      foldEffect.of({ from: appendix.to, to: view.state.doc.length }),
+    ] })
+    assert.deepEqual(bars().map(bar => bar.children.length), [1, 2])
+    assert.match(text(), /Slide bullets.*Chapter prose.*random sample/s)
+    chooseTrackFocus(view, 'prose')
+    assert.doesNotMatch(text(), /Slide caption|Slide bullets/)
+    assert.match(text(), /random sample/)
+    assert.match(text(), /Shared figure description/)
+    assert.match(text(), /Shared answer/)
+    assert.equal(view.contentDOM.querySelector<HTMLElement>('.cm-outline-prose-cue')?.title, 'draw · Steps 0, 1, 2')
+    bars()[1].querySelector<HTMLButtonElement>('button[data-track=slides]')!.click()
+    assert.match(text(), /Slide bullets/)
+    assert.doesNotMatch(text(), /Slide caption/)
+    const prefix = 'Introduction\n'
+    view.dispatch({ changes: { from: 0, insert: prefix } })
+    assert.match(text(), /Slide bullets/, 'a peek follows its opener after edits above it')
+    chooseTrackFocus(view, 'slides')
+    assert.match(text(), /Slide caption/)
+    assert.doesNotMatch(text(), /random sample/)
+    const caret = view.state.doc.toString().indexOf('random sample')
+    view.dispatch({ selection: { anchor: caret } })
+    assert.match(text(), /random sample/, 'a source jump opens the side containing its target')
+    chooseTrackFocus(view, 'slides')
+    assert.equal(view.state.selection.main.head, caret)
+    assert.match(text(), /random sample/, 'choosing a focus preserves the active passage')
+    chooseTrackFocus(view, 'both')
+    assert.equal(foldedRanges(view.state).size, 2)
+    assert.doesNotMatch(text(), /Manual fold/)
+    assert.equal(view.state.doc.toString(), prefix + source)
+
+    // Backspacing into a folded side edits one character, not a section's worth of words.
+    const current = view.state.doc.toString()
+    const end = current.indexOf('\n:::', current.indexOf('random sample')) + 4
+    view.dispatch({selection: {anchor: end}})
+    chooseTrackFocus(view, 'slides')
+    assert.doesNotMatch(text(), /random sample/)
+    assert.ok(deleteCharBackward(view))
+    assert.equal(view.state.doc.toString(), current.slice(0, end - 1) + current.slice(end))
+  } finally { view.destroy() }
+})
+
+test('chapter wording stays directly editable beside the slide title, with role, panel and solution labels', () => {
+  const source = [
+    '## Two views {#exercise chapter-heading="Quick exercise" .sample}',
+    '[The survey]{.panel-label}', '[How we’re drawing this.]{.role-label}',
+    '::: {.fragment .answer data-fragment-index="1"}', 'First answer', ':::',
+    '::: {.chapter-frosted data-reveal-label="Show follow-up"}', 'Follow-up text', ':::',
+    '::: {.fragment data-fragment-index="1"}', 'Ordinary step', ':::',
+    '~~~', '::: {.prose}', 'Example only', ':::', '~~~',
+  ].join('\n')
+  const view = open(source)
+  try {
+    const value = view.contentDOM.querySelector<HTMLElement>('.cm-outline-chapter-heading')!
+    assert.equal(value.textContent, 'Quick exercise')
+    assert.equal(view.contentDOM.querySelector('.cm-outline-span-panel-label')?.textContent, 'The survey')
+    assert.equal(view.contentDOM.querySelector('.cm-outline-span-role-label')?.textContent, 'How we’re drawing this.')
+    assert.deepEqual([...view.contentDOM.querySelectorAll('.cm-outline-fence-badge')].map(b => b.textContent), ['Solution · step 1', 'Show follow-up', 'step 1'])
+    assert.equal(view.contentDOM.querySelector('.cm-track-seam'), null)
+    const from = view.posAtDOM(value.firstChild!, 0)
+    view.dispatch({changes: {from, to: from + value.textContent!.length, insert: 'Exercise'}})
+    assert.equal(view.state.doc.toString(), source.replace('Quick exercise', 'Exercise'))
   } finally { view.destroy() }
 })
 

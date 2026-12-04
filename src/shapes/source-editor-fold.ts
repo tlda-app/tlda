@@ -1,4 +1,4 @@
-import { EditorState, Transaction, type ChangeSet, type Extension, type StateEffect } from '@codemirror/state'
+import { Annotation, EditorState, Transaction, type ChangeSet, type Extension, type StateEffect } from '@codemirror/state'
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import {
   codeFolding,
@@ -606,6 +606,9 @@ export const deferredStructuralFolds: Extension = ViewPlugin.fromClass(class {
   destroy() { if (this.timer) clearTimeout(this.timer) }
 })
 
+/** A change to chapter-track visibility also changes the source layout. */
+export const foldLayoutChange = Annotation.define<boolean>()
+
 /**
  * Stillness for every fold: gutter chevrons, placeholders, CodeMirror's own
  * fold shortcuts, R chunks on open, and the depth commands all dispatch
@@ -614,7 +617,7 @@ export const deferredStructuralFolds: Extension = ViewPlugin.fromClass(class {
 export function foldStillness(onFold: () => void): Extension {
   return EditorView.updateListener.of(update => {
     for (const tr of update.transactions) {
-      if (tr.effects.some(e => e.is(foldEffect) || e.is(unfoldEffect))) { onFold(); return }
+      if (tr.annotation(foldLayoutChange) || tr.effects.some(e => e.is(foldEffect) || e.is(unfoldEffect))) { onFold(); return }
     }
     if (foldedRanges(update.state).size < foldedRanges(update.startState).size) onFold()
   })
