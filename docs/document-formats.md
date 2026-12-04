@@ -65,8 +65,16 @@ The combinations currently implemented are:
 | HTML | identity | HTML or slides | preserved HTML and assets | optional page/source |
 | PDF | identity | paged | preserved PDF plus extracted SVG pages | none |
 
-A native PDF is an ordinary versioned document root. `tlda project link
-book.pdf` submits the PDF through the daemon's canonical Git source path. The
+A native PDF is an ordinary versioned document root. To make a project from an
+existing PDF, commit it to a Git repository and link it from there:
+
+```sh
+mkdir paper && cd paper && git init
+cp ~/Downloads/paper.pdf . && git add paper.pdf && git commit -m "Add paper"
+tlda project link paper paper.pdf --title "Paper (2017)"
+```
+
+`tlda project link` submits the PDF through the daemon's canonical Git source path. The
 builder preserves it, extracts ordered SVG pages and per-page text geometry,
 and writes the common manifest. Search uses the extracted text. Annotations,
 links, comparison, and history use page and document coordinates; source-line
