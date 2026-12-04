@@ -115,12 +115,13 @@ test('PANEL NOT PAINTED carries the page scale', async () => {
 })
 
 test('double-tap zoom is off on the index page and its chat', () => {
-  const css = readFileSync(new URL('../src/App.css', import.meta.url), 'utf8')
-  const rule = /(^|\})\s*((?:\/\*[\s\S]*?\*\/\s*)?)([^{}]*)\{([^{}]*)\}/g
+  // Comments out first; then each innermost `selectors { body }`. A rule's
+  // closing brace is not consumed by the match, so adjacent rules are all seen.
+  const css = readFileSync(new URL('../src/App.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
   const selectorsWith = new Set<string>()
-  for (const match of css.matchAll(rule)) {
-    if (!/touch-action:\s*manipulation\s*;/.test(match[4])) continue
-    for (const selector of match[3].split(',')) selectorsWith.add(selector.trim())
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/touch-action:\s*manipulation\s*;/.test(match[2])) continue
+    for (const selector of match[1].split(',')) selectorsWith.add(selector.trim())
   }
   assert.ok(selectorsWith.has('.PickerScreen'), 'the index page')
   assert.ok(selectorsWith.has('.index-top-chat'), 'its chat')
