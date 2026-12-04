@@ -1345,7 +1345,7 @@ export function outlineReading(options: ReadingOptions): Extension {
   const blockField = StateField.define<DecorationSet>({
     create: state => blocks(state, () => currentView),
     update(value, tr) {
-      const touched = tr.docChanged || tr.startState.field(trackField) !== tr.state.field(trackField) || tr.effects.some(e =>
+      const touched = tr.docChanged || tr.startState.field(trackField, false) !== tr.state.field(trackField) || tr.effects.some(e =>
         e.is(setFigures) || e.is(setBuiltMacros) || e.is(toggleChunkCode)
         || e.is(toggleStackCode) || e.is(toggleFenceCode) || e.is(toggleMathCode)
         || e.is(toggleHtmlCode) || e.is(toggleFrontMatterCode),
@@ -1580,7 +1580,7 @@ export function outlineReading(options: ReadingOptions): Extension {
   const trackListener = ViewPlugin.fromClass(class {
     constructor(view: EditorView) { notifyTrackFocus(view.state) }
     update(update: ViewUpdate) {
-      if (update.docChanged || update.startState.field(trackField) !== update.state.field(trackField)) notifyTrackFocus(update.state)
+      if (update.docChanged || update.startState.field(trackField, false) !== update.state.field(trackField)) notifyTrackFocus(update.state)
     }
   })
   return [outlineField, trackField, figureState, blockField, outlineLines, figureLoader, trackListener, EditorView.theme({

@@ -384,6 +384,27 @@ test('unclosed ::: fences stay visible as plain text while typing', () => {
   } finally { view.destroy() }
 })
 
+test('entering Outline from Raw installs the track controls on the current chapter', () => {
+  const face = new Compartment()
+  const source = ['# Chapter', '::: {.prose}', 'Chapter text', ':::'].join('\n')
+  const view = new EditorView({ parent: document.body, state: EditorState.create({
+    doc: source, extensions: [markdown(), codeFolding(), face.of([])],
+  }) })
+  const focus: (string | null)[] = []
+  const enter = () => view.dispatch({ effects: face.reconfigure(outlineReading(options({ onTrackFocus: value => focus.push(value) }))) })
+  try {
+    enter()
+    chooseTrackFocus(view, 'slides')
+    assert.doesNotMatch(view.contentDOM.textContent || '', /Chapter text/)
+    view.dispatch({ effects: face.reconfigure([]) })
+    assert.match(view.contentDOM.textContent || '', /::: \{\.prose\}/)
+    enter()
+    assert.match(view.contentDOM.textContent || '', /Chapter text/)
+    assert.deepEqual(focus, ['both', 'slides', 'both'])
+    assert.equal(view.state.doc.toString(), source)
+  } finally { view.destroy() }
+})
+
 test('paired tracks share one divider, peek independently, and preserve source and manual folds', () => {
   const source = [
     '## Figure comparison', ':::: {.columns}', '::: {.column}', '::: {.outline}',
