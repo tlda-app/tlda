@@ -6,8 +6,8 @@ import { familyPlacementLeads, placedActivityCell } from '../src/shapes/FleetAge
 const now = Date.now()
 const minutes = m => now - m * 60_000
 
-test('the member that placed each family is found from the order the panel shows', () => {
-  // Active, newest first: lean's subagent at 1m places lean's family above survival at 1m.
+test('the member that placed each family is found from both pre-grouped and root-first shownAgents arrays', () => {
+  // Active, newest first: lean's subagent at 1m places lean's family above survival at 1.5m.
   const lean = { id: 'fleet:lean', _ts: minutes(27) }
   const leanSub = { id: 'fleet:lean-sub', _ts: minutes(1) }
   const leanSubSub = { id: 'fleet:lean-sub-sub', _ts: minutes(59) }
@@ -16,13 +16,18 @@ test('the member that placed each family is found from the order the panel shows
   // The family is emitted root first at its best member's place (orderFleetAgentsByParent).
   const shown = [lean, leanSub, leanSubSub, survival, loner]
   const parents = new Map([['fleet:lean-sub', 'fleet:lean'], ['fleet:lean-sub-sub', 'fleet:lean-sub']])
-  // Placed by its subagent: the first member of lean's family in Active order.
-  const leads = familyPlacementLeads([leanSub, survival, loner, lean, leanSubSub], parents)
-  assert.equal(leads.get('fleet:lean')?.id, 'fleet:lean-sub')
-  assert.equal(leads.has('fleet:survival'), false, 'a row placed by its own time has no lead')
-  assert.equal(leads.has('fleet:loner'), false)
-  // A family whose root is its own first member has no lead either.
-  assert.equal(familyPlacementLeads(shown, parents).has('fleet:lean'), false)
+  // Must work on the actual root-first `shownAgents` array passed by FleetAgentsShape!
+  for (const input of [[leanSub, survival, loner, lean, leanSubSub], shown]) {
+    const leads = familyPlacementLeads(input, parents)
+    assert.equal(leads.get('fleet:lean')?.id, 'fleet:lean-sub')
+    assert.equal(leads.has('fleet:survival'), false, 'a row placed by its own time has no lead')
+    assert.equal(leads.has('fleet:loner'), false)
+  }
+  // When the root itself is the most recent member, it has no placement lead.
+  const recentRoot = { id: 'fleet:lean', _ts: minutes(0.5) }
+  assert.equal(familyPlacementLeads([recentRoot, leanSub, leanSubSub], parents).has('fleet:lean'), false)
+  // Ascending Active sort (oldest first) picks the oldest member instead.
+  assert.equal(familyPlacementLeads(shown, parents, true).get('fleet:lean')?.id, 'fleet:lean-sub-sub')
 })
 
 test('the placed parent shows the subagent time starred, and says whose it is', () => {
@@ -49,12 +54,12 @@ test('the footer is one composer-style field showing the filter as ghost text, w
   assert.match(panel, /setFieldOpen\(false\)\s+setFieldMode\('filter'\)/, 'closing returns it to filter')
   assert.doesNotMatch(panel, /title="Clear agent filter"/, 'no filter row with its own ×')
   // Skip asked for the project default (chat#10743780); it stays.
-  assert.match(panel, /defaultAgentPanelFilter\(currentDoc, getPref\('fleet-agents-default-scope'\)\)/)
-  assert.match(panel, /view\.sort === 'active' \? familyPlacementLeads\(shownAgents, childFolding\.parentByChildId\)/)
+  assert.match(panel, /initialAgentPanelFilter\(getPref\('fleet-agents-filter'\), currentDoc, getPref\('fleet-agents-default-scope'\)\)/)
+  assert.match(panel, /view\.sort === 'active' \? familyPlacementLeads\(shownAgents, childFolding\.parentByChildId, view\.asc\)/)
   assert.match(panel, /placedByTs=\{placementLeads\.get\(item\.agent\.id\)\?\._ts\}/)
 })
 
-test('the footer count reads x/y awake while a filter is applied, x the matching awake agents', async () => {
+test('the footer count reads x/y awake while a filter is applied and remains a draggable awake label chip', async () => {
   const { awakeCountLabel } = await import('../src/shapes/agent-panel-filter.ts')
   assert.equal(awakeCountLabel(25, null), '25 awake', 'no filter: all awake')
   assert.equal(awakeCountLabel(25, 3), '3/25 awake')
@@ -63,5 +68,5 @@ test('the footer count reads x/y awake while a filter is applied, x the matching
   const { readFileSync } = await import('node:fs')
   const panel = readFileSync(new URL('../src/shapes/FleetAgentsShape.tsx', import.meta.url), 'utf8')
   assert.match(panel, /filteredRoster\.active \? listedAgents\.filter\(\(agent: any\) => fleetAgentCategory\(agent\) === 'awake'\)\.length : null/)
-  assert.match(panel, /<span className="fleet-agents-awake-count">\{awakeLabel\}<\/span>/)
+  assert.match(panel, /className="fleet-agents-label-chip fleet-agents-awake-pill"[\s\S]*?startDrag\(e, 'label', 'awake', 'awake', fleetAgentLabelColor\('awake'\)\)[\s\S]*?>\{awakeLabel\}<\/span>/)
 })

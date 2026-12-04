@@ -415,17 +415,17 @@ function rawParentReferenceForAgent(agent: any, lookup: PreparedParentLookup): s
     && (agent.route_present !== true || meta.native_subagent === true)
     ? String(agent.parent_agent_id).trim()
     : ''
+  // Only real subagent ownership or active task delegation nests a row under a
+  // parent. Independent routed agents minted/spawned by another agent stand on
+  // their own instead of getting folded and hidden inside their minter when
+  // they hibernate.
   const candidates = [
     nativeOrUnroutedParent,
     meta.parent_agent_id,
-    meta.spawned_by,
-    meta.minted_by,
     meta.delegated_by,
     meta.owner_id,
     meta.ownerId,
     meta.retiredNoticeOwner?.id,
-    agent.spawned_by,
-    agent.minted_by,
     agent.delegated_by,
     lookup.delegatedParentByAgentId.get(agent.id),
   ]
@@ -852,13 +852,18 @@ export function projectFleetAgentDirectoryFolding(
 }
 
 /**
- * Which member placed each family, in an order where a family sorts at its
- * first member (orderFleetAgentsByParent): for each root whose first member in
- * `ordered` is not the root itself, that member. Under the Active sort this is
- * the subagent whose activity put the group where it is, while the parent's own
- * row shows an older time; the row then shows the time that placed it.
+ * Which member placed each family under the Active sort: for each root whose
+ * most-extreme-timestamp descendant beats the root's own timestamp in the
+ * current sort direction (`!asc` = newest first, `asc` = oldest first), that
+ * descendant. Works on either pre-grouping or post-grouping (`shownAgents`,
+ * root-first) arrays, so a parent placed by a subagent always shows that
+ * subagent's time, starred.
  */
-export function familyPlacementLeads(ordered: readonly any[], parentByChildId: ReadonlyMap<string, string>): Map<string, any> {
+export function familyPlacementLeads(
+  ordered: readonly any[],
+  parentByChildId: ReadonlyMap<string, string>,
+  asc = false,
+): Map<string, any> {
   const rootOf = (id: string): string => {
     const seen = new Set<string>([id])
     let cur = id
@@ -868,13 +873,28 @@ export function familyPlacementLeads(ordered: readonly any[], parentByChildId: R
     }
     return cur
   }
-  const placed = new Set<string>()
-  const leads = new Map<string, any>()
+  const byRoot = new Map<string, { rootAgent: any | null; best: any; bestTs: number }>()
   for (const agent of ordered) {
     const root = rootOf(agent.id)
-    if (placed.has(root)) continue
-    placed.add(root)
-    if (root !== agent.id) leads.set(root, agent)
+    const ts = agentTimestamp(agent)
+    const entry = byRoot.get(root)
+    if (!entry) {
+      byRoot.set(root, { rootAgent: agent.id === root ? agent : null, best: agent, bestTs: ts })
+      continue
+    }
+    if (agent.id === root) entry.rootAgent = agent
+    const beats = asc ? ts < entry.bestTs : ts > entry.bestTs
+    if (beats) {
+      entry.best = agent
+      entry.bestTs = ts
+    }
+  }
+  const leads = new Map<string, any>()
+  for (const [root, entry] of byRoot) {
+    if (entry.best.id === root) continue
+    const rootTs = entry.rootAgent ? agentTimestamp(entry.rootAgent) : (asc ? Infinity : -Infinity)
+    const strictlyBeatsRoot = asc ? entry.bestTs < rootTs : entry.bestTs > rootTs
+    if (strictlyBeatsRoot) leads.set(root, entry.best)
   }
   return leads
 }

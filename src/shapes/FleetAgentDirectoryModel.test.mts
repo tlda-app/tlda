@@ -90,6 +90,28 @@ equal(ctx548d.missingParentIds.includes('fleet:548d1111'), true, 'missing 8-hex 
 equal(isPersistentBotAgent({ id: 'fleet:b1', metadata: { kind: 'bot' } }), true, 'metadata.kind === bot is persistent bot')
 equal(isPersistentBotAgent({ id: 'fleet:b2', local_agent_id: 'bot:mayor' }), true, 'local_agent_id bot:* is persistent bot')
 
+// Independent routed agents minted by an older agent are never folded under their minter
+const minter = {
+  id: 'fleet:221aed54', friendly_name: 'kittens-jr', human: false, route_present: true,
+  last_active: '2026-12-03T08:29:32.057Z', runtime_status: { kind: 'ai', status: 'hibernating' },
+}
+const minted = {
+  id: 'fleet:cc9157fa', friendly_name: 'cornfield-options-carbon', human: false, route_present: true,
+  metadata: { minted_by: 'fleet:221aed54', model: 'carbon' },
+  last_active: '2026-12-04T00:39:22.000Z', runtime_status: { kind: 'ai', status: 'hibernating' },
+}
+const nativeSub = {
+  id: 'fleet:bcab4a28', friendly_name: 'cornfield-options-carbon:Independent-Taste-Critic', human: false,
+  parent_agent_id: 'fleet:cc9157fa', route_present: false,
+  last_active: '2026-12-04T01:37:24.861Z', runtime_status: { kind: 'ai', status: 'hibernating' },
+}
+equal(displayParentAgentId(minted, [minter, minted, nativeSub]), null, 'independent minted agent is not nested under minter')
+equal(displayParentAgentId(nativeSub, [minter, minted, nativeSub]), 'fleet:cc9157fa', 'native subagent stays nested under its parent')
+const mintedFolding = projectFleetAgentDirectoryFolding([minted, nativeSub, minter])
+equal(mintedFolding.visibleAgents.some((a: any) => a.id === minted.id), true, 'hibernating minted agent stays visible at top level')
+equal(mintedFolding.childCounts.has(minter.id), false, 'minter does not swallow independent minted agent')
+equal(mintedFolding.childCounts.get(minted.id), 1, 'parent keeps native subagent folded under it')
+
 // Pre-upgrade daemon rollout guard for agent-accounts RPC
 equal(isUnsupportedAgentAccountsError('unknown op: agent-accounts'), true, 'unknown op: agent-accounts recognized as unsupported')
 equal(isUnsupportedAgentAccountsError(new Error('unknown op: agent-accounts')), true, 'Error instance unknown op: agent-accounts recognized as unsupported')

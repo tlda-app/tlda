@@ -1147,8 +1147,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Under the Active sort a family sorts at its most recent member; the parent
   // row then shows that member's time (FleetAgentListItem).
   const placementLeads = useMemo(
-    () => view.sort === 'active' ? familyPlacementLeads(shownAgents, childFolding.parentByChildId) : new Map<string, any>(),
-    [view.sort, shownAgents, childFolding.parentByChildId],
+    () => view.sort === 'active' ? familyPlacementLeads(shownAgents, childFolding.parentByChildId, view.asc) : new Map<string, any>(),
+    [view.sort, view.asc, shownAgents, childFolding.parentByChildId],
   )
 
   // Rows are memoized (FleetAgentListItem), so they no longer re-render on every
@@ -1519,7 +1519,15 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                       onClick={e => { e.stopPropagation(); updatePanelFilter({ ...EMPTY_AGENT_PANEL_FILTER }) }}
                     >×</button>
                   )}
-                  {awakeLabel}
+                  <span
+                    className="fleet-agents-label-chip fleet-agents-awake-pill"
+                    title="Drag onto a chat to address or filter awake agents"
+                    onMouseDown={e => e.preventDefault()}
+                    onPointerDown={(e) => {
+                      e.stopPropagation()
+                      startDrag(e, 'label', 'awake', 'awake', fleetAgentLabelColor('awake'))
+                    }}
+                  >{awakeLabel}</span>
                 </span>
               )}
               {spawnFocused && !filterOpen && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, mintOptions)}</span>}
