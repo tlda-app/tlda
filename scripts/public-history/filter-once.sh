@@ -60,7 +60,7 @@ if filename == b'AGENTS.md':
 if filename == b'CLAUDE.md' or re.fullmatch(rb'mcp-server/fleet-data/uploads/CLAUDE-[^/]*\.md', filename):
   return (filename, mode, b'$CLAUDE_BLOB')
 return (filename, mode, blob_id)"
-awk 'NR > 1 { print $1 }' filter-repo/commit-map | grep -v '^0\{40\}$' > "$WORK/old-commit-ids.txt"
+awk 'NR > 1 && $1 != $2 { print $1 }' filter-repo/commit-map | grep -v '^0\{40\}$' > "$WORK/old-commit-ids.txt"
 echo "filtered: $WORK/stage.git main $(git rev-parse refs/heads/main) from $PIN"
 echo "old ids:  $WORK/old-commit-ids.txt ($(wc -l < "$WORK/old-commit-ids.txt") commits)"
 echo "map:      $WORK/stage.git/filter-repo/commit-map"
