@@ -429,6 +429,14 @@ const STARTER_SERVER_YAML = `# tlda server settings. The file itself is required
 #   windows:
 #     - { days: [Tue, Thu], start: "10:00", end: "11:15" }
 
+# Protected sites: an agent's class-publish post to one of these push URLs
+# waits for the operator's approval; a post to any other URL goes straight
+# through. Each URL is matched exactly as \`git remote get-url --push\` prints
+# it. Absent holds EVERY agent post for approval — leaving it out never makes
+# a site unprotected — and so does a value that does not load. [] holds none.
+# protectedSites:
+#   - https://example.com/course-owner/course-site.git
+
 # The subscription slots every agent is minted with, and how loud each starts.
 # Two kinds of being talked to: someone addressed me, or someone addressed a set
 # I am in. An agent turns a slot down to batch(30s) or hold; nothing turns it

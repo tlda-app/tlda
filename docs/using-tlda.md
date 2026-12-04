@@ -338,6 +338,21 @@ when another item's project holds the only copy of a deliverable that is
 scheduled, or marked `main`, and the copy is not marked `source`. The refusal
 names the document, the project that holds it, and where it was found.
 
+When an agent runs `class-publish <remote> --refresh <project>`, the post waits
+for the operator's approval if the destination is a protected site. The
+`protectedSites` setting in `server.yaml` lists their push URLs, each exactly as
+`git remote get-url --push <remote>` prints it:
+
+```yaml
+protectedSites:
+  - https://example.com/course-owner/course-site.git
+```
+
+A post to an unlisted URL goes straight through. With no `protectedSites`
+setting, or one that does not load, every agent post waits for approval; an
+empty list protects nothing. A person running `class-publish` directly is never
+held.
+
 ### Lean companions for a paper
 
 A LaTeX project's Lean proofs live under `checks/`, directly or in any

@@ -4,6 +4,7 @@
 import { tmpdir } from 'node:os'
 import { reviewCourseItem, reconcileCourseItem } from './reviewed-course-item.mjs'
 import { inFleetWriterContext } from '../shared/reviewed-writer.mjs'
+import { publicationNeedsApproval } from '../shared/protected-sites.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -109,7 +110,7 @@ export async function runServedPublish(argv) {
   }
   const dryRun = flags.includes('--dry-run')
   const stageOnly = flags.includes('--stage-only')
-  const guarded = !dryRun && !stageOnly && inFleetWriterContext()
+  const guarded = !dryRun && !stageOnly && publicationNeedsApproval(url)
   if (guarded && !canDisplayPushAddress(url)) throw new Error('The push address cannot be reviewed safely')
   const environment = getActiveEnvName() || 'default'
   const readback = process.env.TLDA_COURSE_REVIEW_READBACK

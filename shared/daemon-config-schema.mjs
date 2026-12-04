@@ -216,6 +216,12 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // means no windows (with a warning) rather than a server.yaml that does not
   // load. Absent, or no windows, refuses nothing.
   'quietWindows',
+  // Push URLs of the course sites where an agent's class-publish post waits
+  // for the operator's approval; a post to any other URL goes straight
+  // through. Read and validated only by shared/protected-sites.mjs. Absent, or
+  // a value that does not load, holds every agent post: leaving it out never
+  // makes a site unprotected. An empty list holds nothing.
+  'protectedSites',
 ])
 
 export const PROJECT_DAEMON_OVERRIDE_TOP_LEVEL_KEYS = Object.freeze([

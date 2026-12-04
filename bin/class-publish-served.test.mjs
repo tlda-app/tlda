@@ -167,13 +167,18 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
   git(site, 'remote', 'add', 'live', bare)
   git(site, 'push', '--quiet', '-u', 'live', 'main')
 
+  // Outside a fleet writer context unless a step says otherwise, so a post is
+  // never held for approval just because the suite runs inside an agent.
+  const operatorEnv = Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => !['FLEET_ID', 'FLEET_NAME', 'FLEET_HARNESS', 'FLEET_TMUX_SESSION', 'TMUX'].includes(key)))
+  let runEnv = {}
   const runServed = async (...flags) => {
     try {
       const { stdout, stderr } = await execFileAsync(
         process.execPath,
         [SERVED_SCRIPT, site, 'live', 'refs/heads/main', bare, 'ordinary-sampling-ii-nov17', ...flags],
         {
-          env: { ...process.env, TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'testing', TLDA_TOKEN_READ: 'test-token' },
+          env: { ...operatorEnv, TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'testing', TLDA_TOKEN_READ: 'test-token', ...runEnv },
         },
       )
       return { status: 0, stdout, stderr }
@@ -311,11 +316,43 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
   assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr)
   assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), localCommit, 'remote fast-forwarded to pending publication commit')
 
+  // An agent's post waits for approval only on a protected site. With no
+  // protectedSites setting every agent post is held; a listed push URL is
+  // held; an unlisted one posts straight through. A held post never reaches
+  // the push: here no fleet review service answers, so it stops before it.
+  const serverYaml = join(configDir, 'server.yaml')
+  let revision = 0
+  const agentPost = async () => {
+    deckHtml = deckHtml.replace(/(<h2>Causality in California\?)(?: r\d+)?<\/h2>/, `$1 r${++revision}</h2>`)
+    const remote = git(bare, 'rev-parse', 'refs/heads/main')
+    runEnv = { FLEET_ID: 'fleet:test-agent' }
+    try { return { ...await runServed(), posted: git(bare, 'rev-parse', 'refs/heads/main') !== remote } } finally { runEnv = {} }
+  }
+  rmSync(serverYaml, { force: true })
+  const unset = await agentPost()
+  assert.equal(unset.posted, false, 'no setting holds every agent post: ' + unset.stdout + unset.stderr)
+  assert.notEqual(unset.status, 0)
+  writeFileSync(serverYaml, `protectedSites:\n  - ${bare}\n`)
+  const listed = await agentPost()
+  assert.equal(listed.posted, false, 'a listed push URL is held: ' + listed.stdout + listed.stderr)
+  assert.notEqual(listed.status, 0)
+  writeFileSync(serverYaml, 'protectedSites: not-a-list\n')
+  const broken = await agentPost()
+  assert.equal(broken.posted, false, 'a setting that does not load holds every agent post')
+  assert.match(broken.stderr, /key protectedSites in .*server\.yaml does not load \(.*"protectedSites" must be a list/)
+  writeFileSync(serverYaml, 'protectedSites:\n  - https://example.com/course-owner/course-site.git\n')
+  const unlisted = await agentPost()
+  assert.equal(unlisted.status, 0, unlisted.stdout + unlisted.stderr)
+  assert.equal(unlisted.posted, true, 'an unlisted push URL posts straight through')
+  rmSync(serverYaml)
+  const afterAgentPosts = git(site, 'rev-parse', 'HEAD')
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), afterAgentPosts)
+
   // 4. Counterfactual: non-publication commit or remote-ahead divergence is still refused
   writeFileSync(join(site, 'README.md'), 'manual hack')
   git(site, 'add', 'README.md')
   git(site, 'commit', '--quiet', '-m', 'WIP manual commit')
-  assert.equal(isPendingPublicationAhead(site, localCommit, git(site, 'rev-parse', 'HEAD')), false)
+  assert.equal(isPendingPublicationAhead(site, afterAgentPosts, git(site, 'rev-parse', 'HEAD')), false)
   const refusedArbitrary = await runServed()
   assert.notEqual(refusedArbitrary.status, 0)
   assert.match(refusedArbitrary.stderr, /destination moved/)
