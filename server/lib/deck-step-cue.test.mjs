@@ -421,3 +421,58 @@ test('a cue after display math that has not rendered yet waits for a later sync'
   initStepCues(doc, makeRevealStub())
   assert.equal(cue.parentElement.className, 'katex-html')
 })
+
+test('single-step steps="1" renders no 1/1 position badge and marks satisfied once reached, while multi-step steps="2-3" still cycles with badge', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body><div class="reveal"><div class="slides">
+    <section>
+      <div class="r-stack">
+        <div class="fragment" data-fragment-index="0">Plot step 1</div>
+        <div class="fragment" data-fragment-index="1">Plot step 2</div>
+        <div class="fragment" data-fragment-index="2">Plot step 3</div>
+      </div>
+      <p>Upper plot: <span id="single" class="step-cue" data-steps="1">Draw a sample</span></p>
+      <p>Lower cycle: <span id="multi" class="step-cue" data-steps="2-3">Next view</span></p>
+      <div class="fragment" data-fragment-index="1">Later note</div>
+    </section>
+  </div></div></body></html>`)
+  try {
+    const doc = dom.window.document
+    const slides = []
+    const reveal = {
+      ...makeRevealStub(),
+      getIndices: () => ({ h: 0, v: 0, f: -1 }),
+      slide: (...args) => slides.push(args),
+    }
+    const single = doc.getElementById('single')
+    const multi = doc.getElementById('multi')
+    const frags = Array.from(doc.querySelectorAll('.fragment'))
+
+    initStepCues(doc, reveal)
+    assert.equal(single.querySelector('.step-cue-position'), null, 'steps="1" must not render a 1/1 badge')
+    assert.equal(single.getAttribute('data-cue-step'), '1')
+    assert.equal(single.getAttribute('data-cue-satisfied'), null)
+    assert.ok(multi.querySelector('.step-cue-position'), 'multi-step cue keeps .step-cue-position')
+
+    // Click single-step cue before step 1 is shown: jumps to fragment index 0.
+    single.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    assert.deepEqual(slides, [[0, 0, 0]])
+
+    // Mark step 1 visible -> single-step cue becomes satisfied, still no 1/1 badge.
+    frags[0].classList.add('visible')
+    initStepCues(doc, reveal)
+    assert.equal(single.getAttribute('data-cue-satisfied'), 'true')
+    assert.equal(single.querySelector('.step-cue-position'), null)
+
+    // Clicking satisfied single-step cue is now a no-op.
+    single.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    assert.equal(slides.length, 1)
+
+    // Mark step 2 visible -> multi-step cue shows 1/2 and stays unsatisfied (cycles).
+    frags[1].classList.add('visible')
+    initStepCues(doc, reveal)
+    assert.equal(multi.getAttribute('data-cue-satisfied'), null)
+    assert.equal(multi.querySelector('.step-cue-position').textContent, '1/2')
+  } finally {
+    dom.window.close()
+  }
+})

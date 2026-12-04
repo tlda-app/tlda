@@ -614,19 +614,47 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
   }
 
   // Visible / active .step-cue spans for words-only strip and progression tracking.
+  // Served tlda decks set `.step-cue { width: 0; max-width: 0 }` so cues never
+  // cause line wraps, so allow `r.width === 0` and only require `r.height > 0`.
+  const parseCueStepsAttr = raw => {
+    if (!raw) return []
+    const out = []
+    for (const part of String(raw).split(',')) {
+      const m = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/)
+      if (!m) continue
+      const from = Number(m[1])
+      const to = m[2] ? Number(m[2]) : from
+      for (let n = Math.min(from, to); n <= Math.max(from, to); n++) {
+        if (n >= 1 && !out.includes(n)) out.push(n)
+      }
+    }
+    return out.sort((a, b) => a - b)
+  }
+  const hasFollowingFragment = cueEl => {
+    let cur = cueEl
+    while (cur && cur !== root) {
+      let sib = cur.nextElementSibling
+      while (sib) {
+        if (sib.classList?.contains('fragment') || sib.querySelector?.('.fragment')) return true
+        sib = sib.nextElementSibling
+      }
+      cur = cur.parentElement
+    }
+    return false
+  }
   const stepCues = []
-  const stepCueNodes = Array.from(root.querySelectorAll('.step-cue'))
-  for (const cueEl of stepCueNodes) {
-    if (cueEl.closest('aside.notes, .notes')) continue
+  const stepCueNodes = Array.from(root.querySelectorAll('.step-cue')).filter(el => !el.closest('aside.notes, .notes'))
+  for (let cueIdx = 0; cueIdx < stepCueNodes.length; cueIdx++) {
+    const cueEl = stepCueNodes[cueIdx]
     if (cueEl.closest('.fragment:not(.visible)') || cueEl.closest('.fragment.fade-out.visible')) continue
     if (cueEl.classList.contains('fragment') && (!cueEl.classList.contains('visible') || cueEl.classList.contains('fade-out'))) continue
     const st = window.getComputedStyle(cueEl)
     if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.05) continue
     const r = cueEl.getBoundingClientRect()
-    if (!r || r.width <= 0 || r.height <= 0) continue
+    if (!r || r.height <= 0) continue
     const cueClone = cueEl.cloneNode(true)
-    for (const hidden of cueClone.querySelectorAll('.katex-mathml, mjx-assistive-mml, annotation')) hidden.remove()
-    const cueText = String(cueClone.textContent || '').replace(/\s+/g, ' ').trim()
+    for (const hidden of cueClone.querySelectorAll('.katex-mathml, mjx-assistive-mml, annotation, .step-cue-position')) hidden.remove()
+    const cueText = String(cueClone.textContent || '').replace(/^›\s*/, '').replace(/\s+/g, ' ').trim()
     if (!cueText) continue
     const active = Boolean(
       cueEl.classList.contains('current-fragment') ||
@@ -634,10 +662,18 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
       cueEl.classList.contains('is-active') ||
       cueEl.hasAttribute('data-active')
     )
+    const explicitSteps = parseCueStepsAttr(cueEl.getAttribute('data-steps') || cueEl.getAttribute('steps'))
+    const attrStep = Number(cueEl.getAttribute('data-cue-step') || 0)
+    const cueStep =
+      (Number.isFinite(attrStep) && attrStep >= 1 ? attrStep : null) ||
+      (explicitSteps.length === 1 ? explicitSteps[0] : null) ||
+      (!explicitSteps.length && !hasFollowingFragment(cueEl) ? cueIdx + 1 : null)
     stepCues.push({
       domKey: domPathKey(cueEl),
       text: cueText,
       active,
+      cueStep,
+      cueSteps: explicitSteps.length ? explicitSteps : (cueStep ? [cueStep] : []),
     })
   }
 
@@ -1649,7 +1685,11 @@ function frameCueMap(frame) {
     const text = String(cue.text || '').replace(/\s+/g, ' ').trim()
     if (!text) continue
     const key = cue.domKey ?? text
-    map.set(key, { text, active: Boolean(cue.active) })
+    const cueStep = Number(cue.cueStep) >= 1 ? Number(cue.cueStep) : null
+    const cueSteps = Array.isArray(cue.cueSteps)
+      ? cue.cueSteps.map(Number).filter(n => Number.isFinite(n) && n >= 1)
+      : (cueStep ? [cueStep] : [])
+    map.set(key, { text, active: Boolean(cue.active), cueStep, cueSteps })
   }
   return map
 }
@@ -1699,10 +1739,22 @@ export function analyzeSlideProgression(meta, frames) {
     const prevCues = frameCueMap(prev)
     const currCues = frameCueMap(curr)
     const activatedCues = []
+    const seenActivatedCues = new Set()
+    const recordCue = (k, text) => {
+      if (seenActivatedCues.has(k)) return
+      seenActivatedCues.add(k)
+      activatedCues.push(text)
+    }
     for (const [k, cue] of currCues) {
       const old = prevCues.get(k)
-      if (!old || (!old.active && cue.active) || old.text !== cue.text) {
-        activatedCues.push(cue.text)
+      const targetsThisStep = cue.cueStep === f || cue.cueSteps.includes(f)
+      if (!old || (!old.active && cue.active) || old.text !== cue.text || targetsThisStep) {
+        recordCue(k, cue.text)
+      }
+    }
+    for (const [k, cue] of prevCues) {
+      if (cue.cueStep === f || cue.cueSteps.includes(f)) {
+        recordCue(k, cue.text)
       }
     }
 

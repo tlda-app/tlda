@@ -305,9 +305,20 @@ export function syncStepCues(root) {
   var cues = scope.querySelectorAll('.step-cue')
   for (var i = 0; i < cues.length; i++) {
     var cue = cues[i]
-    // A cycling cue stays on its slide to be clicked again, even past its end.
-    var assoc = stepCueSteps(cue) ? null : findAssociatedFragment(cue)
-    var satisfied = !!(assoc && assoc.classList && typeof assoc.classList.contains === 'function' && assoc.classList.contains('visible'))
+    // Multi-step cycling cues stay clickable past their end; a single-step
+    // explicit `steps="1"` cue is a targeted one-shot cue and marks satisfied
+    // once its target step has been reached.
+    var steps = stepCueSteps(cue)
+    var satisfied = false
+    if (steps) {
+      var target = stepCueTarget(cue)
+      if (target && target.count === 1) {
+        satisfied = target.position >= 1
+      }
+    } else {
+      var assoc = findAssociatedFragment(cue)
+      satisfied = !!(assoc && assoc.classList && typeof assoc.classList.contains === 'function' && assoc.classList.contains('visible'))
+    }
     if (satisfied) {
       cue.setAttribute('data-cue-satisfied', 'true')
     } else if (typeof cue.removeAttribute === 'function') {
@@ -375,8 +386,9 @@ export function initStepCues(root, reveal) {
         cue.setAttribute('data-cue-step', String(target.step))
         cue.setAttribute('data-cue-fragment', String(target.fragment))
       }
-      // A cycling cue says where it is in its run: "2/3" once it has started.
-      if (target && target.count) {
+      // A multi-step cycling cue says where it is in its run: "2/3" once it has started.
+      // Single-step `steps="1"` cues do not render a "1/1" position badge.
+      if (target && target.count > 1) {
         var labelEl = typeof cue.querySelector === 'function' ? cue.querySelector('.step-cue-label') : null
         if (labelEl && doc && typeof doc.createElement === 'function') {
           var pos = labelEl.querySelector('.step-cue-position')

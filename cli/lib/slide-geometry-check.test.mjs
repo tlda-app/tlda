@@ -676,4 +676,69 @@ describe('words-only strip and per-click progression checks', () => {
       fs.rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  it('measures zero-width served .step-cue spans and treats Frame-1 jump cues as cueing their target step in Chromium', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-zero-width-cue-'))
+    try {
+      const svgA = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="#2c5aa0"/></svg>')
+      const svgB = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="#c0392b"/></svg>')
+      const htmlPath = path.join(tmp, 'cued.html')
+      fs.writeFileSync(htmlPath, `<!doctype html><html><head><style>
+        html, body { margin: 0; padding: 0; background: #fff; font-family: system-ui, sans-serif; }
+        .reveal { width: 1280px; height: 720px; position: relative; }
+        .slides > section { width: 1280px; height: 720px; position: relative; display: none; padding: 24px; box-sizing: border-box; }
+        .slides > section.present { display: block; }
+        .r-stack { position: relative; height: 220px; }
+        .r-stack > * { position: absolute; left: 0; top: 0; }
+        .fragment { opacity: 0; visibility: hidden; }
+        .fragment.visible { opacity: 1; visibility: visible; }
+        .fragment.fade-out { opacity: 1; visibility: visible; }
+        .fragment.fade-out.visible { opacity: 0; visibility: hidden; }
+        .step-cue { display: inline-block; width: 0; max-width: 0; overflow: visible; white-space: nowrap; }
+      </style></head><body>
+      <div class="reveal"><div class="slides">
+        <section id="cued-slide" class="slide level2 present">
+          <h2>Cued Plot Swap</h2>
+          <div class="r-stack">
+            <img class="fragment fade-out" data-fragment-index="0" src="${svgA}" width="400" height="200">
+            <img class="fragment" data-fragment-index="0" src="${svgB}" width="400" height="200">
+          </div>
+          <div class="fragment fade-out" data-fragment-index="0"><span class="math display">E[Y] = 1</span></div>
+          <div class="fragment" data-fragment-index="0"><span class="math display">E[Y|X] = 2</span></div>
+          <p>Static intro. <span class="step-cue" data-cue-step="1"><span class="step-cue-label">› Draw a sample</span></span></p>
+        </section>
+        <section id="uncued-slide" class="slide level2">
+          <h2>Uncued Plot Swap</h2>
+          <div class="r-stack">
+            <img class="fragment fade-out" data-fragment-index="0" src="${svgA}" width="400" height="200">
+            <img class="fragment" data-fragment-index="0" src="${svgB}" width="400" height="200">
+          </div>
+          <div class="fragment fade-out" data-fragment-index="0"><span class="math display">E[Y] = 1</span></div>
+          <div class="fragment" data-fragment-index="0"><span class="math display">E[Y|X] = 2</span></div>
+          <p>Static intro without any cue.</p>
+        </section>
+      </div></div>
+      </body></html>`, 'utf8')
+
+      const result = await checkSlideGeometry(htmlPath)
+      const cuedProg = result.progression.find(p => p.slideId === 'cued-slide')
+      const uncuedProg = result.progression.find(p => p.slideId === 'uncued-slide')
+      assert.ok(cuedProg && uncuedProg)
+      assert.equal(cuedProg.steps[0].deltaPic, true)
+      assert.equal(cuedProg.steps[0].deltaMath, true)
+      assert.equal(cuedProg.steps[0].deltaWords, true, 'zero-width Frame-1 .step-cue must count as cueing step 1')
+      assert.deepEqual(cuedProg.steps[0].activatedCues, ['Draw a sample'])
+      assert.equal(cuedProg.steps[0].silentVisualMathSwap, false)
+
+      assert.equal(uncuedProg.steps[0].deltaPic, true)
+      assert.equal(uncuedProg.steps[0].deltaMath, true)
+      assert.equal(uncuedProg.steps[0].deltaWords, false)
+      assert.equal(uncuedProg.steps[0].silentVisualMathSwap, true)
+      const swapIssues = result.issues.filter(i => i.rule === 'silent-visual-math-swap')
+      assert.equal(swapIssues.length, 1)
+      assert.equal(swapIssues[0].slideId, 'uncued-slide')
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })
