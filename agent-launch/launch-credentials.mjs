@@ -28,8 +28,9 @@ export function codexHomeFor(config = {}, env = process.env, home = os.homedir()
  * lane (resolveClaudeCenterLaunch), so a config with no lane has none here.
  * A malformed declaration is reported, not guessed around.
  */
-export function claudeAccountTokens(config = {}, home = os.homedir()) {
-  if (!config?.agentConfigDir) return { accounts: [] }
+export function claudeAccountTokens(config = {}, home = os.homedir(), { includeWithoutLane = false } = {}) {
+  if (!includeWithoutLane && !config?.agentConfigDir) return { accounts: [] }
+  if (!config?.accounts?.claude) return { accounts: [] }
   try {
     return { accounts: claudeAccounts({ accounts: config.accounts, home }).values.map(({ name, token }) => ({ name, token })) }
   } catch (error) {

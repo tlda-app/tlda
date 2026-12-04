@@ -10,8 +10,13 @@ import { readClaudeCenter } from './claude-center.mjs'
 import { collectSeatUsage, createSeatUsageCache } from './provider-usage.mjs'
 
 // Seat usage is asked of each provider, so it is cached in this daemon's
-// memory rather than fetched on every probe.
-const seatUsage = createSeatUsageCache()
+// memory rather than fetched on every probe, and sanitized last-good readings
+// (no credentials) are persisted so restarts do not blank flaky providers.
+const DEFAULT_USAGE_CACHE_PATH = path.join(
+  process.env.TLDA_CONFIG_DIR || path.join(os.homedir(), '.config', 'tlda'),
+  'seat-usage-cache.json',
+)
+const seatUsage = createSeatUsageCache({ persistPath: DEFAULT_USAGE_CACHE_PATH })
 
 const execFileP = promisify(execFile)
 const DEFAULT_TIMEOUT_MS = 2500
@@ -137,6 +142,9 @@ function modelRows(kind, config, { cursorAvailable = true } = {}) {
       level: model.level,
       description: model.description,
       tags: model.tags,
+      ...(model.aliasOf ? { aliasOf: model.aliasOf } : {}),
+      ...(model.aliasedBy ? { aliasedBy: model.aliasedBy } : {}),
+      ...(model.pinned ? { pinned: true } : {}),
       options: model.options || {},
     }))
 }
@@ -263,15 +271,26 @@ export async function probeSpawnAvailability({ cwd = null, env = process.env, no
     },
   }
   if (usage) {
-    const seats = await (deps.usageCache || seatUsage)(() => (deps.collectSeatUsage || collectSeatUsage)({
-      config, env, museConfigHome, musePath,
+    const seats = await (deps.usageCache || seatUsage)((previousByKey) => (deps.collectSeatUsage || collectSeatUsage)({
+      config, env, museConfigHome, musePath, agyPath, previousByKey,
       installed: { claude: !!claudePath, codex: !!codexPath, agy: !!agyPath, muse: !!musePath },
       deps: { run: runner.run },
     }), { waitMs: usageWaitMs })
     // No reading yet (the refresh is still running): no usage on this reply.
     const of = (harness, account = null) => seats?.find(s => s.harness === harness && (s.account || null) === account) || null
     for (const kind of ['codex', 'agy', 'muse']) if (of(kind)) harnesses[kind].usage = of(kind)
-    if (of('claude')) harnesses.claude.usage = of('claude')
+    // Non-Gemini models on agy (e.g. opus-agy -> claude-opus-5-5) bill against
+    // agy's 3p ("Claude and GPT models") quota group rather than gemini-*.
+    const agy3p = of('agy', '3p')
+    if (agy3p) {
+      harnesses.agy.models = harnesses.agy.models.map(model => (
+        !/^gemini/i.test(String(model.id || '')) ? { ...model, usage: agy3p } : model
+      ))
+    }
+    // When a lane selects a default Claude account (e.g. team), a bare Claude
+    // mint bills to that account rather than the Keychain login in place.
+    const defaultClaudeUsage = harnesses.claude.defaultAccount ? of('claude', harnesses.claude.defaultAccount) : null
+    if (defaultClaudeUsage || of('claude')) harnesses.claude.usage = defaultClaudeUsage || of('claude')
     harnesses.claude.accounts = harnesses.claude.accounts.map(account => (of('claude', account.name) ? { ...account, usage: of('claude', account.name) } : account))
   }
   return {

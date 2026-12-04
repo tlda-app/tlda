@@ -1,14 +1,15 @@
 // Remaining allowance per seat a launch on this machine can use, read from each
 // provider with the login the launch itself would use (launch-credentials.mjs).
 //
-// Ported from todd's provider-usage collectors, with two differences: the
-// logins are found by the launch's rules rather than by paths chosen for one
-// install, and nothing here spends quota (todd's 1-token /v1/messages fallback
-// for setup-token Claude logins is left out, so such a login reports unknown).
+// Ported from todd's provider-usage collectors, with logins found by the
+// launch's rules rather than paths chosen for one install. Setup-token Claude
+// logins (which lack user:profile scope for /api/oauth/usage) fall back to
+// Claude Code's own 1-token Haiku /v1/messages?beta=true header probe,
+// throttled to once per claudeProbeMinIntervalMs (5 minutes) per seat.
 //
-// Read-only: a token is read where it already is and never refreshed. Every
-// failure is `unknown` with a fixed reason; a provider's own response text and
-// a credential never leave this module. The endpoints are undocumented and may
+// A token is read where it already is and never refreshed. Every failure is
+// `unknown` with a fixed reason; a provider's own response text and a
+// credential never leave this module. The endpoints are undocumented and may
 // change, which is one more reason a failure must read as unknown, not as a
 // number.
 import fs from 'node:fs'
@@ -23,8 +24,13 @@ const DEFAULT_TIMEOUT_MS = 5_000
 const MUSE_USAGE_TIMEOUT_MS = 20_000
 const MUSE_NO_USAGE_REASON = "Muse's server sent no usage data this time"
 const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1'
+const CLAUDE_MESSAGES_QUOTA_URL = 'https://api.anthropic.com/v1/messages?beta=true'
+const CLAUDE_QUOTA_PROBE_MODEL = 'claude-haiku-4-5-20251001'
+const CLAUDE_PROBE_SOURCE = 'api.anthropic.com v1/messages headers'
+const DEFAULT_CLAUDE_PROBE_INTERVAL_MS = 5 * 60_000
 const CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
 const AGY_USAGE_URL = 'https://aicode.googleapis.com/v1alpha:fetchQuotaStatus'
+const AGY_USAGE_TIMEOUT_MS = 15_000
 const AGY_KEYRING_REASON = 'logged in via Keychain; usage unknown'
 // The Keychain service agy's keyring login lives under (measured on the
 // Mini: the `gemini` generic-password item's modification tracks agy's
@@ -39,16 +45,57 @@ function seat(base, { windows = [], limitReached = false, plan = null, now }) {
 }
 const unknown = (base, reason, now) => ({ ...base, status: 'unknown', reason, observedAt: now })
 
-async function fetchJson(ctx, url, headers) {
+async function fetchJson(ctx, url, headers, { method = 'GET', body } = {}) {
   let res
   try {
-    res = await ctx.fetchFn(url, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(ctx.timeoutMs) })
+    res = await ctx.fetchFn(url, {
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(ctx.timeoutMs),
+    })
   } catch (e) {
-    return { ok: false, status: 0, timedOut: e?.name === 'TimeoutError' }
+    return { ok: false, status: 0, timedOut: e?.name === 'TimeoutError', headers: null, json: null }
   }
   let json = null
   try { json = JSON.parse(await res.text()) } catch { json = null }
-  return { ok: !!res.ok, status: res.status || 0, json }
+  return { ok: !!res.ok, status: res.status || 0, headers: res.headers || null, json }
+}
+
+function headerValue(headers, name) {
+  if (!headers) return null
+  if (typeof headers.get === 'function') return headers.get(name)
+  const lower = name.toLowerCase()
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return Array.isArray(v) ? v[0] : v
+  }
+  return null
+}
+
+function claudeRateLimitWindows(headers) {
+  if (!headers) return []
+  const defs = [
+    ['5h', '5h'],
+    ['weekly', '7d'],
+    ['weekly opus', '7d_opus'],
+    ['weekly sonnet', '7d_sonnet'],
+  ]
+  const windows = []
+  for (const [name, key] of defs) {
+    const rawUtil = headerValue(headers, `anthropic-ratelimit-unified-${key}-utilization`)
+    if (rawUtil == null || rawUtil === '') continue
+    const util = Number(rawUtil)
+    if (!Number.isFinite(util)) continue
+    const rawReset = headerValue(headers, `anthropic-ratelimit-unified-${key}-reset`)
+    const resetSec = rawReset != null && rawReset !== '' ? Number(rawReset) : NaN
+    windows.push({
+      name,
+      usedPercent: Math.round(util * 100),
+      resetsAtMs: Number.isFinite(resetSec) && resetSec > 0 ? resetSec * 1000 : null,
+    })
+  }
+  return windows
 }
 
 function httpReason(res) {
@@ -83,12 +130,60 @@ const EXPIRED = Symbol('expired login')
 async function claudeSeat(ctx, base, token) {
   if (token === EXPIRED) return unknown(base, 'login expired (Claude Code refreshes it when it next runs)', ctx.now)
   if (!token) return unknown(base, 'no Claude login found where a launch reads it', ctx.now)
+  const version = nonEmpty(ctx.env?.CLAUDE_CLI_VERSION) || '2.1.311'
+  const userAgent = `claude-cli/${version} (external, cli)`
   const res = await fetchJson(ctx, CLAUDE_USAGE_URL, {
-    Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', 'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+    'anthropic-beta': 'oauth-2025-04-20',
+    'Content-Type': 'application/json',
+    'User-Agent': userAgent,
   })
-  if (!res.ok) return unknown(base, httpReason(res), ctx.now)
-  const windows = claudeWindows(res.json || {})
-  return windows.length ? seat(base, { windows, now: ctx.now }) : unknown(base, 'unrecognized usage response', ctx.now)
+  if (res.ok) {
+    const windows = claudeWindows(res.json || {})
+    return windows.length ? seat(base, { windows, now: ctx.now }) : unknown(base, 'unrecognized usage response', ctx.now)
+  }
+  const directHeaderWindows = claudeRateLimitWindows(res.headers)
+  if (directHeaderWindows.length) {
+    const limitReached = headerValue(res.headers, 'anthropic-ratelimit-unified-status') === 'rejected'
+      || directHeaderWindows.some(w => w.usedPercent >= 100)
+    return seat(base, { windows: directHeaderWindows, limitReached, now: ctx.now })
+  }
+  if (res.status === 403 || res.status === 429) {
+    // Setup-token logins carry user:inference only (no user:profile), so
+    // /api/oauth/usage rejects with 403. Reuse a recent Haiku header probe
+    // within claudeProbeMinIntervalMs so 60s cache ticks do not re-probe.
+    const prev = ctx.previousByKey?.get(seatKey(base))
+    if (
+      prev
+      && prev.source === CLAUDE_PROBE_SOURCE
+      && Number.isFinite(prev.observedAt)
+      && ctx.now - prev.observedAt < ctx.claudeProbeMinIntervalMs
+    ) {
+      return prev
+    }
+    const probeRes = await fetchJson(ctx, CLAUDE_MESSAGES_QUOTA_URL, {
+      Authorization: `Bearer ${token}`,
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'oauth-2025-04-20',
+      'Content-Type': 'application/json',
+      'User-Agent': userAgent,
+    }, {
+      method: 'POST',
+      body: JSON.stringify({
+        model: CLAUDE_QUOTA_PROBE_MODEL,
+        max_tokens: 1,
+        messages: [{ role: 'user', content: 'quota' }],
+      }),
+    })
+    const probeWindows = claudeRateLimitWindows(probeRes.headers)
+    if (probeWindows.length) {
+      const limitReached = headerValue(probeRes.headers, 'anthropic-ratelimit-unified-status') === 'rejected'
+        || probeRes.status === 429
+        || probeWindows.some(w => w.usedPercent >= 100)
+      return seat({ ...base, source: CLAUDE_PROBE_SOURCE }, { windows: probeWindows, limitReached, now: ctx.now })
+    }
+  }
+  return unknown(base, httpReason(res), ctx.now)
 }
 
 // The login a Claude launch uses when it selects no account: Claude Code's own,
@@ -132,25 +227,71 @@ async function codexSeat(ctx) {
 }
 
 function agyWindow(name, b) {
-  if (!b || !Number.isFinite(b.remainingFraction)) return null
-  const resets = typeof b.resetTime === 'string' ? Date.parse(b.resetTime) : NaN
-  return { name, usedPercent: Math.round((1 - Math.max(0, Math.min(1, b.remainingFraction))) * 100), resetsAtMs: Number.isFinite(resets) ? resets : null }
+  if (!b) return null
+  const frac = Number.isFinite(b.remainingFraction)
+    ? b.remainingFraction
+    : (Number.isFinite(b.remaining_fraction) ? b.remaining_fraction : NaN)
+  if (!Number.isFinite(frac)) return null
+  const resetStr = typeof b.resetTime === 'string' ? b.resetTime : (typeof b.reset_time === 'string' ? b.reset_time : '')
+  const resets = resetStr ? Date.parse(resetStr) : NaN
+  return { name, usedPercent: Math.round((1 - Math.max(0, Math.min(1, frac))) * 100), resetsAtMs: Number.isFinite(resets) ? resets : null }
+}
+
+function agyBucketId(b) {
+  return String(b?.bucketId || b?.id || '')
+}
+
+function agyGroupName(g) {
+  return String(g?.displayName || g?.name || '')
+}
+
+function agyGroupWindows(group, prefix) {
+  const buckets = Array.isArray(group?.buckets) ? group.buckets : []
+  const match = (win) => buckets.find(b => agyBucketId(b) === `${prefix}-${win}` || b?.refreshWindowLabel === win || b?.window === win)
+  return [
+    agyWindow('5h', match('5h')),
+    agyWindow('weekly', match('weekly')),
+  ].filter(Boolean)
+}
+
+function agyGroupsOf(j) {
+  if (Array.isArray(j?.command?.data?.groups)) return j.command.data.groups
+  if (Array.isArray(j?.quotaSummary?.groups)) return j.quotaSummary.groups
+  if (Array.isArray(j?.groups)) return j.groups
+  return []
 }
 
 function agyWindows(j) {
-  const groups = Array.isArray(j?.quotaSummary?.groups) ? j.quotaSummary.groups : []
-  const group = groups.find(g => /gemini/i.test(String(g?.displayName || '')))
-    || groups.find(g => Array.isArray(g?.buckets) && g.buckets.some(b => /^gemini-/i.test(String(b?.bucketId || ''))))
+  const groups = agyGroupsOf(j)
+  const group = groups.find(g => /gemini/i.test(agyGroupName(g)))
+    || groups.find(g => Array.isArray(g?.buckets) && g.buckets.some(b => /^gemini-/i.test(agyBucketId(b))))
     || groups[0]
-  const buckets = Array.isArray(group?.buckets) ? group.buckets : []
-  const windows = [
-    agyWindow('5h', buckets.find(b => b?.bucketId === 'gemini-5h' || b?.refreshWindowLabel === '5h' || b?.window === '5h')),
-    agyWindow('weekly', buckets.find(b => b?.bucketId === 'gemini-weekly' || b?.refreshWindowLabel === 'weekly' || b?.window === 'weekly')),
-  ].filter(Boolean)
+  const windows = agyGroupWindows(group, 'gemini')
   if (windows.length) return windows
-  const model = (Array.isArray(j?.buckets) ? j.buckets : []).find(b => /^gemini-/i.test(String(b?.model?.modelId || b?.modelId || '')) && Number.isFinite(b?.remainingFraction))
+  const model = (Array.isArray(j?.buckets) ? j.buckets : []).find(b => /^gemini-/i.test(String(b?.model?.modelId || b?.modelId || '')) && (Number.isFinite(b?.remainingFraction) || Number.isFinite(b?.remaining_fraction)))
   const fallback = agyWindow('window', model)
   return fallback ? [fallback] : []
+}
+
+function agyThirdPartyWindows(j) {
+  const groups = agyGroupsOf(j)
+  const group = groups.find(g => Array.isArray(g?.buckets) && g.buckets.some(b => /^3p-/i.test(agyBucketId(b))))
+    || groups.find(g => /claude|gpt|third/i.test(agyGroupName(g)))
+  if (!group) return []
+  return agyGroupWindows(group, '3p')
+}
+
+function agySeatsFromPayload(payload, source, now) {
+  const base = { harness: 'agy', label: 'agy (Gemini)', source }
+  const windows = agyWindows(payload)
+  const geminiSeat = windows.length ? seat(base, { windows, now }) : unknown(base, 'unrecognized usage response', now)
+  const thirdPartyWindows = agyThirdPartyWindows(payload)
+  if (!thirdPartyWindows.length) return geminiSeat
+  const thirdPartySeat = seat(
+    { harness: 'agy', account: '3p', label: 'agy (Claude/GPT)', source },
+    { windows: thirdPartyWindows, now },
+  )
+  return [geminiSeat, thirdPartySeat]
 }
 
 // agy 1.5.20+ keeps its login in the macOS Keychain (its log: "ChainedAuth:
@@ -170,7 +311,25 @@ async function agyKeyringLoginPresent(ctx) {
   } catch { return false }
 }
 
+async function agyCliUsage(ctx) {
+  if (typeof ctx.run !== 'function') return null
+  const r = await ctx.run(ctx.agyPath || 'agy', ['usage', '--json'], { timeoutMs: ctx.agyTimeoutMs || AGY_USAGE_TIMEOUT_MS, env: ctx.env })
+  if (!r?.ok) return null
+  let parsed = null
+  for (const line of String(r.stdout || '').trim().split('\n').reverse()) {
+    try { parsed = JSON.parse(line.trim()); break } catch { /* skip non-JSON prefix lines */ }
+  }
+  if (!parsed || !agyGroupsOf(parsed).length) return null
+  return agySeatsFromPayload(parsed, 'agy usage --json', ctx.now)
+}
+
 async function agySeat(ctx) {
+  // Primary path: `agy usage --json` reads Keychain-backed logins natively
+  // (works on both Mini and Air without touching any credential file) and
+  // returns accurate Gemini 4 + 3p (Claude/GPT) buckets.
+  const cliResult = await agyCliUsage(ctx)
+  if (cliResult) return cliResult
+
   const base = { harness: 'agy', label: 'agy (Gemini)', source: 'aicode.googleapis.com fetchQuotaStatus' }
   const noFileLogin = async () => unknown(base,
     await agyKeyringLoginPresent(ctx) ? AGY_KEYRING_REASON : 'no agy login found where a launch reads it', ctx.now)
@@ -185,8 +344,7 @@ async function agySeat(ctx) {
   if (Number.isFinite(expiry) && ctx.now >= expiry) return unknown(base, 'login expired', ctx.now)
   const res = await fetchJson(ctx, AGY_USAGE_URL, { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' })
   if (!res.ok) return unknown(base, httpReason(res), ctx.now)
-  const windows = agyWindows(res.json || {})
-  return windows.length ? seat(base, { windows, now: ctx.now }) : unknown(base, 'unrecognized usage response', ctx.now)
+  return agySeatsFromPayload(res.json || {}, base.source, ctx.now)
 }
 
 async function museSeat(ctx) {
@@ -231,9 +389,9 @@ async function museSeat(ctx) {
  * binary is installed (`installed`, by harness kind). One entry per declared
  * Claude account plus the Claude login a launch uses when it selects none.
  */
-export async function collectSeatUsage({ config = {}, installed = {}, env = process.env, home = os.homedir(), museConfigHome = null, musePath = null, deps = {} } = {}) {
+export async function collectSeatUsage({ config = {}, installed = {}, env = process.env, home = os.homedir(), museConfigHome = null, musePath = null, agyPath = null, previousByKey = null, claudeProbeMinIntervalMs = DEFAULT_CLAUDE_PROBE_INTERVAL_MS, deps = {} } = {}) {
   const ctx = {
-    config, env, home, museConfigHome, musePath,
+    config, env, home, museConfigHome, musePath, agyPath, previousByKey, claudeProbeMinIntervalMs,
     run: deps.run,
     fetchFn: deps.fetchFn || globalThis.fetch,
     readFile: deps.readFile || (file => fs.readFileSync(file, 'utf8')),
@@ -243,7 +401,9 @@ export async function collectSeatUsage({ config = {}, installed = {}, env = proc
   const jobs = []
   if (installed.claude) {
     jobs.push(claudeDefaultToken(ctx).then(token => claudeSeat(ctx, { harness: 'claude', account: null, label: 'Claude (login in place)', source: 'api.anthropic.com oauth/usage' }, token)))
-    for (const { name, token } of claudeAccountTokens(config, home).accounts) {
+    // Collect every configured Claude account even when the probe has no
+    // project cwd, so the shared daemon cache never drops lane seats.
+    for (const { name, token } of claudeAccountTokens(config, home, { includeWithoutLane: true }).accounts) {
       let held = null
       try { held = nonEmpty(String(ctx.readFile(token)).trim()) } catch { held = null }
       jobs.push(claudeSeat(ctx, { harness: 'claude', account: name, label: `Claude ${name}`, source: 'api.anthropic.com oauth/usage' }, held))
@@ -253,16 +413,74 @@ export async function collectSeatUsage({ config = {}, installed = {}, env = proc
   if (installed.agy) jobs.push(agySeat(ctx))
   if (installed.muse && typeof ctx.run === 'function') jobs.push(museSeat(ctx))
   const settled = await Promise.allSettled(jobs)
-  return settled.map(result => (result.status === 'fulfilled' ? result.value : { status: 'unknown', reason: 'usage check failed', observedAt: ctx.now }))
+  const seats = []
+  for (const result of settled) {
+    if (result.status !== 'fulfilled') {
+      seats.push({ status: 'unknown', reason: 'usage check failed', observedAt: ctx.now })
+    } else if (Array.isArray(result.value)) {
+      seats.push(...result.value)
+    } else {
+      seats.push(result.value)
+    }
+  }
+  return seats
 }
 
 const seatKey = s => `${s.harness}:${s.account || ''}`
 
+function sanitizePersistedSeat(s) {
+  if (!s || typeof s !== 'object') return null
+  if (s.status !== 'ok' && s.status !== 'exhausted') return null
+  if (typeof s.harness !== 'string' || !s.harness || !Number.isFinite(s.observedAt)) return null
+  const windows = Array.isArray(s.windows)
+    ? s.windows
+        .filter(w => w && typeof w.name === 'string' && Number.isFinite(w.usedPercent))
+        .map(w => ({ name: w.name, usedPercent: w.usedPercent, resetsAtMs: Number.isFinite(w.resetsAtMs) ? w.resetsAtMs : null }))
+    : []
+  return {
+    harness: s.harness,
+    ...(s.account ? { account: String(s.account) } : { account: null }),
+    ...(typeof s.label === 'string' ? { label: s.label } : {}),
+    ...(typeof s.source === 'string' ? { source: s.source } : {}),
+    status: s.status,
+    windows,
+    ...(typeof s.plan === 'string' ? { plan: s.plan } : {}),
+    observedAt: s.observedAt,
+  }
+}
+
+function loadPersistedLastGood(persistPath) {
+  const map = new Map()
+  if (!persistPath) return map
+  try {
+    const raw = JSON.parse(fs.readFileSync(persistPath, 'utf8'))
+    const entries = Array.isArray(raw?.seats) ? raw.seats : []
+    for (const entry of entries) {
+      const clean = sanitizePersistedSeat(entry)
+      if (clean) map.set(seatKey(clean), clean)
+    }
+  } catch { /* missing or corrupt cache starts clean */ }
+  return map
+}
+
+function savePersistedLastGood(persistPath, lastGood) {
+  if (!persistPath) return
+  try {
+    const seats = [...lastGood.values()].map(sanitizePersistedSeat).filter(Boolean)
+    const dir = path.dirname(persistPath)
+    fs.mkdirSync(dir, { recursive: true })
+    const tmp = `${persistPath}.tmp-${process.pid}-${Date.now()}`
+    fs.writeFileSync(tmp, JSON.stringify({ schema: 1, seats }, null, 2) + '\n', { mode: 0o600 })
+    fs.renameSync(tmp, persistPath)
+  } catch { /* persistence failure is non-fatal */ }
+}
+
 /**
  * One collection shared by concurrent callers, a recent result reused for
- * `ttlMs`, and a seat whose live check was rate-limited answered from its last
- * good reading within `staleOnRateLimitMs`, marked with when that was.
- * In memory only: a daemon restart starts empty.
+ * `ttlMs`, and a seat whose live check was rate-limited or returned no data
+ * answered from its last good reading within `staleOnRateLimitMs`, marked
+ * with when that was. When `persistPath` is set, sanitized last-good readings
+ * (never credentials) survive daemon restarts.
  */
 //
 // NEVER A WAIT ON THE PROBE unless the caller asks for one. A reading is
@@ -270,20 +488,30 @@ const seatKey = s => `${s.harness}:${s.account || ''}`
 // background. `waitMs` bounds how long a caller with no reading at all will
 // wait for that refresh (the Mint UI and the CLI, briefly); 0 never waits (a
 // mint). `peek()` reads what is held without starting anything.
-export function createSeatUsageCache({ ttlMs = 60_000, staleOnRateLimitMs = 30 * 60_000, now = Date.now } = {}) {
+export function createSeatUsageCache({ ttlMs = 60_000, staleOnRateLimitMs = 6 * 60 * 60_000, persistPath = null, now = Date.now } = {}) {
   let cached = null
   let inFlight = null
-  const lastGood = new Map()
+  const lastGood = loadPersistedLastGood(persistPath)
   function refresh(collect) {
     inFlight = (async () => {
       try {
-        const seats = (await collect()).map(s => {
-          if (s.status === 'ok' || s.status === 'exhausted') { lastGood.set(seatKey(s), s); return s }
-          // A provider that declined this one check (rate-limited, or Muse's
-          // server sending no data) is answered from the last good reading.
-          const prev = (/HTTP 429/.test(s.reason || '') || s.reason === MUSE_NO_USAGE_REASON) && lastGood.get(seatKey(s))
+        let updatedLastGood = false
+        const seats = (await collect(lastGood)).map(s => {
+          if (s.status === 'ok' || s.status === 'exhausted') {
+            const key = seatKey(s)
+            const prev = lastGood.get(key)
+            if (!prev || prev.observedAt !== s.observedAt) updatedLastGood = true
+            lastGood.set(key, s)
+            return s
+          }
+          // A provider that declined this one check (rate-limited, Muse's
+          // server sending no data, or transient timeout) is answered from the
+          // last good reading (seatUsageSummary drops windows past reset).
+          const transient = /HTTP 429|timed out/.test(s.reason || '') || s.reason === MUSE_NO_USAGE_REASON
+          const prev = transient && lastGood.get(seatKey(s))
           return prev && now() - prev.observedAt <= staleOnRateLimitMs ? { ...prev, stale: true } : s
         })
+        if (updatedLastGood) savePersistedLastGood(persistPath, lastGood)
         cached = { at: now(), value: seats }
         return seats
       } catch {
