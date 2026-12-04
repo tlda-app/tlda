@@ -408,9 +408,7 @@ the actual admitted reader journey remains a separate surface check.
 
 The root `tsconfig.json` is a solution file with `"files": []` and only
 `references`, so `npx tsc --noEmit` checks nothing and exits 0. The build gate is
-`npm run build` (`tsc -b && vite build`); to check only the types use
-`npx tsc -p tsconfig.app.json --noEmit`. That project includes `src/` only, so
-code under `server/`, `bin/` or `tests/` is not covered by it.
-
-The frozen release-candidate interval is defined in
-[Frozen release candidate](release-candidate.md).
+`npm run build` (`tsc -b && vite build && node scripts/precompress-dist.mjs`);
+to check only the types use `npx tsc -p tsconfig.app.json --noEmit`. That
+project includes `src/` only, so code under `server/`, `bin/` or `tests/` is
+not covered by it.

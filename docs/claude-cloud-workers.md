@@ -428,10 +428,12 @@ connection. These pieces give a session the tlda tools over the tailnet:
   named by that session's cloud machine (`appSurfaceDaemon` below), which reads
   `~/.tlda/configs-team/app/claude-surface.tar.gz` on its own machine.
 - `scripts/claude-cloud-worker/setup.sh`, run from the environment's setup
-  script. It installs the hook into user settings and registers the bridge at
-  user scope, pointed at the tailnet proxy rather than the sandbox's egress
-  proxy. It writes no secret; the bridge inherits the binding from the
-  environment's secrets. Nothing is added to the repository's own settings.
+  script. It installs the hooks into user settings and registers
+  `scripts/claude-cloud-worker/join.mjs` as the `tlda` MCP server at both user
+  and local scope (`--scope user` and `--scope local`), pointed at the tailnet
+  proxy rather than the sandbox's egress proxy. It writes no secret; `join.mjs`
+  inherits `TLDA_CLOUD_MACHINE` and the tailnet/server variables from the
+  environment's secrets.
 - `scripts/claude-cloud-worker/toolchain.sh`, run by `setup.sh` before its npm
   step, installs the document toolchain so a worker builds what the server
   image builds. The lists follow `Dockerfile.live`, with the Ubuntu 24.04
@@ -527,10 +529,14 @@ token and the tailnet enrollment before starting.
    the field at fault.
 5. **Cloud environment.** In the worker session's environment, set the secrets
    `TS_AUTHKEY` (reusable, preferably ephemeral), `TLDA_FLEET_SERVER` (the
-   server's HTTPS tailnet origin), `TLDA_HOSTED_RECIPIENT` (the minted id) and
-   `TLDA_HOSTED_TOKEN`, and add `bash scripts/claude-cloud-worker/setup.sh` to
-   its setup script. Whether changed secrets reach an already-running session
-   is not documented; a session started after the change receives them.
+   server's HTTPS tailnet origin), and `TLDA_CLOUD_MACHINE` (the configured
+   cloud machine name), and add `bash scripts/claude-cloud-worker/setup.sh` to
+   its setup script. `setup.sh` registers `scripts/claude-cloud-worker/join.mjs`
+   (which requires `TLDA_CLOUD_MACHINE`); legacy `TLDA_HOSTED_RECIPIENT` /
+   `TLDA_HOSTED_TOKEN` bindings are no longer wired by `setup.sh` and should be
+   migrated with `scripts/claude-cloud-worker/migrate-hosted-bindings.mjs`.
+   Whether changed secrets reach an already-running session is not documented; a
+   session started after the change receives them.
 6. **Connection.** In the worker session, the SessionStart hook's status line
    reports the tailnet and the server's health, and `/mcp` lists `tlda` as
    connected. The first connection claims the minted shell. Check a wrong

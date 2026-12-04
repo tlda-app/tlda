@@ -1,7 +1,8 @@
 # Documentation map
 
-This directory contains the public user and operator documentation included in
-the release archive.
+This directory contains the user, operator, and developer reference
+documentation for tlda. Release archives omit internal operator runbooks and
+contributor architecture notes (see `.github/workflows/release.yml`).
 
 ## User documentation
 
@@ -9,7 +10,8 @@ the release archive.
 - [Using tlda](using-tlda.md) — canonical user behavior: project linking and history,
   identity, editing part of a LaTeX display, Markdown, search, agents, permissions,
   and local configuration
-- [Hosting tlda](hosting.md) — serving privately and deploying
+- [Hosting tlda](hosting.md) — serving privately, self-hosting on Fly.io with Tailscale,
+  and inviting collaborators
 - [Fleet agent guide](fleet-agents.md) — how agents log in, communicate, and work an obligation
 - [Cloud agent setup](cloud-fleet-workers.md) — dot/ChatGPT, Codex cloud/Work,
   and Claude cloud: connection, identity, notifications, and verification
@@ -22,9 +24,19 @@ the release archive.
 - [Working on a deck through its outline](deck-outline-workflow.md) — `.locked`,
   `.library` and `.discussion` in a deck's source, ids and provenance stamps, and
   the outline, library and lint controls in the app
+- [Deck reader companion](deck-reader-companion.md) — Reveal slide decks with a
+  paired scrolling live-HTML reader
 
-## Operator reference
+## Operator and architecture reference
 
+- [Current main architecture](current-main-architecture.md) — system layout, routes,
+  daemon bridge, and error recovery
+- [The sync model](the-sync-model.md) — Git-proposal source synchronization and
+  Yjs room reconciliation
+- [Source authority state machine](source-authority-state-machine.md) — source revision
+  authority, conflict handling, and `tlda project merge`
+- [Live deploy](live-deploy.md) — guarded deployment procedure, quiet windows, and
+  role deploys
 - [Document formats](document-formats.md) — LaTeX, Markdown, Quarto, and PDF inputs;
   chosen-depth TeX editing routes and their offset contract
 - [Drawable grids](drawable-grids.md) — figures readers enter data onto by drawing,
@@ -33,40 +45,44 @@ the release archive.
 - [LiveKit](livekit.md) — voice/video setup
 - [Claude cloud workers](claude-cloud-workers.md) — account provisioning, session
   joining, and cloud launch configuration
+- [Muse Code](muse-code.md) — Muse harness launch, transcript resolution, and cloud workers
 - [The fleet message broker](messaging-broker.md) — how daemons reach the server and
   agents are notified: subjects, streams, delivery guarantees, failure behaviour
+- [Notifications and liveness](notifications-and-liveness.md) — wake vs. notify,
+  delivery states, and daemon liveness
+- [Identity and labeling](identity-and-labeling.md) — shared human/agent identity,
+  labels, and singleton seats
+- [Permissions contract](permissions-implementation-contract.md) — durable permission
+  grants and intersections
 - [Hosted session events](hosted-events.md) — scoped MCP notifications, installation
-  gates, callback security, acknowledgment, and restart/replay limits
-- [Testing, Preview, Pic and the daemon](classroom-deployments.md) — what each
-  running system is and does, and where it differs from the Classroom design
-- [Classroom tooling](classroom-tooling.md) — how a course is operated: publishing
-  one book item, the render gates, push authentication, and what decides which
-  items students can see
-- [What the promote endpoint does](promote-endpoint-what-it-does.md) — preconditions
-  and effects of `POST /api/projects/:name/promote`
-- [`serve --sandbox` and the project verbs](serve-sandbox-does-not-reach-the-project-verbs.md)
-  — the sandbox isolates the server; the `project` verbs do not follow it
+  gates, callback security, renewal, and restart/replay limits
+- [Hosted owner-label enrollment](hosted-owner-label-enrollment.md) — owner-label
+  provisioning and startup rehydration
+- [Chat linters](chat-linters.md) — message lint rules and refusals
+- [Fleet chat artifacts](fleet-chat-artifacts.md) — file uploads, inline attachments,
+  and local path checks
+- [Deck lint flags](deck-lint-flags.md) — out-of-process slide lint cards and one-click
+  deck exceptions
+- [Overleaf access](overleaf-access.md) & [Overleaf push approval](overleaf-push-approval.md)
+  — Overleaf Git credentials and push approval gates
+- [Classroom](classroom.md), [Classroom backend](classroom-backend.md),
+  [Testing, Preview, Pic and the daemon](classroom-deployments.md),
+  [Classroom tooling](classroom-tooling.md), and
+  [What the promote endpoint does](promote-endpoint-what-it-does.md)
+- [Server-data disk health](server-data-disk-health.md) &
+  [Fleet DB vacuum runbook](fleet-db-vacuum-runbook.md)
+- [Settings controls](settings-controls.md), [Frontend performance](frontend-performance.md),
+  [Performance profile provenance](performance-profile-provenance.md),
+  [Vendored tldraw editor](vendored-tldraw-editor.md),
+  [AV sticky transcripts](av-sticky-transcripts.md), and
+  [Nested sticky playback](nested-sticky-playback.md)
 
-## Developer proposals
+## Deferred / awaiting-decision proposals
 
 - [Content-addressed shared-asset scopes](shared-asset-scopes.md) — deferred
-  proposal for reusing identical bundles while preserving build provenance,
-  old tabs and concurrent-publication retention; speed benefit unproven
-- [Source-to-slides bipartite graph in the Table of Contents](toc-source-slides-graph.md) —
-  source material accounting (`used`, `disused`, `unused`), bidirectional ToC
-  badges and scrollable hover fan, and locked edges; awaiting a decision
-- [Chat's display of agent activity](chat-activity-design.md) — cross-harness
-  activity record inventory (Claude, Codex, Agy, Muse), normalized `activity`
-  event contract, client presentation and folding rules, and Deliverable 2 gap
-  matrix
-- [Frontend boundaries](frontend-boundaries.md) — classroom/workspace ownership
-  contract and reviewed controls extraction; real-app verification outstanding
+  proposal for reusing identical bundles while preserving build provenance
 - [Where a book item's book-level files come from](book-item-config-source.md) —
-  why book items render a stale `_quarto.yml`, and the proposed change; awaiting a decision
-- [Out-of-process slide lint flags and one-click deck exceptions](deck-lint-flags.md) —
-  slide diagnostics in the `grammar` bot (`tlda-bots/grammar`), lint cards and
-  exceptions carried as fleet chat messages, subtle authoring-only deck badges,
-  and one-click `×` exceptions that call off the nudged agent; awaiting a decision
+  why book items render a stale `_quarto.yml`, and the proposed change
 
 The schemas exposed by the running CLI and MCP server remain authoritative for
 exact command/tool arguments.

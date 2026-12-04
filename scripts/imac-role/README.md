@@ -268,9 +268,7 @@ Bring-up is staged so no step changes two things at once:
    declaration and push it.
 
 At no point do both roots start the same listener, and moving a listener
-between roots stays that supervised two-step, never one push. The design
-and its ownership reasoning are in
-[`docs/spec/independent-role-deploys.md`](../../docs/spec/independent-role-deploys.md).
+between roots stays that supervised two-step, never one push.
 
 ## Message broker
 

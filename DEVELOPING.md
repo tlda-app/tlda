@@ -43,12 +43,12 @@ dependencies. `npm rebuild` then builds the native dependencies and the second
 **`npm install` takes a long time — around fifty minutes on a laptop, and about
 620 MB.** It is not stuck. Two things make it slow:
 
-- `@tldraw/editor` is not an npm package here. It is a fork, pinned to one
-  immutable commit of the public `tlda-app/tldraw-fork` repository, so npm
-  clones and builds it rather than downloading a tarball. The wrapper `tldraw`
-  and the editor's sibling packages are the ordinary published 5.2.0 releases,
-  and one of them carries a local patch that `postinstall` applies — a context
-  mismatch there is an installation failure, not a skipped patch. See
+- `@tldraw/editor` is not an npm package here. It is a fork, pinned to a
+  prebuilt tarball at one immutable commit of the public `tlda-app/tldraw-fork`
+  repository (see `package.json`). The wrapper `tldraw` and the editor's sibling
+  packages are the ordinary published 5.2.0 releases, and one of them carries a
+  local patch that `postinstall` applies — a context mismatch there is an
+  installation failure, not a skipped patch. See
   [the forked tldraw editor](docs/vendored-tldraw-editor.md).
 - Several dependencies are native and compile from source, and one of them —
   `better-sqlite3` — will print an "unsupported engine" warning on very new Node
@@ -78,8 +78,8 @@ Environments:
 That gives you one environment called `local`, with both of its axes pointed at
 `http://localhost:5176` and no tldraw licence key — which is what you want for
 development, since the viewer is unrestricted on `localhost`. See
-`~/work/dot-claude/reference/environments.md` for what the fields mean and how
-to add a second one.
+[Hosting tlda](docs/hosting.md#the-configuration-shape) for what the fields mean
+and how to add a second environment.
 
 It only writes files that are missing. Running it again over a config you've
 edited tells you so and changes nothing:
@@ -213,11 +213,11 @@ implicitly, and stopping the tlda server doesn't stop one.
 ## Tests
 
 This will look wrong if you've worked elsewhere, so here it is plainly: **nothing
-here gates a merge on a test suite.** A push to `main` triggers a build and
-nothing else; the release workflow does run the suite on a tag, but it is marked
-`continue-on-error`, so a red suite reports and does not stop the release. What
-counts as evidence is that you *ran it* — started the app, drove the thing you
-changed, watched it behave.
+here gates a merge on a test suite.** No workflow runs on a push to `main`; the
+release workflow (`.github/workflows/release.yml`, triggered on `v*` tags) runs
+the suite with `continue-on-error`, so a red suite reports and does not stop the
+release. What counts as evidence is that you *ran it* — started the app, drove
+the thing you changed, watched it behave.
 
 Tests earn their place for one kind of failure: the kind that is both **silent
 and damaging**. History that can be lost without anyone noticing; stored state
@@ -234,11 +234,10 @@ single-purpose scripts under `bin/`, and each is a plain Node script you run
 directly — `node tests/whatever.test.mjs` works, since they use Node's built-in
 test runner and there's no harness to install.
 
-`npm run lint` runs a handful of repo-specific guards and then ESLint. **The
-guards are the part that means anything**; ESLint currently reports a few
-thousand pre-existing problems across the tree, so a clean run is not something
-you can get to and a failure is not something you caused. Read its output for
-the files you touched and ignore the rest.
+`npm run lint` runs a handful of repo-specific guards and then an ESLint ratchet
+(`scripts/eslint-ratchet.mjs`) against `config/eslint-baseline.json`, so it
+exits 0 unless you introduce new errors. To inspect the raw full-tree ESLint
+report, run `npm run lint:report`.
 
 ## Releasing
 

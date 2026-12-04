@@ -18,7 +18,8 @@ authoritative in `tlda --help` and the running MCP schemas.
 
 Open settings from the gear tab beside the document’s table of contents and
 notes. The same gear appears inside the document panel on a narrow screen.
-Settings contains Account, Appearance, Voice, Input, and Bots.
+Settings contains Account, Appearance, Workspace, Voice, and Advanced (which
+includes Bots).
 
 Account chooses the identity collaborators and agents see:
 
@@ -565,31 +566,24 @@ An agent lineage includes its successive holders:
 - `chief~2..4` and `chief:2..4` select a range.
 - `chief..4` selects through a position.
 
-In the browser search box adjacent scoped filters are combined. The MCP `search`
-tool is stricter: it rejects adjacent terms ("juxtaposition is not valid syntax"),
-so join them with `&`, as in `from:alice & since:2d & "compactness"`. Keep boolean
-composition inside a scoped agent value; the browser’s top-level boolean parser is
-not yet the same as the MCP search grammar.
+In both the browser search box and the MCP `search` tool, adjacent scoped
+filters are auto-conjoined with `&`, so `from:alice since:2d "compactness"`
+matches `from:alice & since:2d & "compactness"`. Keep boolean composition inside
+a scoped agent value when mixing `|` and `&`.
 
 ## Recording and playback
 
-There is no manual record button. If your account has presenter/publish
-permission for a project, opening its document silently starts capturing a
-lecture recording for as long as the document stays open, and stops when you
-leave or lose that permission. There is nothing to turn on or off; the only
-control is whether your account holds presenter/publish permission.
+Lecture and annotation recording is controlled from the document panel
+(`Start recording` / `Stop recording`) and, in classroom mode, from the
+classroom lecture controls (`Record lecture` / `Stop lecture`). Classroom
+instructors auto-start capture by default; other roles start and stop manually.
 
-The recording plays back as a small window over the canvas, replaying the
-captured strokes against a synced audio track with a play/pause button, a
-scrub bar, and a close button. For a private draft, the reviewer (with
-publish permission) can also set the start/end boundaries and publish the
+The recording plays back over the canvas, replaying the captured strokes
+against a synced audio track with play/pause, scrub, and close controls. In
+classroom mode, open recordings from the `Lectures` toggle in the classroom
+header or the playback pill (`ClassroomPlaybackPill`). For a private draft, an
+instructor with publish permission can set start/end boundaries and publish the
 selected interval as a class recording.
-
-**As of tonight (2026-08-16) there is no way to open this player.** The
-button that listed a project's recordings and opened one for playback was
-removed from the document chrome as UI clutter; nothing replaced it. Capture
-still runs in the background for presenters, but no UI surface currently
-lets you browse or play back what was captured.
 
 ## Agents
 

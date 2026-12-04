@@ -1,6 +1,6 @@
 # Out-of-Process Deck Lint Cards and Human Exceptions
 
-> Status: Developer proposal (`docs/deck-lint-flags.md`)
+> Status: Implemented on `main` (`docs/deck-lint-flags.md`; note automatic deck lint delivery can be held via `TLDA_GRAMMAR_AGENT_MESSAGES_OFF=decks`)
 
 ## Requirements
 

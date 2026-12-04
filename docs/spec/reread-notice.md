@@ -1,57 +1,33 @@
 # Reread notice on send and on edit
 
-**Status:** spec, not built. Shaped by `app-consultant-4` from Skip's thread with
-`homework-trimmer`, 2026-10-07, ids 9110964–9111030.
+**Status:** implemented on `main` (`shared/config.mjs`, `shared/daemon-config-schema.mjs`, `mcp-server/fleet-tools.mjs`, `bin/reread-notice-hook.mjs`).
 
 ## What this is for
 
-Skip's ask, verbatim (id:9111029):
-
-> tell app-consultant we'd like some reasonable mechanism for doing this
-> configurably e.g. a format string in the daemon config
-
-"This" is getting a rereading test in front of an agent at the moment it has just
-sent a message or made an edit. **Skip's test, verbatim (id:9110978), is the
-default text and must ship unparaphrased:**
+Put a configurable rereading prompt in front of an agent right after it sends a
+message or makes an edit (configured via daemon config). **The default notice
+text ships verbatim and must not be paraphrased:**
 
 > before you commit to sending a message or making an edit, reread it. Does it
 > contain any vague or broken references? Here's the test. When you refer to
 > something, would a reader immediately know what you were talking about, or
 > would they have to guess or search through the document or chat history.
 
-**What it is for, which is not the same as what it is.** It exists because an
-agent's references come out unreadable to the person reading them, and the whole
-cost lands on him. His words that night, id:9110919:
-
-> THE ENTIRETY OF EVERYONES EFFORT GOES INTO UNDERSTANDING WHAT THE FUCK YOU ARE
-> REFERRING TO
-
-and id:9110913, which is the sentence this feature is named after:
-
-> LITERALLY EVERYTTHING YOU SAY IS A BROKEN REFERENCE
-
-So the measure of this feature is **whether what reaches him changes**, not
+**What it is for, which is not the same as what it is.** It exists because
+vague or broken references shift the verification burden onto the reader. The
+measure of this feature is **whether what reaches the reader changes**, not
 whether the notice is present. A notice that every agent learns to scroll past
 has failed even though it shipped.
 
 ## The design, as it landed
 
-**No detection. No regex. No blocking.** Each of these was proposed and refused:
-
-- **A blocking `PreToolUse` hook on every call** (proposed id:9110988). Refused,
-  id:9111013: *"i mean that'd mean literally everything gets rejected"*.
-- **A regex trigger on anaphors** — "the same", "the first two", "this one"
-  (proposed id:9111016). Refused, id:9111022: *"i wouldnt like regex it idk"*.
-- Skip, id:9111023: *"i think maybe it's just a generic warning"*, and
-  id:9111025: *"can't really like, do this automatically"*.
+**No detection. No regex. No blocking.** Blocking `PreToolUse` gates and regex
+anaphor heuristics were deliberately rejected in favor of a lightweight generic
+reminder.
 
 **So: an unconditional, configurable notice, attached at the moment of sending or
-editing.** Placement is the whole mechanism — the thing to reread has to be
-sitting there with the means to fix it. Skip, id:9111017 and id:9111018:
-
-> like for chat, amend if bad
-
-> for edits, yeah i mean re-edit
+editing.** Placement is the whole mechanism — the thing to reread sits right next
+to the means to fix it (amend for chat, re-edit for file edits).
 
 Placement is also why a session-start reminder is not a substitute. The agent
 that failed that night already had the rule loaded (id:9111027): *"A warning at
@@ -154,7 +130,7 @@ per-project and nothing changed, this paragraph is why.
 
 Each of these must be able to fail for the thing it claims:
 
-1. A plain `chat()` to any recipient returns the notice text in its result.
+1. When `chat` is included in `rereadNotice.surfaces`, a plain `chat()` to any recipient returns the notice text in its result (by default `surfaces` is `[edit]`, so `chat` is opt-in).
 2. The notice carries a usable amend id: calling `chat({ amend_id })` with the id
    from that result edits the message in place.
 3. A `chat()` that also trips render validity shows **both**, with the render

@@ -25,8 +25,8 @@ component teardown, or page exit disconnects the room. Recording and instant
 replay are not implemented here.
 
 If the server has no LiveKit credentials, the configuration probe reports
-`configured: false`; the microphone cannot join and the camera control says
-video chat is not configured. The token route returns HTTP 503.
+`configured: false`, the table-of-contents panel omits the microphone and
+camera controls completely, and the token route returns HTTP 503.
 
 ## Architecture
 
@@ -58,7 +58,7 @@ only the configured status and scoped token responses from tlda.
 
 On the iMac role, set the three values in the role's `config/imac.env`, which
 `scripts/imac-role/role-start.sh` sources at boot, and restart the role. For the
-remaining Fly applications (`voice`, `pic`, `pic-dev`), put the three values in
+remaining Fly applications (`pic`, `pic-dev`), put the three values in
 `~/.livekit`, then run:
 
 ```sh
