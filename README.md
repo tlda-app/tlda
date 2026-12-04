@@ -42,7 +42,7 @@ depending on a keyboard or mouse.
 
 - [Join someone’s project](#join-a-project)
 - [Host a project](#host-a-project)
-- [Claude Cloud + tlda setup guide](docs/claude-cloud-setup.md) (private Fly.io + Tailscale server, Overleaf, and Claude Code on the web agents)
+- [Claude Cloud + tlda setup guide (`tlda-fly`)](docs/claude-cloud-setup.md) — private Fly.io + Tailscale server, Overleaf, and Claude Code on the web agents
 - [Use tlda seriously](docs/using-tlda.md)
 
 Suggestions and contributions are welcome. Prior web-development experience is

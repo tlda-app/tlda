@@ -1,7 +1,13 @@
-# Claude Cloud + tlda Setup Guide
+# Claude Cloud + tlda Setup Guide (`tlda-fly`)
 
-This guide is written so a person who has never used Fly.io, Tailscale, Overleaf
+This guide sets up the **`tlda-fly`** environment (a private Fly.io + Tailscale
+tlda server wired for Claude Code on the web agents and an Overleaf or Git
+paper). It is written so a person who has never used Fly.io, Tailscale, Overleaf
 Git, or tlda can open Claude (on the web or locally) and say:
+
+> Let's set up `tlda-app/tlda`'s `tlda-fly` environment.
+
+or:
 
 > Take a look at the Claude Cloud + tlda instructions in `tlda-app/tlda` on GitHub. Let's do it.
 
