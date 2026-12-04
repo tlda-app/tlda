@@ -48,7 +48,9 @@ RUN . /etc/os-release \
     && apt-get update && apt-get install -y --no-install-recommends tailscale \
     && rm -rf /var/lib/apt/lists/*
 
-# Install nats-server (JetStream broker for daemon/agent notifications).
+# Install nats-server (JetStream broker for daemon/agent notifications) and the
+# Claude Code CLI (used by unified-server to dispatch follow-up turns to Claude
+# cloud workers configured under cloudMachines).
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in amd64|arm64) ;; *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;; esac \
     && curl -fsSL -o /tmp/nats.tar.gz \
@@ -57,7 +59,9 @@ RUN ARCH="$(dpkg --print-architecture)" \
     && mv "/tmp/nats-server-v${NATS_VERSION}-linux-${ARCH}/nats-server" /usr/local/bin/nats-server \
     && chmod +x /usr/local/bin/nats-server \
     && rm -rf /tmp/nats.tar.gz "/tmp/nats-server-v${NATS_VERSION}-linux-${ARCH}" \
-    && nats-server --version
+    && nats-server --version \
+    && npm install -g --no-audit --no-fund @anthropic-ai/claude-code \
+    && claude --version
 
 COPY --from=builder /app/package.json /app/package-lock.json ./
 COPY --from=builder /app/node_modules ./node_modules

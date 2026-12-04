@@ -26,6 +26,7 @@ test('Dockerfile.selfhost builds cleanly from public repo with no private paths'
   assert.match(df, /tailscale/)
   assert.match(df, /fly-entrypoint-selfhost\.sh/)
   assert.match(df, /\/usr\/local\/bin\/tlda/)
+  assert.match(df, /@anthropic-ai\/claude-code/)
 })
 
 test('configureSelfhostDaemonYaml sets tailnet public origin on local and loopback for in-container daemon', () => {

@@ -116,8 +116,10 @@ To host your own private tlda server on Fly.io without exposing any public port,
 use the self-contained bundle shipped in this repository:
 
 - `Dockerfile.selfhost` — builds the viewer and packages Node 22, TeX Live
-  (`latexmk`, `dvisvgm`, `latexdiff`), `nats-server`, and Tailscale into one
-  image with no private build payloads.
+  (`latexmk`, `dvisvgm`, `latexdiff`), `nats-server`, Tailscale, the `tlda` CLI
+  (`/usr/local/bin/tlda`), and `@anthropic-ai/claude-code` (`claude`, for
+  dispatching follow-ups to Claude cloud workers) into one image with no private
+  build payloads.
 - `config/examples/fly-selfhost.toml` — Fly app template with a persistent
   volume mounted at `/data` and **no** `[http_service]` or `[[services]]`
   block, so nothing is reachable from the public internet.
@@ -172,25 +174,96 @@ Prerequisites: a [Fly.io](https://fly.io) account with `flyctl` (`fly`), and a
    Expected: `"ok":true`, `"broker":"up"`, and your Fly machine listed in
    `"machines"`.
 
-### Setting up and administering from Claude Code on the web
+### Connecting Overleaf (or any Git paper repo) on the Fly box
 
-A colleague can run the whole setup — and later diagnose, restart, or redeploy
-the box if tlda ever goes down — from Claude Code on the web under their own
-account. Give the Claude Code environment their own `FLY_API_TOKEN` (from
-`fly tokens create deploy` or `fly tokens create org`) and `TS_AUTHKEY`
-(reusable Tailscale auth key from their own tailnet), attach this repository,
-and use this prompt:
+Projects watched by the Fly box's daemon live on the persistent `/data` volume
+so they survive restarts and redeploys. Clone the Overleaf (or GitHub) repo onto
+`/data/projects/<name>` and link its root TeX file with `tlda project link`:
 
-> Set up my own private tlda instance on Fly.io using `Dockerfile.selfhost` and
-> `config/examples/fly-selfhost.toml` (see `docs/hosting.md`). Do not expose any
-> public `[http_service]` port; access must be via Tailscale (`tailscale serve`
-> HTTPS) using my `TS_AUTHKEY` secret. Create the Fly app and a 10 GB `tlda_data`
-> volume mounted at `/data`, deploy it, and verify from `fly logs` and
-> `fly ssh console -C "curl -fsS http://127.0.0.1:5176/api/health"` that the
-> server, NATS broker, and daemon are all up. Report back my `.ts.net` URL.
+```bash
+fly ssh console --app <your-app-name> -C 'sh -c "
+  mkdir -p /data/projects &&
+  git clone <OVERLEAF_OR_GIT_URL> /data/projects/<name> &&
+  cd /data/projects/<name> &&
+  TLDA_CONFIG_DIR=/data/config tlda project link <name> main.tex
+"'
+```
 
-If tlda ever stops answering later, the same Claude Code session can administer
-it directly without needing tlda itself to be up:
+For Overleaf, authenticate with an Overleaf Git token (over HTTPS) or deploy
+key. See [Using tlda](using-tlda.md) for linking options and `tlda project merge`
+to push accumulated edits back to Overleaf.
+
+### Connecting Claude cloud agents (Claude Code on the web)
+
+To let Claude Code on the web sessions join your private Fly tlda server over
+Tailscale, read/edit your linked projects, and receive follow-up chat
+notifications (see [Claude cloud worker integration](claude-cloud-workers.md)
+for the full protocol):
+
+1. **Declare `cloudMachines` in `/data/config/server.yaml` on the Fly box:**
+
+   ```yaml
+   cloudMachines:
+     claude-cloud:
+       provider: claude
+       accountContext: /data/claude-account
+       # Optional — add to spawn new cloud workers from tlda via cloud_launch():
+       # launch:
+       #   routineId: trig_EXAMPLE
+       #   tokenEnv: TLDA_LAUNCH_TOKEN
+   ```
+
+2. **Authorize the server host's Claude account once** so `unified-server` can
+   queue follow-up turns into existing cloud sessions:
+
+   ```bash
+   fly ssh console --app <your-app-name> -C \
+     "mkdir -p /data/claude-account && CLAUDE_CONFIG_DIR=/data/claude-account claude auth login --claudeai"
+   ```
+
+   If you also want `cloud_launch` from inside tlda, create a Claude.ai launch
+   routine using the cloud environment in step 3, set its bearer token as a Fly
+   secret (`fly secrets set --app <your-app-name> TLDA_LAUNCH_TOKEN="..."`), and
+   uncomment the `launch:` block above. Then restart the machine
+   (`fly machine restart --app <your-app-name>`).
+
+3. **Configure a Claude.ai cloud environment** (attached to this repository or
+   your paper repository) with:
+   - Environment variables:
+     - `TLDA_FLEET_SERVER=https://<TS_HOSTNAME>.<your-tailnet>.ts.net`
+     - `TLDA_CLOUD_MACHINE=claude-cloud`
+     - `TS_AUTHKEY=tskey-auth-...` (a **reusable, ephemeral** Tailscale auth key
+       from the same tailnet — every cloud session starts userspace `tailscaled`
+       with in-memory state)
+   - Setup script:
+
+     ```bash
+     bash scripts/claude-cloud-worker/setup.sh
+     ```
+
+4. **Verify end to end:** start a session in that cloud environment, confirm it
+   joins your fleet (`login()` / appears on the roster), send it a chat from
+   your tlda viewer, and confirm it receives the follow-up notice and replies.
+
+### Setting up and administering with Claude
+
+A colleague can hand this whole runbook to Claude (locally or in Claude Code on
+the web) with their `FLY_API_TOKEN`, `TS_AUTHKEY`, and Overleaf Git URL using
+one short prompt:
+
+> Set up my private tlda server on Fly.io with Claude cloud agents and my
+> Overleaf project by following
+> `docs/hosting.md#self-hosting-on-flyio-with-tailscale`.
+
+The agent should complete all four stages above (deploy the Fly + Tailscale
+server with zero public ports and verify `/api/health`, clone and link the
+Overleaf repo under `/data/projects/`, wire `cloudMachines` + walk the owner
+through the one-time `claude auth login --claudeai` + output the exact Claude.ai
+cloud environment settings, and verify a cloud agent joins, receives a chat, and
+replies), reporting back the `.ts.net` URL and any gap it hits.
+
+If tlda ever stops answering later, the same Claude session can diagnose and
+restart it directly without needing tlda itself to be up:
 
 ```bash
 fly status --app <your-app-name>
