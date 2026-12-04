@@ -68,11 +68,14 @@ COMMENT_RE    = re.compile(r'(?<!\\)%.*$')
 # Inline math — greedily matches $...$ and $$...$$
 INLINE_MATH_RE = re.compile(r'\$\$[^$]*\$\$|\$[^$\n]*\$')
 
-# \\q-conjunction macros (inside math, never in prose)
-CONJUNCTION_RE = re.compile(r'\\q(where|for|and)\b')
+# \\q-conjunction macros (inside math, never in prose).
+# TeX control words end at any non-letter, including digits (e.g. `\to0`) and
+# underscores (e.g. `\to_P`), where regex `\b` fails because digits/underscores
+# are `\w` characters.
+CONJUNCTION_RE = re.compile(r'\\q(where|for|and)(?![A-Za-z])')
 
 # Comma immediately before \\qwhere/\\qfor/\\qand in the source
-COMMA_CONJ_RE = re.compile(r',\s*\\q(where|for|and)\b')
+COMMA_CONJ_RE = re.compile(r',\s*\\q(where|for|and)(?![A-Za-z])')
 
 # --------------------------------------------------------------------------
 # Substitution helpers
@@ -97,13 +100,13 @@ def _math_to_english(s: str) -> str:
     s = CONJUNCTION_RE.sub(lambda m: m.group(1), s)  # \qwhere → where, etc.
 
     # 2. Expand relation operators to English verbs
-    s = re.sub(r'\\(?:le|leq|leqslant)\b', ' is_at_most ', s)
-    s = re.sub(r'\\(?:ge|geq|geqslant)\b', ' is_at_least ', s)
-    s = re.sub(r'\\(?:ne|neq)\b',          ' is_not ',      s)
-    s = re.sub(r'\\in\b',                  ' in ',          s)
-    s = re.sub(r'\\notin\b',               ' not_in ',      s)
-    s = re.sub(r'(?<![=<>!])=(?!=)',       ' equals ',      s)
-    s = re.sub(r'\\approx\b',             ' approximately_equals ', s)
+    s = re.sub(r'\\(?:le|leq|leqslant)(?![A-Za-z])', ' is_at_most ', s)
+    s = re.sub(r'\\(?:ge|geq|geqslant)(?![A-Za-z])', ' is_at_least ', s)
+    s = re.sub(r'\\(?:ne|neq)(?![A-Za-z])',          ' is_not ',      s)
+    s = re.sub(r'\\in(?![A-Za-z])',                  ' in ',          s)
+    s = re.sub(r'\\notin(?![A-Za-z])',               ' not_in ',      s)
+    s = re.sub(r'(?<![=<>!])=(?!=)',                 ' equals ',      s)
+    s = re.sub(r'\\approx(?![A-Za-z])',              ' approximately_equals ', s)
 
     # 3. Strip alignment markers and line-break macros
     s = re.sub(r'\\\\', ' ', s)
@@ -380,72 +383,322 @@ def check_by_property(raw_lines, file_label):
 
 _ARROWS_RE = re.compile(
     r'\\(?:to|longrightarrow|rightarrow|mapsto|hookrightarrow|'
-    r'twoheadrightarrow|longmapsto|xrightarrow)\b')
+    r'twoheadrightarrow|longmapsto|xrightarrow|Rightarrow|'
+    r'Longrightarrow|implies)(?![A-Za-z])')
 _RELS_RE = re.compile(
     r'\\(?:le|leq|leqslant|ge|geq|geqslant|ne|neq|in|notin|subseteq|subset|'
-    r'supseteq|supset|approx|sim|simeq|equiv|cong|propto|leftrightarrow|iff|mid)\b')
+    r'supseteq|supset|approx|sim|simeq|equiv|cong|propto|leftrightarrow|'
+    r'Leftrightarrow|iff|mid|coloneqq|eqqcolon|triangleq|defeq|'
+    r'prec|preceq|succ|succeq)(?![A-Za-z])')
+_ELLIPSIS_RE = re.compile(
+    r'\\(?:dots|ldots|cdots|vdots|ddots)(?![A-Za-z])|\.\.\.')
 
 _VERB_MARKERS = {'equals', 'maps'}
-_CONJ_WORDS = {'and', 'or', 'but'}
+_CONJ_WORDS = {'and', 'or', 'but', 'nor', 'yet'}
 _FRONTERS = {'for', 'if', 'when', 'whenever', 'let', 'suppose', 'given',
-             'assume', 'since', 'because', 'where', 'while', 'as'}
+             'assume', 'since', 'because', 'where', 'while', 'as', 'with',
+             'provided', 'unless'}
+_POST_COMMA_CONNECTIVES = _CONJ_WORDS | _FRONTERS | {
+    'so', 'then', 'hence', 'thus', 'therefore', 'whereas', 'although',
+    'though', 'until', 'satisfying', 'satisfies', 'meaning', 'giving',
+    'yielding', 'implying', 'such', 'which', 'that', 'whose',
+}
+_KEEP_GRAMMAR_WORDS = _VERB_MARKERS | _POST_COMMA_CONNECTIVES | {
+    'in', 'we', 'have', 'not', 'all', 'every', 'any', 'each', 'some', 'no',
+}
+
+_TEXT_MACRO_RE = re.compile(
+    r'\\(?:text|textrm|mbox|textnormal|intertext|shortintertext)\s*\{')
+_META_BRACED_MACRO_RE = re.compile(r'\\(?:label|tag\*?)\s*\{')
+_META_BARE_MACRO_RE = re.compile(r'\\(?:notag|nonumber|qedhere)(?![A-Za-z])')
+
+_SIZING_PREFIX = (
+    r'(?:\\(?:big[lrm]?|Big[lrm]?|bigg[lrm]?|Bigg[lrm]?)\s*)'
+)
+_DELIM_TOKEN_RE = re.compile(
+    r'(?P<left>\\left\s*(?:\\\{|\\\||\\langle(?![A-Za-z])|[\(\[\|.]))'
+    r'|(?P<right>\\right\s*(?:\\\}|\\\||\\rangle(?![A-Za-z])|[\)\]\|\.]))'
+    r'|(?P<open_brace>' + _SIZING_PREFIX + r'?\\\{)'
+    r'|(?P<close_brace>' + _SIZING_PREFIX + r'?\\\})'
+    r'|(?P<open_angle>' + _SIZING_PREFIX + r'?\\langle(?![A-Za-z]))'
+    r'|(?P<close_angle>' + _SIZING_PREFIX + r'?\\rangle(?![A-Za-z]))'
+    r'|(?P<open_paren>' + _SIZING_PREFIX + r'?\()'
+    r'|(?P<close_paren>' + _SIZING_PREFIX + r'?\))'
+    r'|(?P<open_bracket>' + _SIZING_PREFIX + r'?\[)'
+    r'|(?P<close_bracket>' + _SIZING_PREFIX + r'?\])'
+    r'|(?P<open_script>(?:(?<!\\)[_^]|\\substack)\s*\{)'
+    r'|(?P<bare_open>(?<!\\)\{)'
+    r'|(?P<bare_close>(?<!\\)\})'
+)
+
+_PROSE_LIST_CONT_RE = re.compile(
+    r'^\s*(?:,\s*\$[^$\n]+\$)*\s*,?\s*(?:and|or|nor)\s+\$([^$\n]+)\$(.*)$')
+_PROSE_ETC_RE = re.compile(
+    r'^\s*,?\s*(?:and\s+so\s+(?:on|forth)|etc\.?|'
+    r'\\(?:dots|ldots|cdots)(?![A-Za-z])|\.\.\.)',
+    re.IGNORECASE)
+_SINGULAR_CLAUSE_START_RE = re.compile(
+    r'^\s+(?:is|was|has|does)\b', re.IGNORECASE)
 
 
-def _math_to_grammar_english(math: str) -> str:
+def _find_matching_brace(s: str, open_idx: int) -> int:
+    """Return index of the matching unescaped `}` for `{` at `open_idx`, or -1."""
+    depth = 0
+    i = open_idx
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == '\\':
+            i += 2
+            continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _rewrite_braced_macros(s: str, pattern: re.Pattern, keep_inner: bool) -> str:
+    """Replace balanced-brace macros matched by `pattern` with inner text or space."""
+    out = []
+    pos = 0
+    while True:
+        m = pattern.search(s, pos)
+        if not m:
+            out.append(s[pos:])
+            break
+        out.append(s[pos:m.start()])
+        close_idx = _find_matching_brace(s, m.end() - 1)
+        if close_idx == -1:
+            out.append(s[m.start():m.end()])
+            pos = m.end()
+            continue
+        if keep_inner:
+            out.append(' ' + s[m.end():close_idx] + ' ')
+        else:
+            out.append(' ')
+        pos = close_idx + 1
+    return ''.join(out)
+
+
+def _mask_nested_delimiters(math: str) -> str:
+    """Replace matched nested delimiter groups with a noun placeholder `x`.
+
+    Hides commas inside braced sets/events (`\\{p_n \\ge p/2, d_n \\le p/4\\}`),
+    parenthesized tuples/arguments (`f(a, b)`, `(x, y)`), intervals (`[0, 1]`,
+    `[a, b)`, `(a, b]`), angle pairings (`\\langle x, y \\rangle`), and
+    subscripts/superscripts (`_{i=1, j=1}`, `\\substack{...}`) so they are not
+    treated as top-level clause or list commas. Unmatched openers are left
+    untouched so a broken delimiter never hides following clauses.
+    """
+    stack = []      # list of (kind, start_idx)
+    ranges = []     # list of (start_idx, end_idx) for matched non-inner groups
+
+    def pop_match(expected_kind, end_idx, fallback_kind=None):
+        # Prefer the nearest matching opener; allow half-open interval
+        # cross-matching `[a, b)` and `(a, b]` only when the exact opener is
+        # absent and the top opener is the partner delimiter.
+        for idx in range(len(stack) - 1, -1, -1):
+            if stack[idx][0] == expected_kind:
+                kind, start_idx = stack[idx]
+                del stack[idx:]
+                if kind != 'inner_brace':
+                    ranges.append((start_idx, end_idx))
+                return
+        if fallback_kind and stack and stack[-1][0] == fallback_kind:
+            kind, start_idx = stack.pop()
+            ranges.append((start_idx, end_idx))
+
+    for m in _DELIM_TOKEN_RE.finditer(math):
+        g = m.lastgroup
+        if g == 'left':
+            stack.append(('left', m.start()))
+        elif g == 'right':
+            pop_match('left', m.end())
+        elif g == 'open_brace':
+            stack.append(('brace', m.start()))
+        elif g == 'close_brace':
+            pop_match('brace', m.end())
+        elif g == 'open_angle':
+            stack.append(('angle', m.start()))
+        elif g == 'close_angle':
+            pop_match('angle', m.end())
+        elif g == 'open_paren':
+            stack.append(('paren', m.start()))
+        elif g == 'close_paren':
+            pop_match('paren', m.end(), fallback_kind='bracket')
+        elif g == 'open_bracket':
+            stack.append(('bracket', m.start()))
+        elif g == 'close_bracket':
+            pop_match('bracket', m.end(), fallback_kind='paren')
+        elif g == 'open_script':
+            stack.append(('script_brace', m.start()))
+        elif g == 'bare_open':
+            if any(k in ('script_brace', 'inner_brace') for k, _ in stack):
+                stack.append(('inner_brace', m.start()))
+        elif g == 'bare_close':
+            if stack and stack[-1][0] == 'inner_brace':
+                stack.pop()
+            elif stack and stack[-1][0] == 'script_brace':
+                _, start_idx = stack.pop()
+                ranges.append((start_idx, m.end()))
+
+    if not ranges:
+        return math
+
+    ranges.sort()
+    merged = []
+    for start, end in ranges:
+        if merged and start <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+
+    out = []
+    pos = 0
+    for start, end in merged:
+        out.append(math[pos:start])
+        out.append(' x ')
+        pos = end
+    out.append(math[pos:])
+    return ''.join(out)
+
+
+def _prepare_math_for_grammar(math: str) -> str:
+    """Strip metadata macros, expand \\text{...}, and mask nested delimiters."""
+    s = _rewrite_braced_macros(math, _META_BRACED_MACRO_RE, keep_inner=False)
+    s = _META_BARE_MACRO_RE.sub(' ', s)
+    s = _rewrite_braced_macros(s, _TEXT_MACRO_RE, keep_inner=True)
+    # Thousands separators like 1,000 are digits, not list commas.
+    s = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', s)
+    return _mask_nested_delimiters(s)
+
+
+def _math_to_grammar_english(math: str, _prepared: str = None) -> str:
     """Substitute math to grammar-typed English for clause-structure checking."""
-    s = math
-    s = re.sub(r'\\text\{([^{}]*)\}', r' \1 ', s)          # \text{...} -> prose
-    s = re.sub(r'\\q(where|for|and)\b', r' \1 ', s)         # \qwhere -> where
-    s = _ARROWS_RE.sub(' maps ', s)                         # arrows -> verb
-    s = _RELS_RE.sub(' equals ', s)                         # relations -> verb
-    s = re.sub(r'(?<![=<>!:])=(?!=)', ' equals ', s)        # = -> verb
-    s = re.sub(r'(?<![<>])[<>](?![<>])', ' equals ', s)     # < > -> verb
-    s = re.sub(r'\\(?:quad|qquad|,|;|!|:|\s)', ' ', s)      # spacing macros
-    s = re.sub(r'\\\\', ' ', s)                             # line break
-    s = re.sub(r'\\[a-zA-Z]+\*?', ' ', s)                   # drop other commands
-    s = re.sub(r'[^A-Za-z,\. ]+', ' ', s)                   # keep letters/comma/period
-    keep = _VERB_MARKERS | {'where', 'for', 'and', 'in', 'or', 'but'}
+    s = _prepare_math_for_grammar(math) if _prepared is None else _prepared
+    s = re.sub(r'\\q(where|for|and)(?![A-Za-z])', r' \1 ', s)  # \qwhere -> where
+    s = _ARROWS_RE.sub(' maps ', s)                            # arrows -> verb
+    s = _RELS_RE.sub(' equals ', s)                            # relations -> verb
+    s = re.sub(r':=|=:|<=|>=|!=', ' equals ', s)               # compound relations
+    s = re.sub(r'(?<![=<>!:])=(?!=)', ' equals ', s)           # = -> verb
+    s = re.sub(r'(?<![<>])[<>](?![<>])', ' equals ', s)        # < > -> verb
+    s = re.sub(r'\\(?:quad|qquad|,|;|!|:|\s)', ' ', s)         # spacing macros
+    s = re.sub(r'\\\\', ' ', s)                                # line break
+    s = re.sub(r'\\[a-zA-Z]+\*?', ' ', s)                      # drop other commands
+    s = re.sub(r'[^A-Za-z,\. ]+', ' ', s)                      # keep letters/comma/period
     out = []
     for tok in re.split(r'(\s+|,)', s):
         if tok.strip() == '' or tok == ',':
             out.append(tok)
-        elif tok.lower() in keep:
+        elif tok.lower() in _KEEP_GRAMMAR_WORDS:
             out.append(tok.lower())
         elif re.fullmatch(r'[A-Za-z]{3,}', tok):
-            out.append(tok)                                 # \text prose word
+            out.append(tok)                                    # \text prose word
         else:
-            out.append('x')                                 # 1-2 letter symbol -> noun
+            out.append('x')                                    # 1-2 letter symbol -> noun
     s = re.sub(r'\s+', ' ', ''.join(out)).strip()
     if s and s[-1] not in '.!?':
         s += ' .'
     return s
 
 
-def _is_comma_splice(math: str, nlp) -> bool:
-    """True if `math` contains a comma joining two relation-clauses with no word."""
+def _has_top_level_verb(math: str) -> bool:
+    """True if `math` contains a relation or arrow verb outside nested delimiters."""
     english = _math_to_grammar_english(math)
+    return any(tok in _VERB_MARKERS for tok in english.split())
+
+
+def _prose_continues_list(after_prose: str) -> bool:
+    """True if prose immediately after an inline math span finishes a series."""
+    if not after_prose:
+        return False
+    if _PROSE_ETC_RE.match(after_prose):
+        return True
+    m = _PROSE_LIST_CONT_RE.match(after_prose)
+    if not m:
+        return False
+    final_math, tail = m.group(1), m.group(2)
+    if _has_top_level_verb(final_math):
+        return False
+    if _SINGULAR_CLAUSE_START_RE.match(tail):
+        return False
+    return True
+
+
+def _has_inline_list_prose_context(before_prose: str, after_prose: str) -> bool:
+    """True when an inline bare comma list sits in prose rather than isolation."""
+    before = before_prose or ''
+    after = after_prose or ''
+    if (before.rstrip().endswith(('(', '[', '{'))
+            and after.lstrip().startswith((')', ']', '}'))):
+        return False
+    return bool(re.search(r'[A-Za-z]{2,}', before)
+                or re.match(r'^\s+[A-Za-z]{2,}', after))
+
+
+def _is_comma_splice(math: str, nlp, *, is_inline: bool = False,
+                     before_prose: str = '', after_prose: str = '') -> bool:
+    """True if `math` uses a top-level comma as a missing connecting word."""
+    prepared = _prepare_math_for_grammar(math)
+    if ',' not in prepared:
+        return False
+    has_ellipsis = bool(_ELLIPSIS_RE.search(prepared))
+    english = _math_to_grammar_english(math, _prepared=prepared)
     try:
         doc = nlp(english)
     except Exception:
         return False
+    prose_list_continued = is_inline and _prose_continues_list(after_prose)
+    inline_prose_ctx = is_inline and _has_inline_list_prose_context(
+        before_prose, after_prose)
     for sent in doc.sents:
         toks = [t for t in sent if t.text.strip()]
+        comma_idxs = [i for i, t in enumerate(toks) if t.text == ',']
+        if not comma_idxs:
+            continue
         first_alpha = next((t for t in toks if t.is_alpha), None)
         fronted = first_alpha is not None and first_alpha.text.lower() in _FRONTERS
-        has_cc = any(t.text.lower() in _CONJ_WORDS for t in toks)
-        if has_cc or fronted:
-            continue
-        comma_idxs = [i for i, t in enumerate(toks) if t.text == ',']
-        for ci in comma_idxs:
-            left_verb = any(t.text.lower() in _VERB_MARKERS for t in toks[:ci])
-            right_verb = any(t.text.lower() in _VERB_MARKERS for t in toks[ci + 1:])
+        for pos, ci in enumerate(comma_idxs):
+            left_toks = toks[:ci]
+            right_toks = toks[ci + 1:]
+            left_has_content = any(t.is_alpha for t in left_toks)
+            right_has_content = any(t.is_alpha for t in right_toks)
+            if not left_has_content or not right_has_content:
+                continue
+            if fronted and pos == 0:
+                continue
+            next_alpha = next((t for t in right_toks if t.is_alpha), None)
+            if next_alpha is not None and next_alpha.text.lower() in _POST_COMMA_CONNECTIVES:
+                continue
+            # Coordinated series `X, Y, and Z` or `X, Y and Z`: exempt if a
+            # coordinating conjunction follows this comma and no uncoordinated
+            # comma appears after the last conjunction.
+            last_conj = None
+            for r_off, rt in enumerate(right_toks):
+                if rt.text.lower() in _CONJ_WORDS:
+                    last_conj = ci + 1 + r_off
+            if last_conj is not None and all(c < last_conj for c in comma_idxs[pos + 1:]):
+                continue
+            left_verb = any(t.text.lower() in _VERB_MARKERS for t in left_toks)
+            right_verb = any(t.text.lower() in _VERB_MARKERS for t in right_toks)
             if left_verb and right_verb:
+                return True
+            if left_verb and not right_verb and not has_ellipsis and not prose_list_continued:
+                return True
+            if (is_inline and not left_verb and not right_verb
+                    and not has_ellipsis and not prose_list_continued
+                    and inline_prose_ctx):
                 return True
     return False
 
 
-def _iter_math_spans(raw_lines):
-    """Yield (lineno, math_str) for inline $...$/$$...$$ and display blocks."""
+def _iter_math_spans_with_context(raw_lines):
+    """Yield (lineno, math_str, is_inline, before_prose, after_prose)."""
     in_display = False
     display_start = 0
     display_buf = []
@@ -455,7 +708,10 @@ def _iter_math_spans(raw_lines):
     display_kind = None
     # The open fence's marker (character and length), or None outside a fence.
     fence_marker = None
-    for i, raw in enumerate(raw_lines, start=1):
+    prev_prose_line = ''
+    total_lines = len(raw_lines)
+    for idx, raw in enumerate(raw_lines):
+        i = idx + 1
         # FENCES ARE DETECTED ON THE RAW LINE, BEFORE COMMENT STRIPPING.
         # `strip_comment` removes a TeX `%` comment, so a literal fence line
         # carrying one -- ``` % not a closing fence -- came through stripping as
@@ -468,11 +724,13 @@ def _iter_math_spans(raw_lines):
             if fence_marker is None:
                 # An opening fence may carry an info string (```python).
                 fence_marker = marker
+                prev_prose_line = ''
                 continue
             # A closing fence uses the same character, is at least as long, and
             # carries no info string. Anything else is content inside the fence.
             if marker[0] == fence_marker[0] and len(marker) >= len(fence_marker) and not info:
                 fence_marker = None
+            prev_prose_line = ''
             continue
         if fence_marker is not None:
             continue
@@ -481,7 +739,7 @@ def _iter_math_spans(raw_lines):
             if DOLLAR_DISPLAY.match(line):
                 in_display = False
                 display_kind = None
-                yield (display_start, ' '.join(display_buf))
+                yield (display_start, ' '.join(display_buf), False, '', '')
                 display_buf = []
                 continue
             display_buf.append(line)
@@ -496,7 +754,7 @@ def _iter_math_spans(raw_lines):
                     body = ENV_END_RE.sub(' ', body)
                     body = DISPLAY_CLOSE.sub(' ', body)
                     display_buf.append(body)
-                    yield (display_start, ' '.join(display_buf))
+                    yield (display_start, ' '.join(display_buf), False, '', '')
                     display_buf = []
                 continue
             display_buf.append(line)
@@ -506,6 +764,7 @@ def _iter_math_spans(raw_lines):
             display_kind = 'dollar'
             display_start = i
             display_buf = []
+            prev_prose_line = ''
             continue
         if ENV_BEGIN_RE.search(line) or DISPLAY_OPEN.match(line.strip()):
             in_display = True
@@ -515,6 +774,7 @@ def _iter_math_spans(raw_lines):
             body = ENV_BEGIN_RE.sub(' ', line)
             body = DISPLAY_OPEN.sub(' ', body)
             display_buf = [body]
+            prev_prose_line = ''
             # single-line display closed on same line?
             env_close = ENV_END_RE.search(body)
             bracket_close = DISPLAY_CLOSE_ANY.search(body)
@@ -527,21 +787,49 @@ def _iter_math_spans(raw_lines):
                     (m for m in (env_close, bracket_close) if m is not None),
                     key=lambda m: m.start())
                 body = body[:close.start()]
-                yield (i, body)
+                yield (i, body, False, '', '')
                 display_buf = []
             continue
+        next_prose_line = ''
+        if idx + 1 < total_lines:
+            nxt_raw = raw_lines[idx + 1]
+            if not CODE_FENCE_RE.match(nxt_raw):
+                nxt = strip_comment(nxt_raw)
+                if (nxt.strip()
+                        and not DOLLAR_DISPLAY.match(nxt)
+                        and not ENV_BEGIN_RE.search(nxt)
+                        and not DISPLAY_OPEN.match(nxt.strip())):
+                    next_prose_line = nxt
         for m in INLINE_MATH_RE.finditer(line):
-            inner = m.group().strip('$')
-            yield (i, inner)
+            raw_span = m.group()
+            is_inline = not raw_span.startswith('$$')
+            inner = raw_span.strip('$')
+            before = line[:m.start()]
+            after = line[m.end():]
+            if is_inline:
+                if not before.strip() and prev_prose_line:
+                    before = prev_prose_line + ' ' + before
+                if (not after.strip() or after.strip() == ',') and next_prose_line:
+                    after = after + ' ' + next_prose_line
+            yield (i, inner, is_inline, before, after)
+        prev_prose_line = line if line.strip() else ''
+
+
+def _iter_math_spans(raw_lines):
+    """Yield (lineno, math_str) for inline $...$/$$...$$ and display blocks."""
+    for lineno, math, _is_inline, _before, _after in _iter_math_spans_with_context(raw_lines):
+        yield (lineno, math)
 
 
 def check_comma_splice(raw_lines, file_label, nlp):
     """Detect comma-as-connective inside math spans."""
     findings = []
-    for lineno, math in _iter_math_spans(raw_lines):
+    for lineno, math, is_inline, before_prose, after_prose in _iter_math_spans_with_context(raw_lines):
         if ',' not in math:
             continue
-        if _is_comma_splice(math, nlp):
+        if _is_comma_splice(
+                math, nlp, is_inline=is_inline,
+                before_prose=before_prose, after_prose=after_prose):
             findings.append({
                 'file': file_label,
                 'line': lineno,
