@@ -91,3 +91,32 @@ test('a reading past its reset time never refuses: the window it was exhausted i
   assert.equal(seatUsageSummary(low, NOW).leftPercent, 5)
   assert.match(seatMintVerdict(low, { now: NOW }).warn, /seat is low \(5% left/)
 })
+
+test('explicit group ordering keeps opus-agy below muse/claude/codex and per-model usage overrides harness usage', () => {
+  const agy3p = { harness: 'agy', account: '3p', label: 'agy (Claude/GPT)', status: 'ok', windows: [{ name: 'weekly', usedPercent: 11, resetsAtMs: NOW + 48 * HOUR }] }
+  const agyGem = { harness: 'agy', account: null, label: 'agy (Gemini)', status: 'ok', windows: [{ name: 'weekly', usedPercent: 0, resetsAtMs: NOW + 48 * HOUR }] }
+  const caps = {
+    machine: 'mini',
+    harnesses: {
+      agy: {
+        kind: 'agy', available: true, usage: agyGem,
+        models: [
+          { alias: 'opus-agy', id: 'claude-opus-5-5', group: 'gemini', level: 2, usage: agy3p },
+          { alias: 'neon', id: 'gemini-4-neon', group: 'gemini', level: 1 },
+        ],
+      },
+      codex: { kind: 'codex', available: true, models: [{ alias: 'sol', id: 'gpt-6.2-sol', group: 'codex', aliasOf: 'sol62' }, { alias: 'sol62', id: 'gpt-6.2-sol', group: 'codex', aliasedBy: 'sol' }] },
+      claude: { kind: 'claude', available: true, models: [{ alias: 'opus', id: 'claude-opus-5-5', group: 'claude' }] },
+      muse: { kind: 'muse', available: true, models: [{ alias: 'muse', id: 'muse-spark-1.3-contributor', group: 'muse' }] },
+    },
+  }
+  const flat = flattenAvailableSpawnModels(caps)
+  assert.deepEqual(flat.aliases, ['muse', 'opus', 'sol', 'sol62', 'neon', 'opus-agy'])
+  assert.equal(flat.models.find(m => m.alias === 'opus-agy').usage.account, '3p')
+  assert.equal(flat.models.find(m => m.alias === 'neon').usage.account, null)
+  assert.equal(flat.models.find(m => m.alias === 'sol').aliasOf, 'sol62')
+  assert.equal(flat.models.find(m => m.alias === 'sol62').aliasedBy, 'sol')
+
+  const staleSummary = seatUsageSummary({ ...agy3p, stale: true, observedAt: NOW - 15 * 60_000 }, NOW)
+  assert.match(staleSummary.text, /89% left · resets in 2d 0h · as of 15m ago/)
+})

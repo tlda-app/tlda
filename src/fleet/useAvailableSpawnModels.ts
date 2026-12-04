@@ -30,6 +30,9 @@ export type AvailableSpawnModels = {
     group?: string | null
     level?: number | null
     description?: string
+    aliasOf?: string | null
+    aliasedBy?: string | null
+    pinned?: boolean
     options: Record<string, SpawnModelOptionSpec>
     usage?: SeatUsage | null
   }>

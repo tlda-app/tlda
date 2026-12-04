@@ -155,15 +155,17 @@ function getStagedTabCompletion(input: string, projects: string[], catName: stri
 const SEG_LABELS = ['project', 'name', 'model', 'option']
 
 // Candidate list for the token the cursor is currently in.
-// Shows canonical values only (not shorthand aliases) so the dropdown stays readable.
-function getSegmentCandidates(input: string, projects: string[], models: string[], optionSpecs: SpawnOptionSpecs): { pos: number; prefix: string; candidates: string[] } {
+// Shows primary models when untyped (hiding pinned/aliased version entries
+// like fable51/fable52); typing searches the full model list so exact versions
+// remain one keystroke away.
+function getSegmentCandidates(input: string, projects: string[], models: string[], optionSpecs: SpawnOptionSpecs, primaryModels: string[] = models): { pos: number; prefix: string; candidates: string[] } {
   const { pos, prefix } = activeMintToken(input)
+  const typed = pos === 4 ? (prefix.includes(':') ? prefix.slice(prefix.indexOf(':') + 1) : prefix) : prefix
   let pool: string[] = []
   if (pos === 1) pool = projects
   else if (pos === 2) pool = CAT_NAMES
-  else if (pos === 3) pool = models
+  else if (pos === 3) pool = typed ? models : (primaryModels.length ? primaryModels : models)
   else if (pos === 4) pool = mintOptionCandidates(prefix, optionSpecs)
-  const typed = pos === 4 ? (prefix.includes(':') ? prefix.slice(prefix.indexOf(':') + 1) : prefix) : prefix
   const lower = typed.toLowerCase()
   const candidates = typed
     ? pool.filter(c => c.toLowerCase().startsWith(lower) && (pos === 1 || c !== typed))
@@ -915,6 +917,14 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     agentHover.setSpawnModels(spawnModelInfo.models)
   }, [agentHover, spawnModelInfo.models])
   const spawnModels = spawnModelInfo.aliases
+  const primarySpawnModels = useMemo(() => {
+    const primary = spawnModelInfo.models.filter(model => !model.pinned && !model.aliasedBy).map(model => model.alias)
+    return primary.length ? primary : spawnModels
+  }, [spawnModelInfo.models, spawnModels])
+  const modelByAlias = useMemo(
+    () => new Map(spawnModelInfo.models.map(model => [model.alias, model])),
+    [spawnModelInfo.models],
+  )
   const defaultSpawnModel = spawnModelInfo.defaultAlias
   const [catName] = useState(() => CAT_NAMES[Math.floor(Math.random() * CAT_NAMES.length)])
   const spawnInputRef = useRef<HTMLInputElement>(null)
@@ -961,8 +971,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }), [activeOptionSpecs, connectedDaemons, shownMintMachine, selectedModelKind, spawnModelInfo.claudeAccounts, spawnModelInfo.defaultClaudeAccount])
   const mintLabels = useMemo(() => mintOptionLabels(mintOptions, parsedSpawn.options || {}), [mintOptions, parsedSpawn.options])
   const { pos: segPos, candidates: rawCandidates } = useMemo(
-    () => getSegmentCandidates(spawnDoc, projectList, spawnModels, mintOptions),
-    [spawnDoc, projectList, spawnModels, mintOptions],
+    () => getSegmentCandidates(spawnDoc, projectList, spawnModels, mintOptions, primarySpawnModels),
+    [spawnDoc, projectList, spawnModels, mintOptions, primarySpawnModels],
   )
   const activeOptionKey = segPos === 4 ? (activeMintToken(spawnDoc).prefix.split(':')[0] || null) : null
   const accountUsage = (name: string) => spawnModelInfo.claudeAccounts.find(account => account.name === name)?.usage
@@ -1399,7 +1409,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                       disabled={!rawCandidates.includes(candidate)}
                       onMouseEnter={() => setDropdownIdx(segCandidates.indexOf(candidate))}
                       onMouseDown={(e) => { e.preventDefault(); acceptCandidate(candidate) }}
-                    >{segPos === 4 && /:./.test(candidate) ? <span className="fleet-agents-mint-option-value">{candidate.slice(candidate.indexOf(':') + 1)}</span> : candidate}{segPos === 4 && (activeOptionKey === 'seat' || candidate.startsWith('seat:')) && seatUsageSummary(accountUsage(candidate.replace(/^seat:/, ''))) && (
+                    >{segPos === 4 && /:./.test(candidate) ? <span className="fleet-agents-mint-option-value">{candidate.slice(candidate.indexOf(':') + 1)}</span> : candidate}{segPos === 3 && modelByAlias.get(candidate)?.aliasOf && (
+                      <span className="fleet-agents-mint-seat" title={modelByAlias.get(candidate)?.id || undefined}> → {modelByAlias.get(candidate)!.aliasOf}</span>
+                    )}{segPos === 4 && (activeOptionKey === 'seat' || candidate.startsWith('seat:')) && seatUsageSummary(accountUsage(candidate.replace(/^seat:/, ''))) && (
                       <span className="fleet-agents-mint-seat"> · {seatUsageSummary(accountUsage(candidate.replace(/^seat:/, '')))!.text}</span>
                     )}{segPos === 3 && seatLine(candidate) && (
                       <span className={'fleet-agents-mint-seat' + (seatLine(candidate)!.exhausted ? ' is-exhausted' : '')}

@@ -104,6 +104,9 @@ function normalizeSpec(spec) {
     options,
     ...(harnessOptions ? { harnessOptions } : {}),
     tags: Array.isArray(spec.tags) ? spec.tags.map(tag => String(tag).trim()).filter(Boolean) : [],
+    ...(typeof spec.aliasOf === 'string' && spec.aliasOf.trim() ? { aliasOf: spec.aliasOf.trim() } : {}),
+    ...(typeof spec.aliasedBy === 'string' && spec.aliasedBy.trim() ? { aliasedBy: spec.aliasedBy.trim() } : {}),
+    ...(spec.pinned === true ? { pinned: true } : {}),
     available: spec.available !== false,
     verified: spec.verified !== false,
   }

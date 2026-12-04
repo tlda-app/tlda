@@ -352,6 +352,7 @@ function normalizeDaemonModelRows(models = {}) {
       ...(Array.isArray(row.tags) ? { tags: row.tags } : {}),
       ...(typeof row.available === 'boolean' ? { available: row.available } : {}),
       ...(typeof row.verified === 'boolean' ? { verified: row.verified } : {}),
+      ...(row.pinned === true ? { pinned: true } : {}),
       ...(cap ? { cap } : {}),
       harnessOptions: hasOwnHarnessOptions
         ? ownHarnessOptions
@@ -374,8 +375,77 @@ function normalizeDaemonModelRows(models = {}) {
   if (canonical) {
     defaultModel = String(models.default || '').trim() || null
     if (!defaultModel) throw new Error('models.default is required when models.values is configured')
-    for (const [alias, entry] of Object.entries(models.values)) {
-      addModelSpec(alias, null, entry, {})
+    const rawValues = models.values
+    const resolvedCache = new Map()
+    const pointerTargets = new Map()
+
+    function resolveRow(rawKey, stack = []) {
+      const key = String(rawKey || '').trim()
+      if (resolvedCache.has(key)) return resolvedCache.get(key)
+      if (!Object.prototype.hasOwnProperty.call(rawValues, key)) {
+        throw new Error(`daemon model "${stack[stack.length - 1] || key}" references unknown model "${key}"`)
+      }
+      if (stack.includes(key)) {
+        throw new Error(`daemon model reference cycle: ${[...stack, key].join(' -> ')}`)
+      }
+      const raw = rawValues[key]
+      const row = typeof raw === 'string' ? { id: raw } : (raw || {})
+      if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        resolvedCache.set(key, raw)
+        return raw
+      }
+      const aliasOf = typeof row.aliasOf === 'string' && row.aliasOf.trim()
+        ? row.aliasOf.trim()
+        : (typeof row.alias_of === 'string' && row.alias_of.trim() ? row.alias_of.trim() : null)
+      const extendsKey = typeof row.extends === 'string' && row.extends.trim() ? row.extends.trim() : null
+      if (aliasOf && extendsKey) {
+        throw new Error(`daemon model "${key}" cannot set both aliasOf and extends`)
+      }
+      if (aliasOf) {
+        const base = resolveRow(aliasOf, [...stack, key])
+        if (!base || typeof base !== 'object') {
+          throw new Error(`daemon model "${key}" aliasOf "${aliasOf}" is not a valid model`)
+        }
+        const { aliasOf: _a, alias_of: _a2, extends: _e, pinned: _basePinned, ...rest } = row
+        // A pointer alias inherits the target's full definition without inheriting pinned: true.
+        const merged = { ...base, ...rest }
+        if (row.pinned !== true) delete merged.pinned
+        pointerTargets.set(key, aliasOf)
+        resolvedCache.set(key, merged)
+        return merged
+      }
+      if (extendsKey) {
+        const base = resolveRow(extendsKey, [...stack, key])
+        if (!base || typeof base !== 'object') {
+          throw new Error(`daemon model "${key}" extends "${extendsKey}" is not a valid model`)
+        }
+        const { extends: _e, ...rest } = row
+        const merged = {
+          ...base,
+          ...rest,
+          ...(base.harness && rest.harness && typeof base.harness === 'object' && typeof rest.harness === 'object'
+            ? { harness: { ...base.harness, ...rest.harness } }
+            : {}),
+        }
+        if (row.pinned === undefined) delete merged.pinned
+        resolvedCache.set(key, merged)
+        return merged
+      }
+      resolvedCache.set(key, row)
+      return row
+    }
+
+    for (const alias of Object.keys(rawValues)) {
+      const resolved = resolveRow(alias)
+      addModelSpec(alias, null, resolved, {})
+    }
+    for (const [alias, target] of pointerTargets.entries()) {
+      if (modelSpecs[alias]) modelSpecs[alias].aliasOf = target
+      // Mark the target version as backed by a moving pointer so pickers can
+      // show the pointer (`fable`) once instead of duplicating `fable` + `fable52`.
+      if (modelSpecs[target] && !modelSpecs[alias]?.pinned && !modelSpecs[target].aliasedBy) {
+        modelSpecs[target].aliasedBy = alias
+      }
     }
     if (defaultModel && !modelSpecs[defaultModel]) {
       throw new Error(`models.default "${defaultModel}" is not in models.values`)

@@ -1,6 +1,14 @@
+// Explicit picker order: primary fleets first, never accidental alphabetical
+// order where `agy` (`opus-agy`) floats above everything else.
+const GROUP_ORDER = ['muse', 'claude', 'codex', 'gemini', 'agy', 'deepseek', 'goose']
+
+function groupRank(group) {
+  const idx = GROUP_ORDER.indexOf(String(group || '').toLowerCase())
+  return idx >= 0 ? idx : GROUP_ORDER.length
+}
+
 export function flattenAvailableSpawnModels(capabilities) {
   const harnesses = capabilities?.harnesses || {}
-  const aliases = []
   const seen = new Set()
   const models = []
 
@@ -11,7 +19,6 @@ export function flattenAvailableSpawnModels(capabilities) {
       if (model.verified === false || model.available === false) continue
       if (seen.has(model.alias)) continue
       seen.add(model.alias)
-      aliases.push(model.alias)
       models.push({
         alias: model.alias,
         id: model.id || model.model || '',
@@ -19,12 +26,23 @@ export function flattenAvailableSpawnModels(capabilities) {
         group: model.group || harness.kind || null,
         level: typeof model.level === 'number' ? model.level : null,
         description: typeof model.description === 'string' ? model.description : '',
+        aliasOf: typeof model.aliasOf === 'string' && model.aliasOf ? model.aliasOf : null,
+        aliasedBy: typeof model.aliasedBy === 'string' && model.aliasedBy ? model.aliasedBy : null,
+        pinned: model.pinned === true,
         options: model.options && typeof model.options === 'object' ? model.options : {},
-        // The seat this model launches on, when the probe was asked for usage.
-        usage: harness.usage || null,
+        // Per-model quota bucket when present (e.g. opus-agy -> agy 3p), else the harness seat.
+        usage: model.usage || harness.usage || null,
       })
     }
   }
+
+  models.sort((a, b) => (
+    groupRank(a.group) - groupRank(b.group)
+    || String(a.group || '').localeCompare(String(b.group || ''))
+    || (a.level ?? 0) - (b.level ?? 0)
+    || a.alias.localeCompare(b.alias)
+  ))
+  const aliases = models.map(model => model.alias)
 
   const preferredDefault = capabilities?.default?.alias || ''
   const defaultAlias = preferredDefault && seen.has(preferredDefault)
@@ -42,7 +60,7 @@ export function flattenAvailableSpawnModels(capabilities) {
     aliases,
     claudeAccounts,
     defaultClaudeAccount: claudeAccounts.length ? (claude.defaultAccount || null) : null,
-    models: models.sort((a, b) => String(a.group || '').localeCompare(String(b.group || '')) || (a.level ?? 0) - (b.level ?? 0) || a.alias.localeCompare(b.alias)),
+    models,
     defaultAlias,
     machine: capabilities?.machine || null,
     generated_at: capabilities?.generated_at || null,
@@ -104,14 +122,19 @@ export function seatUsageSummary(usage, now = Date.now()) {
   const tightest = windows.reduce((worst, w) => (!worst || w.usedPercent > worst.usedPercent ? w : worst), null)
   const reset = tightest?.resetsAtMs ? ` · resets in ${untilText(tightest.resetsAtMs, now)}` : ''
   const left = tightest ? `${Math.max(0, Math.round(100 - tightest.usedPercent))}% left${windows.length > 1 ? ` (${tightest.name})` : ''}` : 'no usage this window'
-  const stale = usage.stale ? ' · last good reading' : ''
+  const stale = usage.stale
+    ? (Number.isFinite(usage.observedAt)
+        ? ` · as of ${now - usage.observedAt < 60_000 ? '<1m' : untilText(now, usage.observedAt)} ago`
+        : ' · last good reading')
+    : ''
   const exhausted = usage.status === 'exhausted'
   const leftPercent = exhausted ? 0 : tightest ? Math.max(0, 100 - tightest.usedPercent) : 100
   return { exhausted, known: true, leftPercent, text: `${exhausted ? 'exhausted' : left}${reset}${stale}`, detail: windows.map(w => `${w.name} ${w.usedPercent}% used`).join(', ') }
 }
 
 // One line per seat on a machine's `spawn-availability` reply (asked with usage):
-// each available harness, and each declared Claude account under it.
+// each available harness, any distinct model-level quota bucket (e.g. agy 3p),
+// and each declared Claude account under it.
 export function seatUsageLines(capabilities, now = Date.now()) {
   const lines = []
   const line = (label, usage) => {
@@ -120,7 +143,20 @@ export function seatUsageLines(capabilities, now = Date.now()) {
   }
   for (const [kind, harness] of Object.entries(capabilities?.harnesses || {})) {
     if (!harness?.available) continue
-    line(kind === 'claude' ? 'claude (login in place)' : kind, harness.usage)
+    const claudeAccountNames = new Set((harness.accounts || []).map(a => a?.name).filter(Boolean))
+    const mirrorsDeclaredAccount = kind === 'claude' && harness.usage?.account && claudeAccountNames.has(harness.usage.account)
+    if (!mirrorsDeclaredAccount) {
+      line(kind === 'claude' ? 'claude (login in place)' : kind, harness.usage)
+    }
+    const seenModelBuckets = new Set()
+    for (const model of harness.models || []) {
+      const mu = model?.usage
+      if (!mu || mu === harness.usage) continue
+      const bucketKey = `${mu.harness || kind}:${mu.account || mu.label || ''}`
+      if (seenModelBuckets.has(bucketKey)) continue
+      seenModelBuckets.add(bucketKey)
+      line(mu.label || `${kind} (${mu.account || model.alias})`, mu)
+    }
     for (const account of harness.accounts || []) line(`claude account ${account.name}`, account.usage)
   }
   return lines
@@ -133,7 +169,9 @@ export function seatUsageLinesFromSeats(seats, now = Date.now()) {
   for (const seat of seats || []) {
     const s = seatUsageSummary(seat, now)
     if (!s) continue
-    const label = seat.harness === 'claude' ? (seat.account ? `claude account ${seat.account}` : 'claude (login in place)') : seat.harness
+    const label = seat.harness === 'claude'
+      ? (seat.account ? `claude account ${seat.account}` : 'claude (login in place)')
+      : (seat.account ? (seat.label || `${seat.harness} (${seat.account})`) : seat.harness)
     lines.push(`- ${label}: ${s.text}${s.exhausted ? ' ⚠️' : ''}${s.known ? '' : ` — ${s.detail}`}`)
   }
   return lines
