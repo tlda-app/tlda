@@ -64,3 +64,95 @@ test('Bash hook contacts the server only for tracked reads and never blocks the 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Codex apply_patch flushes a completed SKILL.md shell read from the local rollout before blocking', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'education-hook-codex-race-'))
+  const agentCfg = join(root, 'lane-cfg')
+  const skillFile = join(agentCfg, 'skills', 'slide-design', 'SKILL.md')
+  mkdirSync(join(skillFile, '..'), { recursive: true })
+  writeFileSync(skillFile, '---\nname: slide-design\ndescription: Slide design rules\n---\nLine 5\nLine 6\n')
+
+  const transcriptPath = join(root, 'rollout-codex.jsonl')
+  writeFileSync(transcriptPath, [
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-12-04T12:00:00.000Z',
+      payload: {
+        type: 'function_call',
+        name: 'exec_command',
+        call_id: 'call_read_skill',
+        arguments: JSON.stringify({ cmd: `cat '${skillFile}'`, workdir: root }),
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-12-04T12:00:00.200Z',
+      payload: {
+        type: 'function_call_output',
+        call_id: 'call_read_skill',
+        output: 'Exit code: 0\nOutput:\n---\nname: slide-design\n',
+      },
+    }),
+  ].join('\n') + '\n')
+
+  let cleared = false
+  const requests = []
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost')
+    const params = Object.fromEntries(url.searchParams)
+    requests.push(params)
+    if (params.skill_reads) {
+      const reads = JSON.parse(params.skill_reads)
+      if (reads.some(r => r.skillKey === 'skill:slide-design' && r.start === 1 && r.end === r.totalLines)) {
+        cleared = true
+      }
+    }
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify(cleared ? { skills: [] } : { skill: 'slide-design', skills: ['slide-design'] }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const patch = '*** Begin Patch\n*** Update File: decks/lec.qmd\n@@ -1 +1 @@\n-a\n+b\n*** End Patch\n'
+
+  const runPatch = (extraInput = {}) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, '../bin/education-hook.mjs')], {
+      cwd: root,
+      env: {
+        ...process.env,
+        FLEET_ID: 'fleet:codex-race-probe',
+        FLEET_HARNESS: 'codex',
+        TLDA_FLEET_API: base,
+        TLDA_AGENT_CONFIG_DIR: agentCfg,
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let stdout = '', stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', reject)
+    child.on('exit', code => resolve({ code, stdout, stderr }))
+    child.stdin.end(JSON.stringify({
+      tool_name: 'apply_patch',
+      tool_input: { command: patch },
+      cwd: root,
+      ...extraInput,
+    }))
+  })
+
+  try {
+    // Control: without a transcript read, the gate still blocks.
+    const blocked = await runPatch()
+    assert.equal(blocked.code, 0, blocked.stderr)
+    assert.equal(JSON.parse(blocked.stdout).decision, 'block')
+
+    // With the completed rollout read present locally, the gate flushes it and unblocks.
+    const allowed = await runPatch({ transcript_path: transcriptPath })
+    assert.equal(allowed.code, 0, allowed.stderr)
+    assert.equal(allowed.stdout, '', 'completed rollout SKILL.md read should clear the edit without blocking')
+    assert.equal(cleared, true)
+    assert.ok(requests.some(r => r.skill_reads && JSON.parse(r.skill_reads)[0].skillKey === 'skill:slide-design'))
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    rmSync(root, { recursive: true, force: true })
+  }
+})

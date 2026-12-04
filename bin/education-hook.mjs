@@ -15,7 +15,7 @@
  * skills and blocks until each one is read, loaded, or explicitly dismissed.
  */
 
-import { readFileSync, realpathSync } from 'fs'
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'fs'
 import { isAbsolute, join, resolve as resolvePath } from 'path'
 import { homedir } from 'os'
 import http from 'http'
@@ -28,6 +28,9 @@ import { resolveAgentSurface } from '../shared/agent-surface.mjs'
 // of CPU each on the Mini, 2026-12-02); each is imported only on the path that
 // needs it, and the launcher hands the server's address over as TLDA_FLEET_API.
 const loadReadTracking = () => import('../shared/partial-skill-reads.mjs')
+const loadCodexActivity = () => import('../agent-runtime/codex-activity.mjs')
+
+const TRANSCRIPT_TAIL_BYTES = 512 * 1024
 
 // Harnesses whose `mcp-server` process enforces `GATED_MCP_TOOLS` + `dismiss`
 // (`HARNESS[kind].educationGate === true` in `shared/harness.ts`).
@@ -132,6 +135,129 @@ export function skillCandidatePaths(skill, env = process.env, home = homedir()) 
 function envFromDaemonKey(value) {
   const m = String(value || '').match(/^[^:]+:(.+)$/)
   return m?.[1] || null
+}
+
+function readTailLines(filePath, maxBytes = TRANSCRIPT_TAIL_BYTES) {
+  let fd
+  try {
+    fd = openSync(filePath, 'r')
+    const { size } = fstatSync(fd)
+    if (size <= 0) return []
+    const start = Math.max(0, size - maxBytes)
+    const len = size - start
+    const buf = Buffer.allocUnsafe(len)
+    readSync(fd, buf, 0, len, start)
+    let text = buf.toString('utf8')
+    if (start > 0) {
+      const nl = text.indexOf('\n')
+      text = nl >= 0 ? text.slice(nl + 1) : ''
+    }
+    return text.split('\n').filter(Boolean)
+  } catch {
+    return []
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch { /* ignore fd close failure */ }
+    }
+  }
+}
+
+function resolveTranscriptPath(hookInput, harnessKind, env = process.env, home = homedir()) {
+  if (typeof hookInput?.transcript_path === 'string' && hookInput.transcript_path.trim()) {
+    return hookInput.transcript_path.trim()
+  }
+  if (harnessKind !== 'codex') return null
+  const threadId = String(hookInput?.session_id || env?.CODEX_THREAD_ID || '').trim()
+  if (!threadId) return null
+  const codexHome = env?.CODEX_HOME || join(home, '.codex')
+  const sessionsRoot = join(codexHome, 'sessions')
+  const suffix = `-${threadId}.jsonl`
+  const now = Date.now()
+  for (let daysBack = 0; daysBack <= 2; daysBack++) {
+    const d = new Date(now - daysBack * 86_400_000)
+    const dayDir = join(
+      sessionsRoot,
+      String(d.getFullYear()),
+      String(d.getMonth() + 1).padStart(2, '0'),
+      String(d.getDate()).padStart(2, '0'),
+    )
+    let entries
+    try { entries = readdirSync(dayDir) } catch { continue }
+    const hit = entries.find(name => name.endsWith(suffix))
+    if (hit) return join(dayDir, hit)
+  }
+  return null
+}
+
+// Recover skill reads already completed in the agent's local transcript when
+// the edit-only PreToolUse hook fires ahead of the daemon's async transcript
+// tail. Runs ONLY on the rare about-to-block edit path so unblocked edits pay
+// zero I/O and ordinary shell/read calls need no hook.
+export async function collectCompletedTranscriptSkillReads({
+  transcriptPath,
+  owedSet,
+  cwd = '',
+  harnessKind = '',
+}) {
+  if (!transcriptPath || !owedSet || owedSet.size === 0) return []
+  const lines = readTailLines(transcriptPath)
+  if (!lines.length) return []
+  const [{ skillReadRanges }, codexMod] = await Promise.all([
+    loadReadTracking(),
+    harnessKind === 'codex' ? loadCodexActivity() : Promise.resolve(null),
+  ])
+  const toolUses = []
+  const okResults = new Set()
+  for (const line of lines) {
+    let parsed = null
+    if (codexMod) parsed = codexMod.parseCodexLine(line)
+    if (parsed?.type === 'assistant' && Array.isArray(parsed.blocks)) {
+      for (const block of parsed.blocks) {
+        if (block?.type === 'tool_use' && block.id) toolUses.push(block)
+      }
+      continue
+    }
+    if (parsed?.type === 'user' && Array.isArray(parsed.blocks)) {
+      for (const block of parsed.blocks) {
+        if (block?.type === 'tool_result' && block.id && !block.is_error) okResults.add(block.id)
+      }
+      continue
+    }
+    if (!codexMod) {
+      let obj
+      try { obj = JSON.parse(line) } catch { continue }
+      const content = obj?.message?.content
+      if (!Array.isArray(content)) continue
+      for (const block of content) {
+        if (block?.type === 'tool_use' && block.id) {
+          toolUses.push({ id: block.id, name: block.name, input: block.input })
+        } else if (block?.type === 'tool_result' && block.tool_use_id && !block.is_error) {
+          okResults.add(block.tool_use_id)
+        }
+      }
+    }
+  }
+  const matchesOwed = (skillKey) => {
+    const key = String(skillKey || '')
+    if (!key) return false
+    return owedSet.has(key) || (key.startsWith('skill:') && owedSet.has(key.slice(6)))
+  }
+  const deduped = []
+  const seen = new Set()
+  for (const block of toolUses) {
+    const baseId = String(block.id).split('#')[0]
+    if (!okResults.has(block.id) && !okResults.has(baseId)) continue
+    const input = block.input && typeof block.input === 'object' ? block.input : {}
+    const reads = skillReadRanges(block.name, input, { cwd: input.workdir || input.cwd || cwd })
+    for (const r of reads) {
+      if (!matchesOwed(r.skillKey)) continue
+      const k = `${r.filePath}:${r.start}:${r.end}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      deduped.push(r)
+    }
+  }
+  return deduped
 }
 
 function httpGet(url, { timeoutMs = 1000 } = {}) {
@@ -244,7 +370,10 @@ export async function evaluate(hookInput = {}, qualificationTool = null) {
   const owedSet = new Set()
   const partialBySkill = new Map()
 
-  if (editedTargets.length > 0) {
+  const queryEditedTargets = async () => {
+    owedSkills.length = 0
+    owedSet.clear()
+    partialBySkill.clear()
     for (const target of editedTargets) {
       const pending = await httpGet(buildUrl({ tool: target.tool, file: target.filePath }))
       const list = Array.isArray(pending?.skills) && pending.skills.length
@@ -258,6 +387,27 @@ export async function evaluate(hookInput = {}, qualificationTool = null) {
       }
       for (const p of pending?.partial || []) {
         if (p?.skill) partialBySkill.set(p.skill, p)
+      }
+    }
+  }
+
+  if (editedTargets.length > 0) {
+    await queryEditedTargets()
+    // When education-gate is edit-only (no per-Bash/Read hook), a shell read of
+    // SKILL.md immediately before apply_patch/Edit can beat the daemon's async
+    // transcript tail. Flush any already-completed matching reads from the
+    // local transcript and re-check with the server before blocking.
+    if (owedSkills.length > 0) {
+      const transcriptPath = resolveTranscriptPath(hookInput, harnessKind, process.env)
+      const transcriptReads = await collectCompletedTranscriptSkillReads({
+        transcriptPath,
+        owedSet,
+        cwd,
+        harnessKind,
+      })
+      if (transcriptReads.length > 0) {
+        await httpGet(buildUrl({ tool: 'Bash', skill_reads: JSON.stringify(transcriptReads) }), { timeoutMs: 5000 })
+        await queryEditedTargets()
       }
     }
   } else {
