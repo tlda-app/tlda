@@ -281,10 +281,18 @@ browser. Work with your human and agent collaborators.
 
 ### Work on your own machine
 
-On macOS or Linux, run this.
+On macOS or Linux, with Node 22, install tlda from its repository, then link
+your paper.
 
 ```bash
-npm install -g github:tlda-app/tlda
+git clone https://github.com/tlda-app/tlda
+cd tlda
+npm install --ignore-scripts
+node cli/tlda.mjs config init
+npm rebuild
+npm install
+npm link
+cd ..
 git clone <project-url>
 cd <project-directory>
 tlda config init
@@ -477,12 +485,21 @@ machine your collaborators can reach.
 
 ### Install the host
 
-You need tlda, a TeX distribution with `latexmk` and `dvisvgm`, and
-`latexdiff`.
+You need Node 22, tlda, a TeX distribution with `latexmk` and `dvisvgm`, and
+`latexdiff`. Install tlda from its repository.
 
 ```bash
-npm install -g github:tlda-app/tlda
+git clone https://github.com/tlda-app/tlda
+cd tlda
+npm install --ignore-scripts
+node cli/tlda.mjs config init
+npm rebuild
+npm install
+npm link
 ```
+
+The first install runs with scripts off because the viewer build reads the
+settings that `tlda config init` writes; `npm link` puts `tlda` on your path.
 
 Install a TeX distribution that provides those three commands through your
 operating system's package manager. tlda builds papers with pdfLaTeX, so a

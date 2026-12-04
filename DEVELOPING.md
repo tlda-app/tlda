@@ -9,9 +9,9 @@ Bugs, questions and proposed changes all go to
 
 ## What you need
 
-- **Node 20 or newer.** The native dependencies won't build on anything older.
-  Node 22 is the safe choice; 20 and 23 are what the release and deploy pipelines
-  use, so they're the best tested.
+- **Node 22.** The server loads TypeScript modules directly, so it needs Node's
+  built-in type stripping; on Node 20 it stops with `ERR_UNKNOWN_FILE_EXTENSION`
+  for a `.ts` file. The native dependencies won't build on anything older than 20.
 - **Git.**
 - **A TeX distribution** with `latexmk` and `dvisvgm`, if you want to build LaTeX
   papers. On macOS, `brew install --cask mactex-no-gui` gets both. You can skip
@@ -28,8 +28,17 @@ slide and HTML documents, and a Chromium for the browser-driven tests.
 ```bash
 git clone https://github.com/tlda-app/tlda
 cd tlda
+npm install --ignore-scripts
+node cli/tlda.mjs config init
+npm rebuild
 npm install
 ```
+
+The first install runs with scripts off so that `tlda config init` can write
+`~/.config/tlda/` before anything is built: the `prepare` build below reads the
+active environment from there, and `config init` itself needs the installed
+dependencies. `npm rebuild` then builds the native dependencies and the second
+`npm install` runs the patches and the build.
 
 **`npm install` takes a long time — around fifty minutes on a laptop, and about
 620 MB.** It is not stuck. Two things make it slow:
@@ -59,8 +68,8 @@ tlda config init
 ```
 
 ```
-✓ created /Users/you/.config/tlda/daemon.yaml
-✓ created /Users/you/.config/tlda/server.yaml
+✓ created ~/.config/tlda/daemon.yaml
+✓ created ~/.config/tlda/server.yaml
 
 Environments:
   * local (active)
@@ -76,7 +85,7 @@ It only writes files that are missing. Running it again over a config you've
 edited tells you so and changes nothing:
 
 ```
-· /Users/you/.config/tlda/daemon.yaml already exists — unchanged
+· ~/.config/tlda/daemon.yaml already exists — unchanged
 ```
 
 Nothing runs it for you. If you see `daemon.yaml not found`, that error names
