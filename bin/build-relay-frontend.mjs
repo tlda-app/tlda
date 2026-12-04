@@ -173,9 +173,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     throw new Error(`Missing built viewer at ${join(distDir, 'index.html')}`)
   }
 
+  const EXCLUDED_RELAY_FILES = new Set(['.DS_Store', 'classroom.html', 'click-collect.html', 'qa-inject.js'])
   rmSync(outDir, { recursive: true, force: true })
   mkdirSync(outDir, { recursive: true })
-  cpSync(distDir, outDir, { recursive: true })
+  cpSync(distDir, outDir, {
+    recursive: true,
+    filter: (src) => {
+      if (src.endsWith('.map')) return false
+      const base = src.split('/').pop()
+      return !EXCLUDED_RELAY_FILES.has(base)
+    },
+  })
 
   const builtIndex = readFileSync(join(distDir, 'index.html'), 'utf8')
   const relayIndex = renderRelayIndexHtml(builtIndex, {
