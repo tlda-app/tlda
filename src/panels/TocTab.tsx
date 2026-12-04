@@ -91,7 +91,7 @@ const EMPTY_MARKS: TocMarks = { byPage: new Map<number, TocMarkRow>(), bySource:
 
 const EMPTY_PAGE_FILES: readonly string[] = []
 
-export function TocTab({ query = '', rowAddition, singlePageOutline = false, pageFilesOverride }: { query?: string; rowAddition?: (key: string | undefined, row?: { targetFile?: string; level: string }) => ReactNode; singlePageOutline?: boolean; pageFilesOverride?: readonly string[] }) {
+export function TocTab({ query = '', rowAddition, singlePageOutline = false, pageFilesOverride, onOpenPublishedPage }: { query?: string; rowAddition?: (key: string | undefined, row?: { targetFile?: string; level: string }) => ReactNode; singlePageOutline?: boolean; pageFilesOverride?: readonly string[]; onOpenPublishedPage?: (file: string, anchor?: string) => void }) {
   const workshopEffects = useWorkshopEffects()
   const editor = useEditor()
   const doc = useContext(ProjectContext)
@@ -404,6 +404,11 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
 
   const handleHtmlNav = useCallback((pageNum: number, anchor?: string, targetFile?: string, variant?: 'slides') => {
     if (!doc) return
+    if (onOpenPublishedPage) {
+      const file = pageFilesOverride?.[pageNum - 1]
+      if (file) onOpenPublishedPage(file, anchor)
+      return
+    }
     if (targetFile) {
       window.postMessage({ type: 'tlda-navigate', targetFile, anchor: anchor || null, variant, shapeId: null }, '*')
       return
@@ -421,7 +426,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     } else {
       navigateToPage(editor, doc, pageNum)
     }
-  }, [editor, doc])
+  }, [editor, doc, pageFilesOverride, onOpenPublishedPage])
 
   const toggleSection = useCallback((idx: number) => {
     setCollapsed(prev => {
@@ -1401,7 +1406,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         </div>,
         document.body
       )}
-      <div className={`toc-bottom-controls${compactControls ? ' toc-bottom-controls--compact' : ''}`}>
+      {!onOpenPublishedPage && <div className={`toc-bottom-controls${compactControls ? ' toc-bottom-controls--compact' : ''}`}>
         <PlaceStackNav />
         <CameraLinkToggle />
         {workshopEffects && <JoinVoiceVideoToggle />}
@@ -1445,8 +1450,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             </span>
           </button>
         ))}
-      </div>
-      {/* HideDefsToggle removed */}
+      </div>}
     </div>
   )
 }

@@ -1,6 +1,6 @@
 /* eslint-disable react-hooks/set-state-in-effect -- These effects reconcile the external Classroom session, requested document and media loader. Their state resets are bounded by those inputs, rather than derived from a render. Keep them with the corresponding subscriptions until those external loaders expose a subscribable state. */
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { DefaultToolbar, SelectToolbarItem, DrawToolbarItem, HighlightToolbarItem, EraserToolbarItem, Tldraw, AssetRecordType, createShapeId, type Editor, type TLShape, type TLShapePartial } from 'tldraw'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { Tldraw, AssetRecordType, createShapeId, type Editor, type TLShape, type TLShapePartial } from 'tldraw'
 import { useSync } from '@tldraw/sync'
 import { unzipSync, strFromU8 } from 'fflate'
 import { parse as parseYaml } from 'yaml'
@@ -29,6 +29,11 @@ import { ClassroomNavigation } from './ClassroomNavigation'
 import { solutionEntry } from './solutionEntry'
 import { ClassroomDeckNavigator } from './ClassroomDeck'
 import { handedInBeside, receivedPage } from './handedInBeside'
+import { FormatToolbar } from '../toolbar/FormatToolbar'
+import { BookLayersControl } from './BookLayersControl'
+import { presentationPath } from '../presentationRoute'
+
+const PublishedBookPanel = lazy(() => import('./PublishedBookPanel'))
 
 export interface ClassroomPage { documentKey: string; file: string; width?: number; height?: number; fixedSize?: boolean; title?: string; sourceUrl?: string; anchor?: string;
   /** The page's published declaration, as page-info records it: a posted solution says `variant: 'solutions'` and names its source. */
@@ -45,7 +50,7 @@ const annotationVisibility = (shape: TLShape) => ['html-page', 'svg-page', 'doc-
 // Testing's presentation chrome (SvgDocument): no page, main or share menus, no
 // cursor chat, and the compact layout that folds the style panel into the toolbar.
 const readerComponents = { PageMenu: null, MainMenu: null, SharePanel: null, CursorChatBubble: null,
-  Toolbar: () => <DefaultToolbar><SelectToolbarItem /><DrawToolbarItem /><HighlightToolbarItem /><EraserToolbarItem /></DefaultToolbar> }
+  Toolbar: () => <FormatToolbar toolIds={['select', 'draw', 'highlight', 'eraser']} /> }
 
 export async function openClassroomPage(): Promise<ClassroomPage | null> {
   const documentKey = params().get('document')
@@ -256,11 +261,6 @@ function SyncedLayer({ roomId, documentEditor, target, onEditor, visible = true 
     shapeVisibility={annotationVisibility} visible={visible} isWriteTarget={target} onEditorMount={editor => { setEditor(editor); onEditor?.(editor) }} />
 }
 
-// Below the Class layer / Mine control: it sits 8px from the reader's top and
-// measures 43px tall in Chromium at desktop and phone widths, so its bottom
-// edge is at 51px; 5px more keeps the page's first line clear of it.
-const LAYER_CONTROL_CLEARANCE_PX = 56
-
 export function ClassroomDocument({ page, beside = null, identity, assignment, submission, status, onStudent, onPage, onOpenSolution }: {
   page: ClassroomPage; beside?: ClassroomPage | null; identity: ClassroomIdentity | null; assignment?: Assignment; submission: Submission | null; status: CourseStatus | null;
   onStudent: (studentId: string) => void; onPage: (page: ClassroomPage) => void; onOpenSolution: () => Promise<void>;
@@ -269,6 +269,7 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
   const [mine, setMine] = useState<Editor | null>(null)
   const [common, setCommon] = useState<Editor | null>(null)
   const [commonEnabled, setCommonEnabled] = useState(false)
+  const [mineVisible, setMineVisible] = useState(true)
   const [classRoom, setClassRoom] = useState<{ identity: ClassroomIdentity; documentKey: string; capability: ClassRoomAccess | null; error?: string } | null>(null)
   const [target, setTarget] = useState<'mine' | 'common'>('mine')
   const [mediaError, setMediaError] = useState('')
@@ -292,17 +293,17 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
   const besideShapeId = useMemo(() => createShapeId(`classroom-beside-${encodeURIComponent(page.file)}`), [page.file])
   const besideUrl = beside && !media ? appendToken(documentUrl(beside)) : ''
   const besideWidth = beside?.width || 800
-  const targetMine = useCallback(() => setTarget('mine'), [])
+  const targetMine = useCallback(() => { setMineVisible(true); setTarget('mine') }, [])
   useEffect(() => {
     let cancelled = false
-    setClassRoom(null); setCommonEnabled(false); setCommon(null); setTarget('mine')
+    setClassRoom(null); setCommonEnabled(false); setCommon(null); targetMine()
     if (identity) void classroomApi.classRoom(page.documentKey).then(capability => {
       if (!cancelled) setClassRoom({ identity, documentKey: page.documentKey, capability })
     }).catch(failure => {
       if (!cancelled) setClassRoom({ identity, documentKey: page.documentKey, capability: null, error: failure.message })
     })
     return () => { cancelled = true }
-  }, [identity, page.documentKey])
+  }, [identity, page.documentKey, targetMine])
   const navigation = useMemo(() => ({ anchor: page.anchor, addressShape: shapeId,
     fixedSize: page.fixedSize && page.width && page.height ? { w: page.width, h: page.height } : undefined, open: (source: string, path: string, anchor: string | null, title: string | null) => {
     void (async () => {
@@ -317,6 +318,20 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
         ...(page.sourceUrl ? { sourceUrl: `${target.origin}${target.pathname}` } : {}), title: title || undefined, anchor: anchor || undefined })
     })().catch(failure => setMediaError(failure.message))
   } }), [page, onPage, shapeId])
+  const openTocPage = async (file: string, anchor?: string) => {
+    if (!await saveSticky()) return
+    if (file === page.file) {
+      onPage({ ...page, anchor: anchor ?? '' })
+      window.dispatchEvent(new CustomEvent('toc-toggle', { detail: { open: false } }))
+      return
+    }
+    // Open through the published reader entry. It resolves deck dimensions,
+    // solution entitlement and the destination page's own annotation rooms.
+    const url = new URL(presentationPath('app', page.documentKey, file, 'files', FILES_BASE), window.location.href)
+    url.searchParams.set('course', classroomCourseId())
+    url.hash = anchor || ''
+    window.location.assign(url)
+  }
   useEffect(() => {
     if (!editor || !media) return
     const abort = new AbortController()
@@ -393,24 +408,28 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
           documentEditor.createShape({ id: shapeId, type: 'html-page', x: 16, y: 16, isLocked: true,
             props: { w: page.width || 800, h: page.height || 1100, url: appendToken(documentUrl(page)) } } as unknown as TLShapePartial)
           const zoom = Math.max(0.1, Math.min(1, (documentEditor.getViewportScreenBounds().w - 220) / (page.width || 800)))
-          // The page opens below the Class layer / Mine control, which sits
-          // over the reader's top-left corner for anyone signed in, student or
-          // teacher; at the old origin it covered the start of the page
-          // heading. The offset is in screen pixels, so it holds at every
-          // zoom. The page and its marks keep their coordinates.
-          const clearance = identity ? LAYER_CONTROL_CLEARANCE_PX : 0
-          documentEditor.setCamera({ x: 0, y: clearance / zoom, z: zoom })
+          documentEditor.setCamera({ x: 0, y: 0, z: zoom })
         } else if (!media) documentEditor.updateShape({ id: shapeId, type: 'html-page', props: { url: appendToken(documentUrl(page)) } } as unknown as TLShapePartial)
         return () => setEditor(null)
-      }} />
+      }}>
+      {page.sourceUrl && <Suspense><PublishedBookPanel page={page} shapeId={shapeId}
+        onOpen={(file, anchor) => void openTocPage(file, anchor).catch(error => setMediaError(error.message))} /></Suspense>}
+    </Tldraw>
     {editor && !media && <ClassroomDeckNavigator editor={editor} shapeId={shapeId} anchor={page.anchor} documentKey={`${page.documentKey}/${page.file}`} />}
     {mediaError && <div className="classroom-message" role="alert">{mediaError}{media && <button type="button" onClick={() => retryMedia(value => value + 1)}>Retry document</button>}</div>}
     {media && !mediaReady && !mediaError && <div className="classroom-media-progress" role="status">{mediaProgress}</div>}
-    {identity && mineRoom && <SyncedLayer roomId={mineRoom} documentEditor={editor} target={writeTarget === 'mine'} onEditor={setMine} />}
+    {identity && mineRoom && <SyncedLayer roomId={mineRoom} documentEditor={editor} target={writeTarget === 'mine'} visible={mineVisible || writeTarget === 'mine'} onEditor={setMine} />}
     {commonActive && <SyncedLayer roomId={layerRoomId} documentEditor={editor} target={writeTarget === 'common'} onEditor={setCommon} />}
-    {identity && <div className="classroom-layer-controls"><label title={!classAccess ? currentClassRoom?.error || 'Checking Class room access…' : undefined}><input type="checkbox" checked={commonActive} disabled={!classAccess} onChange={event => { setCommonEnabled(event.target.checked); if (!event.target.checked) setTarget('mine') }} />Class layer</label>
-      <select aria-label="Write layer" value={writeTarget} onChange={event => setTarget(event.target.value as 'mine' | 'common')}><option value="mine">Mine</option>{commonActive && classAccess === 'write' && <option value="common">Class</option>}</select>
+    {identity && classAccess && <div className="classroom-layer-controls"><BookLayersControl
+      state={{ target: writeTarget, layers: [
+        { id: 'common', label: 'Class', visible: commonActive, targetable: classAccess === 'write' },
+        { id: 'mine', label: 'Mine', visible: mineVisible || writeTarget === 'mine', targetable: true },
+      ] }}
+      onVisibilityChange={(id, visible) => id === 'mine' ? setMineVisible(visible) : setCommonEnabled(visible)}
+      onTargetChange={id => { if (id === 'mine') targetMine(); else if (classAccess === 'write') { setCommonEnabled(true); setTarget('common') } }}
+    />
     </div>}
+    {currentClassRoom?.error && <div className="classroom-message" role="alert">{currentClassRoom.error}</div>}
     {editor && !media && identity?.role === 'instructor' && assignment && status && mine && <ClassroomMarking editor={editor} pageShapeId={shapeId} page={page} assignment={assignment}
       submission={submission} status={status} onStudent={onStudent} onOpenSolution={onOpenSolution} />}
     {editor && identity && (!media || mediaReady) && <ClassroomLecture doc={page.documentKey} documentEditor={editor} mine={writeTarget === 'common' && common ? common : mine} mineRoom={writeTarget === 'common' && common ? layerRoomId : mineRoom} instructor={identity.role === 'instructor'} />}

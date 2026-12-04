@@ -18,20 +18,17 @@ html,body,#root{margin:0;width:100%;height:100%;font-family:system-ui,sans-serif
 .classroom-gradebook table{border-collapse:collapse}
 .classroom-gradebook th,.classroom-gradebook td{padding:8px;border:1px solid #bbb;text-align:left}
 .classroom-message,.classroom-credential{padding:8px 16px}
-.classroom-layer-controls{position:absolute;top:8px;left:8px;z-index:510;display:flex;gap:8px;align-items:center;background:var(--tl-color-panel,#fff);padding:4px;border-radius:4px}
+.classroom-layer-controls{position:absolute;bottom:calc(8px + env(safe-area-inset-bottom));left:8px;z-index:510}
+.classroom-reader .doc-panel,.classroom-reader .phone-toc-btn{position:absolute}
 .classroom-reader .tlda-marking-panel{top:48px;bottom:auto;max-height:calc(100% - 60px)}
 .classroom-problem-control{position:absolute;right:210px;top:8px;z-index:521;max-width:230px;background:var(--tl-color-panel,#fff);padding:4px;border-radius:4px}
 .classroom-problem-control [role=alert]{display:block}
-.classroom-lecture{position:absolute;top:8px;right:12px;z-index:520;display:flex;gap:4px}
-.classroom-lecture-player{position:absolute;top:40px;right:0;width:min(640px,calc(100vw - 24px));height:440px;background:var(--tl-color-panel,#fff);border:1px solid #bbb;border-radius:4px;overflow:hidden}
+.classroom-reader .classroom-playback-pill-badge{border:0;background:transparent}
+.classroom-lecture-player{position:absolute;bottom:100%;right:0;width:min(640px,calc(100vw - 24px));max-height:65dvh;background:var(--tl-color-panel,#fff);border:1px solid #bbb;border-radius:4px;overflow:auto}
 .classroom-lecture-player .docview-spacetime-dock{position:relative}
 .classroom-device-settings{padding:4px 12px}
 .classroom-media-progress{position:absolute;left:12px;top:48px;z-index:510;background:var(--tl-color-panel,#fff);padding:4px}
 .classroom-reader>.classroom-message{position:absolute;left:12px;top:48px;z-index:530;background:var(--tl-color-panel,#fff)}
-/* The deck's slide counter sits at bottom:3px, under testing's voice HUD. Here
-   the forceMobile drawing toolbar spans the bottom 62px of the reader at every
-   iPad size, so the counter rests just above it. */
-.classroom-reader .slides-nav-counter{bottom:calc(66px + env(safe-area-inset-bottom))}
 /* A published paper: the pages on the reader canvas, with one link per cited
    Lean passage beside its place on the page, and the cited source on its own. */
 /* clip, not hidden: a hidden box can still be scrolled, and focusing a link

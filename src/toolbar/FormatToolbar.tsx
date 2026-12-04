@@ -12,7 +12,7 @@ import {
 } from 'tldraw'
 import { getFormatConfig } from '../formatConfig'
 
-export function FormatToolbar({ format }: { format?: string }) {
+export function FormatToolbar({ format, toolIds }: { format?: string; toolIds?: readonly string[] }) {
   const tools = useTools()
   const fmt = getFormatConfig(format)
 
@@ -24,7 +24,7 @@ export function FormatToolbar({ format }: { format?: string }) {
       minSizePx={200}
       maxSizePx={700}
     >
-      {fmt.tools.map((toolId) => {
+      {(toolIds ?? fmt.tools).map((toolId) => {
         const tool = tools[toolId]
         if (!tool) return null
         return (

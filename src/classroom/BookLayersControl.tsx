@@ -55,9 +55,9 @@ interface BookLayersControlProps {
   onVisibilityChange: (id: BookLayerId, visible: boolean) => void
   onTargetChange: (id: BookLayerId) => void
   /** How many annotations are selected on the write target. */
-  selectionCount: number
-  onMoveSelection: (id: BookLayerId) => void
-  onCopySelection: (id: BookLayerId) => void
+  selectionCount?: number
+  onMoveSelection?: (id: BookLayerId) => void
+  onCopySelection?: (id: BookLayerId) => void
   /** Set when a move could not be completed. Nothing was lost — it is still where it was. */
   moveError?: string
 }
@@ -66,7 +66,7 @@ export function BookLayersControl({
   state,
   onVisibilityChange,
   onTargetChange,
-  selectionCount,
+  selectionCount = 0,
   onMoveSelection,
   onCopySelection,
   moveError,
@@ -74,7 +74,7 @@ export function BookLayersControl({
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const target = state.layers.find(l => l.id === state.target)
-  const moving = selectionCount > 0
+  const moving = selectionCount > 0 && onMoveSelection && onCopySelection
 
   useOutsidePointerDown(open, within(containerRef), () => setOpen(false))
 

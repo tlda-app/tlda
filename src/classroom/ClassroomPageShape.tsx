@@ -34,7 +34,8 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
   const editor = useEditor()
   const navigation = useContext(ClassroomNavigation)
   const positions = useRef<Record<string, number>>({})
-  const pendingAnchor = useRef(navigation?.anchor || '')
+  const pendingAnchor = useRef<string | null>(navigation?.anchor || null)
+  const previousNavigation = useRef(navigation)
   const frame = useRef<HTMLIFrameElement | null>(null)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -51,7 +52,10 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
   source.searchParams.set('view', 'scroll')
   if (retry) source.searchParams.set('_tldaReload', String(retry))
   useEffect(() => {
-    if (!navigation?.anchor) return
+    const newDestination = previousNavigation.current !== navigation
+    previousNavigation.current = navigation
+    if (!navigation || (navigation.addressShape && navigation.addressShape !== shape.id)
+      || navigation.anchor == null || (!navigation.anchor && !newDestination)) return
     pendingAnchor.current = navigation.anchor
     const element = frame.current
     if (element) {
@@ -59,7 +63,7 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
       element.contentWindow?.postMessage({ type: 'tlda-activate-pane', anchor: navigation.anchor }, origin)
       element.contentWindow?.postMessage({ type: 'tlda-request-figures' }, origin)
     }
-  }, [navigation?.anchor])
+  }, [navigation, shape.id])
   useEffect(() => { if (frame.current) applyIframeDarkMode(frame.current, dark) }, [dark])
   // A chapter's address follows the heading being read, as a deck's follows
   // its slide (ClassroomDeck), so the Static link and a copied URL open there.
@@ -70,7 +74,7 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
     return chapterHeadingInView(headings.positions, headings.outline, { pageTop: current.y, scale: current.props.w / element.offsetWidth }, editor.getViewportPageBounds())
   }, [editor, shape.id, headings, navigation?.fixedSize, navigation?.addressShape])
   useEffect(() => {
-    if (readingAt === null || pendingAnchor.current || isDeckNavActive(shape.id) || location.hash.startsWith('#/')) return
+    if (readingAt === null || pendingAnchor.current !== null || isDeckNavActive(shape.id) || location.hash.startsWith('#/')) return
     const hash = readingAt ? `#${encodeURIComponent(readingAt)}` : ''
     if (location.hash !== hash) history.replaceState(history.state, '', `${location.pathname}${location.search}${hash}`)
   }, [readingAt, shape.id])
@@ -100,7 +104,7 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
       if (data.type === 'tlda-headings' && data.positions) {
         positions.current = data.positions
         setHeadings({ positions: data.positions, outline: Array.isArray(data.outline) ? data.outline : [] })
-        if (pendingAnchor.current && move(pendingAnchor.current)) pendingAnchor.current = ''
+        if (pendingAnchor.current !== null && move(pendingAnchor.current)) pendingAnchor.current = null
       }
       if (data.type === 'tlda-navigate') {
         if (typeof data.targetPath === 'string' && data.targetPath) navigation?.open(element.src, data.targetPath, data.anchor, data.targetTitle)

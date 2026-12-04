@@ -106,7 +106,7 @@ function PanelSearch({
 export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref, coursePost }: {
   documentTab: (query: string) => ReactNode
   projectTab?: (query: string) => ReactNode
-  prefsTab: (query: string) => ReactNode
+  prefsTab?: (query: string) => ReactNode
   /** The app's index page, linked at the head of the tabs; absent, no link. */
   indexHref?: string
   /** Offer "Post" for this document's project (shown only if the server allows this viewer). */
@@ -264,14 +264,14 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref, co
           {projectContent && <button className={`doc-panel-tab ${tab === 'project' ? 'active' : ''}`} onClick={() => setTab('project')}>
             Project
           </button>}
-          <button className={`doc-panel-tab doc-panel-tab--gear ${tab === 'prefs' ? 'active' : ''}`} onClick={() => setTab('prefs')}>
+          {prefsTab && <button className={`doc-panel-tab doc-panel-tab--gear ${tab === 'prefs' ? 'active' : ''}`} onClick={() => setTab('prefs')}>
             <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M8 4.5a3.5 3.5 0 100 7 3.5 3.5 0 000-7zM6 8a2 2 0 114 0 2 2 0 01-4 0z"/><path d="M9.4 1.2a1.5 1.5 0 00-2.8 0l-.3.9a.5.5 0 01-.7.3l-.8-.5a1.5 1.5 0 00-2 2l.5.8a.5.5 0 01-.3.7l-.9.3a1.5 1.5 0 000 2.8l.9.3a.5.5 0 01.3.7l-.5.8a1.5 1.5 0 002 2l.8-.5a.5.5 0 01.7.3l.3.9a1.5 1.5 0 002.8 0l.3-.9a.5.5 0 01.7-.3l.8.5a1.5 1.5 0 002-2l-.5-.8a.5.5 0 01.3-.7l.9-.3a1.5 1.5 0 000-2.8l-.9-.3a.5.5 0 01-.3-.7l.5-.8a1.5 1.5 0 00-2-2l-.8.5a.5.5 0 01-.7-.3l-.3-.9z"/></svg>
-          </button>
+          </button>}
         </div>
         <PanelSearch query={query} setQuery={setQuery} />
         {tab === 'document' && documentTab(query)}
         {tab === 'project' && projectContent}
-        {tab === 'prefs' && prefsTab(query)}
+        {tab === 'prefs' && prefsTab?.(query)}
       </div>
     </>
   )
