@@ -7,7 +7,6 @@ import {
   checkSlideGeometry,
   extractWordsOnlyStripFromHtml,
   extractWordsOnlyStripFromQmd,
-  formatProgressionTable,
   formatWordsOnlyStrip,
   toRaterMeasurements,
 } from '../cli/lib/slide-geometry-check.mjs'
@@ -36,7 +35,6 @@ function printUsage(stream = process.stdout) {
       '  --top <N>                 Number of lowest-scoring slides/sections to rank (default: 5)',
       '  --all-issues              Also list every per-bullet discouraged rule diagnostic',
       '  --words-only              Print slide-by-slide spoken words-only strip (alias: --story-strip)',
-      '  --progression             Print per-click (Δpic / Δmath / Δwords) table and progression diagnostics',
       '  --retrain                 Retrain grammar.json on the target .qmd deck',
       '  --json                    Emit machine-readable JSON report',
       '  -h, --help                Show this help text',
@@ -56,7 +54,6 @@ export function parseSlideCheckArgs(argv) {
     top: 5,
     allIssues: false,
     wordsOnly: false,
-    progression: false,
     retrain: false,
     json: false,
     help: false,
@@ -74,8 +71,6 @@ export function parseSlideCheckArgs(argv) {
       opts.allIssues = true
     } else if (arg === '--words-only' || arg === '--story-strip') {
       opts.wordsOnly = true
-    } else if (arg === '--progression') {
-      opts.progression = true
     } else if (arg === '--top') {
       opts.top = Number(argv[++i] ?? 5)
     } else if (arg.startsWith('--top=')) {
@@ -140,7 +135,6 @@ export async function runSlideCheck(rawOptions = {}) {
   // requested on a local file (no Chromium launch needed).
   const fastWordsOnly =
     Boolean(opts.wordsOnly) &&
-    !opts.progression &&
     !opts.retrain &&
     !opts.allIssues &&
     (!htmlTarget || !isUrl(htmlTarget))
@@ -164,9 +158,7 @@ export async function runSlideCheck(rawOptions = {}) {
       top: opts.top ?? 5,
       allIssues: false,
       wordsOnly: true,
-      progression: false,
       wordsOnlySlides,
-      progressionSlides: null,
       summary: {
         totalIssues: 0,
         forbiddenCount: 0,
@@ -229,29 +221,10 @@ export async function runSlideCheck(rawOptions = {}) {
         htmlToQmdMap && htmlToQmdMap.has(issue.slideIndex)
           ? htmlToQmdMap.get(issue.slideIndex)
           : issue.slideIndex
-      let updatedMessage =
+      const updatedMessage =
         alignedSlideIndex !== issue.slideIndex
           ? issue.message.replace(/^Slide \d+/, `Slide ${alignedSlideIndex}`)
           : issue.message
-      if (
-        htmlToQmdMap &&
-        issue.rule === 'cross-slide-figure-redraw' &&
-        issue.details?.fromSlideIndex != null &&
-        issue.details?.toSlideIndex != null
-      ) {
-        const alignedFrom = htmlToQmdMap.has(issue.details.fromSlideIndex)
-          ? htmlToQmdMap.get(issue.details.fromSlideIndex)
-          : issue.details.fromSlideIndex
-        const alignedTo = htmlToQmdMap.has(issue.details.toSlideIndex)
-          ? htmlToQmdMap.get(issue.details.toSlideIndex)
-          : issue.details.toSlideIndex
-        if (alignedFrom !== issue.details.fromSlideIndex || alignedTo !== issue.details.toSlideIndex) {
-          updatedMessage = updatedMessage.replace(
-            new RegExp(`consecutive slides ${issue.details.fromSlideIndex} (\\([^)]*\\)) → ${issue.details.toSlideIndex} (\\([^)]*\\))`),
-            `consecutive slides ${alignedFrom} $1 → ${alignedTo} $2`,
-          )
-        }
-      }
       geometryRuleKeys.add(`${alignedSlideIndex}::${issue.rule}`)
       combinedIssues.push({
         source: 'geometry',
@@ -293,7 +266,6 @@ export async function runSlideCheck(rawOptions = {}) {
             ? extractWordsOnlyStripFromQmd(fs.readFileSync(path.resolve(qmdTarget), 'utf8'), { slides: opts.slide })
             : null))
     : null
-  const progressionSlides = geometryResult?.progression || null
 
   return {
     ok: forbiddenCount === 0,
@@ -304,9 +276,7 @@ export async function runSlideCheck(rawOptions = {}) {
     top: opts.top ?? 5,
     allIssues: Boolean(opts.allIssues),
     wordsOnly: Boolean(opts.wordsOnly),
-    progression: Boolean(opts.progression),
     wordsOnlySlides,
-    progressionSlides,
     summary: {
       totalIssues: combinedIssues.length,
       forbiddenCount,
@@ -355,8 +325,7 @@ export function formatSlideCheckReport(result, options = {}) {
   const topN = Number(options.top ?? result.top) || 5
   const showAllIssues = Boolean(options.allIssues ?? result.allIssues)
   const showWordsOnly = Boolean(options.wordsOnly ?? result.wordsOnly)
-  const showProgression = Boolean(options.progression ?? result.progression)
-  if (showWordsOnly && !showProgression && !result.geometry && !result.pcfg && Array.isArray(result.wordsOnlySlides)) {
+  if (showWordsOnly && !result.geometry && !result.pcfg && Array.isArray(result.wordsOnlySlides)) {
     return formatWordsOnlyStrip(result.wordsOnlySlides)
   }
   const lines = [
@@ -397,18 +366,6 @@ export function formatSlideCheckReport(result, options = {}) {
           ? ` → "${issue.lines.join(' [wrap] ')}"`
           : ''
       lines.push(`- ${issue.message}${inlineWrap}`)
-    }
-  }
-
-  const progressionIssues = (result.issues || []).filter(
-    i => i.rule === 'silent-visual-math-swap' || i.rule === 'cross-slide-figure-redraw',
-  )
-  if (showProgression && Array.isArray(result.progressionSlides)) {
-    lines.push('', formatProgressionTable(result.progressionSlides, result.issues))
-  } else if (progressionIssues.length > 0 && !showAllIssues && result.pcfg) {
-    lines.push('', 'Progression diagnostics:')
-    for (const issue of progressionIssues) {
-      lines.push(`- ${issue.message}`)
     }
   }
 

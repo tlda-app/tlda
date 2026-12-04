@@ -613,39 +613,12 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
     })
   }
 
-  // Visible / active .step-cue spans for words-only strip and progression tracking.
+  // Visible / active .step-cue spans for words-only strip extraction.
   // Served tlda decks set `.step-cue { width: 0; max-width: 0 }` so cues never
   // cause line wraps, so allow `r.width === 0` and only require `r.height > 0`.
-  const parseCueStepsAttr = raw => {
-    if (!raw) return []
-    const out = []
-    for (const part of String(raw).split(',')) {
-      const m = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/)
-      if (!m) continue
-      const from = Number(m[1])
-      const to = m[2] ? Number(m[2]) : from
-      for (let n = Math.min(from, to); n <= Math.max(from, to); n++) {
-        if (n >= 1 && !out.includes(n)) out.push(n)
-      }
-    }
-    return out.sort((a, b) => a - b)
-  }
-  const hasFollowingFragment = cueEl => {
-    let cur = cueEl
-    while (cur && cur !== root) {
-      let sib = cur.nextElementSibling
-      while (sib) {
-        if (sib.classList?.contains('fragment') || sib.querySelector?.('.fragment')) return true
-        sib = sib.nextElementSibling
-      }
-      cur = cur.parentElement
-    }
-    return false
-  }
   const stepCues = []
   const stepCueNodes = Array.from(root.querySelectorAll('.step-cue')).filter(el => !el.closest('aside.notes, .notes'))
-  for (let cueIdx = 0; cueIdx < stepCueNodes.length; cueIdx++) {
-    const cueEl = stepCueNodes[cueIdx]
+  for (const cueEl of stepCueNodes) {
     if (cueEl.closest('.fragment:not(.visible)') || cueEl.closest('.fragment.fade-out.visible')) continue
     if (cueEl.classList.contains('fragment') && (!cueEl.classList.contains('visible') || cueEl.classList.contains('fade-out'))) continue
     const st = window.getComputedStyle(cueEl)
@@ -662,18 +635,10 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
       cueEl.classList.contains('is-active') ||
       cueEl.hasAttribute('data-active')
     )
-    const explicitSteps = parseCueStepsAttr(cueEl.getAttribute('data-steps') || cueEl.getAttribute('steps'))
-    const attrStep = Number(cueEl.getAttribute('data-cue-step') || 0)
-    const cueStep =
-      (Number.isFinite(attrStep) && attrStep >= 1 ? attrStep : null) ||
-      (explicitSteps.length === 1 ? explicitSteps[0] : null) ||
-      (!explicitSteps.length && !hasFollowingFragment(cueEl) ? cueIdx + 1 : null)
     stepCues.push({
       domKey: domPathKey(cueEl),
       text: cueText,
       active,
-      cueStep,
-      cueSteps: explicitSteps.length ? explicitSteps : (cueStep ? [cueStep] : []),
     })
   }
 
@@ -1464,7 +1429,6 @@ export async function checkSlideGeometry(target, options = {}) {
       }
 
       const firstFrame = frames[0] || {}
-      const progression = analyzeSlideProgression(meta, frames.slice(0, meta.totalFragments + 1))
       slidesResult.push({
         slideIndex: meta.slideIndex,
         indexh: meta.indexh,
@@ -1474,21 +1438,13 @@ export async function checkSlideGeometry(target, options = {}) {
         headingTag: firstFrame.headingTag ?? null,
         totalFragments: meta.totalFragments,
         frames,
-        progression,
         issues: slideIssues,
       })
-    }
-
-    for (const issue of crossSlideProgressionIssues(slidesResult)) {
-      allIssues.push(issue)
-      const targetSlide = slidesResult.find(s => s.slideIndex === issue.slideIndex)
-      if (targetSlide) targetSlide.issues.push(issue)
     }
 
     const forbiddenCount = allIssues.filter(i => i.severity === 'forbidden').length
     const discouragedCount = allIssues.filter(i => i.severity === 'discouraged').length
     const raterMeasurements = toRaterMeasurements({ slides: slidesResult })
-    const progression = slidesResult.map(s => s.progression)
     const wordsOnly = extractWordsOnlyFromGeometry(slidesResult)
 
     return {
@@ -1505,7 +1461,6 @@ export async function checkSlideGeometry(target, options = {}) {
         discouragedCount,
       },
       slides: slidesResult,
-      progression,
       wordsOnly,
       issues: allIssues,
       raterMeasurements,
@@ -1611,60 +1566,7 @@ export function revealSequenceIssues(meta, frames) {
     else flushRun()
   }
   flushRun()
-
-  const progression = analyzeSlideProgression(meta, frames)
-  for (const step of progression.steps) {
-    if (step.silentVisualMathSwap) {
-      issues.push({
-        slideIndex: meta.slideIndex,
-        slideId,
-        heading,
-        frame: step.toFrame,
-        severity: 'discouraged',
-        rule: 'silent-visual-math-swap',
-        element: 'fragment-transition',
-        text: `frame ${step.fromFrame}→${step.toFrame}`,
-        details: {
-          fromFrame: step.fromFrame,
-          toFrame: step.toFrame,
-          deltaPic: step.deltaPic,
-          deltaMath: step.deltaMath,
-          deltaWords: step.deltaWords,
-        },
-        message: `Slide ${meta.slideIndex} (${headingLabel}, frame ${step.fromFrame}→${step.toFrame}) [discouraged] silent-visual-math-swap: picture and display math both change on click ${step.toFrame} while visible prose does not change and no .step-cue activates.`,
-      })
-    }
-  }
   return issues
-}
-
-function framePictureMap(frame) {
-  const map = new Map()
-  for (const p of frame?.pictures || []) {
-    const key = p.domKey ?? p.id ?? p.src ?? p.label
-    if (!key) continue
-    map.set(key, p.mediaSignature || p.src || p.label || String(key))
-  }
-  return map
-}
-
-function frameDisplayMathMap(frame) {
-  const map = new Map()
-  for (const dm of frame?.displayMath || []) {
-    const key = dm.domKey ?? dm.text
-    if (!key) continue
-    map.set(key, dm.text || '')
-  }
-  // Fallback for synthetic frames that mark math-only blocks without displayMath entries.
-  if (map.size === 0) {
-    for (const b of frame?.blocks || []) {
-      if (b.isMathOnly && !b.isTitle) {
-        const key = b.domKey ?? b.text
-        if (key) map.set(key, b.text || '')
-      }
-    }
-  }
-  return map
 }
 
 function frameProseMap(frame) {
@@ -1685,182 +1587,9 @@ function frameCueMap(frame) {
     const text = String(cue.text || '').replace(/\s+/g, ' ').trim()
     if (!text) continue
     const key = cue.domKey ?? text
-    const cueStep = Number(cue.cueStep) >= 1 ? Number(cue.cueStep) : null
-    const cueSteps = Array.isArray(cue.cueSteps)
-      ? cue.cueSteps.map(Number).filter(n => Number.isFinite(n) && n >= 1)
-      : (cueStep ? [cueStep] : [])
-    map.set(key, { text, active: Boolean(cue.active), cueStep, cueSteps })
+    map.set(key, { text, active: Boolean(cue.active) })
   }
   return map
-}
-
-function mapsDiffer(before, after) {
-  if (before.size !== after.size) return true
-  for (const [k, v] of after) {
-    if (!before.has(k) || before.get(k) !== v) return true
-  }
-  return false
-}
-
-/**
- * Compute per-click (Δ picture, Δ display math, Δ prose/cue) transitions over
- * consecutive fragment frames of one slide.
- */
-export function analyzeSlideProgression(meta, frames) {
-  const list = Array.isArray(frames) ? frames : []
-  const heading = list[0]?.heading ?? meta?.heading ?? null
-  const slideId = list[0]?.slideId ?? meta?.slideId ?? null
-  const steps = []
-
-  for (let f = 1; f < list.length; f++) {
-    const prev = list[f - 1]
-    const curr = list[f]
-    const prevPics = framePictureMap(prev)
-    const currPics = framePictureMap(curr)
-    const deltaPic = mapsDiffer(prevPics, currPics)
-
-    const prevMath = frameDisplayMathMap(prev)
-    const currMath = frameDisplayMathMap(curr)
-    const deltaMath = mapsDiffer(prevMath, currMath)
-
-    const prevProse = frameProseMap(prev)
-    const currProse = frameProseMap(curr)
-    const addedProse = []
-    const changedProse = []
-    const removedProse = []
-    for (const [k, text] of currProse) {
-      if (!prevProse.has(k)) addedProse.push(text)
-      else if (prevProse.get(k) !== text) changedProse.push(text)
-    }
-    for (const [k, text] of prevProse) {
-      if (!currProse.has(k)) removedProse.push(text)
-    }
-
-    const prevCues = frameCueMap(prev)
-    const currCues = frameCueMap(curr)
-    const activatedCues = []
-    const seenActivatedCues = new Set()
-    const recordCue = (k, text) => {
-      if (seenActivatedCues.has(k)) return
-      seenActivatedCues.add(k)
-      activatedCues.push(text)
-    }
-    for (const [k, cue] of currCues) {
-      const old = prevCues.get(k)
-      const targetsThisStep = cue.cueStep === f || cue.cueSteps.includes(f)
-      if (!old || (!old.active && cue.active) || old.text !== cue.text || targetsThisStep) {
-        recordCue(k, cue.text)
-      }
-    }
-    for (const [k, cue] of prevCues) {
-      if (cue.cueStep === f || cue.cueSteps.includes(f)) {
-        recordCue(k, cue.text)
-      }
-    }
-
-    const deltaWords =
-      addedProse.length > 0 ||
-      changedProse.length > 0 ||
-      removedProse.length > 0 ||
-      activatedCues.length > 0
-
-    steps.push({
-      fromFrame: f - 1,
-      toFrame: f,
-      deltaPic,
-      deltaMath,
-      deltaWords,
-      addedProse,
-      changedProse,
-      activatedCues,
-      silentVisualMathSwap: deltaPic && deltaMath && !deltaWords,
-    })
-  }
-
-  return {
-    slideIndex: meta?.slideIndex ?? null,
-    slideId,
-    heading,
-    totalFragments: Math.max(0, list.length - 1),
-    steps,
-  }
-}
-
-const CROSS_SLIDE_SLOT_TOLERANCE_PX = 24
-const CROSS_SLIDE_MIN_MEDIA_PX = 80
-const CROSS_SLIDE_ASPECT_RATIO_TOLERANCE = 1.1
-
-/**
- * Detect consecutive slides that redraw a figure at virtually identical layout
- * coordinates/aspect ratio without a section break.
- */
-export function crossSlideProgressionIssues(slidesResult) {
-  const slides = Array.isArray(slidesResult) ? slidesResult : []
-  const issues = []
-  for (let i = 0; i + 1 < slides.length; i++) {
-    const prev = slides[i]
-    const curr = slides[i + 1]
-    if (!prev || !curr) continue
-    // Section divider / title slide starts a new section.
-    if (curr.headingTag === 'h1' || prev.headingTag === 'h1') continue
-    const prevFrame = prev.frames?.[prev.frames.length - 1]
-    const currFrame = curr.frames?.[0]
-    const prevPics = prevFrame?.pictures || []
-    const currPics = currFrame?.pictures || []
-    if (!prevPics.length || !currPics.length) continue
-
-    let match = null
-    for (const p1 of prevPics) {
-      const r1 = p1.layoutRect
-      if (!r1 || r1.width < CROSS_SLIDE_MIN_MEDIA_PX || r1.height < CROSS_SLIDE_MIN_MEDIA_PX) continue
-      const ar1 = r1.width / r1.height
-      for (const p2 of currPics) {
-        if (p1.tag !== p2.tag) continue
-        const r2 = p2.layoutRect
-        if (!r2 || r2.width < CROSS_SLIDE_MIN_MEDIA_PX || r2.height < CROSS_SLIDE_MIN_MEDIA_PX) continue
-        const ar2 = r2.width / r2.height
-        const aspectRatioDiff = Math.max(ar1 / ar2, ar2 / ar1)
-        const sameSlot =
-          Math.abs(r1.left - r2.left) <= CROSS_SLIDE_SLOT_TOLERANCE_PX &&
-          Math.abs(r1.top - r2.top) <= CROSS_SLIDE_SLOT_TOLERANCE_PX &&
-          Math.abs(r1.width - r2.width) <= CROSS_SLIDE_SLOT_TOLERANCE_PX &&
-          Math.abs(r1.height - r2.height) <= CROSS_SLIDE_SLOT_TOLERANCE_PX &&
-          aspectRatioDiff <= CROSS_SLIDE_ASPECT_RATIO_TOLERANCE
-        if (sameSlot) {
-          match = { p1, p2, r1, r2 }
-          break
-        }
-      }
-      if (match) break
-    }
-    if (!match) continue
-    const prevHeading = prev.heading ? `"${prev.heading}"` : '(untitled)'
-    const currHeading = curr.heading ? `"${curr.heading}"` : '(untitled)'
-    const { p2, r2 } = match
-    issues.push({
-      slideIndex: curr.slideIndex,
-      slideId: curr.slideId ?? null,
-      heading: curr.heading ?? null,
-      frame: 0,
-      severity: 'discouraged',
-      rule: 'cross-slide-figure-redraw',
-      element: p2.label || `<${p2.tag}>`,
-      text: `${prev.slideIndex}→${curr.slideIndex}`,
-      details: {
-        fromSlideIndex: prev.slideIndex,
-        toSlideIndex: curr.slideIndex,
-        tag: p2.tag,
-        slot: {
-          left: Math.round(r2.left),
-          top: Math.round(r2.top),
-          width: Math.round(r2.width),
-          height: Math.round(r2.height),
-        },
-      },
-      message: `Slide ${curr.slideIndex} (${currHeading}) [discouraged] cross-slide-figure-redraw: consecutive slides ${prev.slideIndex} (${prevHeading}) → ${curr.slideIndex} (${currHeading}) render <${p2.tag}> in the same layout slot (${Math.round(r2.left)},${Math.round(r2.top)} ${Math.round(r2.width)}×${Math.round(r2.height)}px) without a section break — check whether this visual progression belongs in fragments on one slide.`,
-    })
-  }
-  return issues
 }
 
 /**
@@ -2346,34 +2075,6 @@ export function formatWordsOnlyStrip(slides) {
         for (const l of click.lines) lines.push(`  [frame ${click.frame}] + ${l}`)
         for (const c of click.cues) lines.push(`  [frame ${click.frame}, cue] ${c}`)
       }
-    }
-  }
-  return lines.join('\n')
-}
-
-export function formatProgressionTable(progressionSlides, issues = []) {
-  const lines = ['Per-click progression (Δpic / Δmath / Δwords):']
-  const crossIssues = (issues || []).filter(i => i.rule === 'cross-slide-figure-redraw')
-  let anySteps = false
-  for (const s of progressionSlides || []) {
-    if (!s || !Array.isArray(s.steps) || s.steps.length === 0) continue
-    anySteps = true
-    const heading = s.heading || '(untitled)'
-    lines.push(`  Slide ${s.slideIndex} (${heading}):`)
-    for (const st of s.steps) {
-      const pic = st.deltaPic ? 'Δpic' : '·'
-      const math = st.deltaMath ? 'Δmath' : '·'
-      const words = st.deltaWords ? 'Δwords' : '·'
-      const flag = st.silentVisualMathSwap ? '  ⚠ silent-visual-math-swap' : ''
-      const cueNote = st.activatedCues?.length ? ` [cue: ${st.activatedCues.join('; ').slice(0, 60)}]` : ''
-      lines.push(`    ${st.fromFrame}→${st.toFrame}: ${pic.padEnd(4)} | ${math.padEnd(5)} | ${words.padEnd(6)}${cueNote}${flag}`)
-    }
-  }
-  if (!anySteps) lines.push('  (no fragment transitions in checked slides)')
-  if (crossIssues.length > 0) {
-    lines.push('  Cross-slide figure redraws:')
-    for (const issue of crossIssues) {
-      lines.push(`    ⚠ ${issue.message}`)
     }
   }
   return lines.join('\n')
