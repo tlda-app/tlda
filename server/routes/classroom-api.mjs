@@ -225,7 +225,7 @@ export function logClassroomRefusal(req, principal, docKey) {
  * A page authenticates with a header. The stylesheets and scripts it links do
  * NOT: the browser fetches those itself and attaches only cookies. So a reader
  * whose identity travels as a header is admitted to the document and refused
- * every asset it references -- measured on `dda5b2c0e`'s successor as 403s on
+ * every asset it references -- measured on `df385a04e`'s successor as 403s on
  * `bootstrap.min.css`, `tippy.css` and `quarto-syntax-highlighting*.css`, which
  * is a chapter arriving unstyled and half-built rather than an error anyone
  * can read. A student never meets this, because their identity IS the cookie.
@@ -1086,7 +1086,7 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
     // A MISSING NAME IS A MISSING NAME, NOT A MISSING IDENTITY.
     //
     // This refused the whole call with 409 when `preferred_name` was empty. The
-    // column was added by `4a01a1545` with a bare ALTER TABLE and no backfill,
+    // column was added by `c6801c53e` with a bare ALTER TABLE and no backfill,
     // so every course predating it was null forever — qtm285 among them, which
     // was every real course on the teaching box. The same commit gave students
     // `COALESCE(preferred_name, display_name)` and gave courses this refusal:

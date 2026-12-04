@@ -20,15 +20,15 @@ The product rules:
 
 ## What already exists on `main`
 
-Most of the underlying build, canvas, and ToC machinery is already implemented on `main` (`0ef436d95`):
+Most of the underlying build, canvas, and ToC machinery is already implemented on `main` (`58f9c3a97`):
 
 | Layer | Implemented mechanism on `main` | Exact files & symbols |
 | :--- | :--- | :--- |
 | **Multi-document deck builds** | `linkBook()` assembles all `declaredRoots` of a project into a single `page-info.json` and `toc.json` without recompiling unchanged roots. `linkedDeck()` preserves the primary Reveal deck (`pages[0]`, `variant: 'slides'`) alongside companion HTML pages (`...companionPages`). | `server/lib/book-link.mjs` (`linkBook`), `server/lib/build-quarto-project.mjs:771-792` (`linkedDeck`) |
 | **Companion documents on a deck canvas** | `createSlidesDocumentFromPageInfo()` places the slide strip at `pages[0]` and lays out non-solutions companion pages (`info.variant !== 'solutions'`) across the canvas (`${name}-page-${i}`), omitting duplicate solutions pages from the deck canvas. | `src/loaders/slidesLoader.ts:43-116` (`createSlidesDocumentFromPageInfo`) |
-| **Outline of the document in view** | `TocTab` maps each `toc.json` row to its `canvasPage` by matching `page-info.json` `file` against `doc.pages` (dropping unplaced solutions pages). `documentInView()` expands the full heading/slide outline only for the document spanning the viewport center (counting the deck's Writing arrangement via `deckWritingShapeId`), holds that document by file name across canvas gaps, and collapses every other canvas document to its single chapter title row. | `src/panels/TocTab.tsx:277-284, 498-521, 1099`, `src/panels/tocDocumentInView.ts` (`documentInView`, commits `c802363b6`, `e16623836`) |
+| **Outline of the document in view** | `TocTab` maps each `toc.json` row to its `canvasPage` by matching `page-info.json` `file` against `doc.pages` (dropping unplaced solutions pages). `documentInView()` expands the full heading/slide outline only for the document spanning the viewport center (counting the deck's Writing arrangement via `deckWritingShapeId`), holds that document by file name across canvas gaps, and collapses every other canvas document to its single chapter title row. | `src/panels/TocTab.tsx:277-284, 498-521, 1099`, `src/panels/tocDocumentInView.ts` (`documentInView`, commits `7db70b119`, `2eab37678`) |
 | **Two-way `inline-doc` + `math-note` graph index** | `canvasAnnotations` scans `editor.getCurrentPageShapes()` for `inline-doc` cards (`props.{url, title, line, file}` + `meta.sourceAnchor.{shapeId, file, line}`) and `math-note` shapes (`props.{text, color}` + `meta.sourceAnchor`). `bipartiteByRow` resolves both endpoints (`pageA`/`rowA` and `pageB`/`rowB`) and attaches `BipartiteNodePreview` neighbors symmetrically to both rows (`addNeighbor(rowA, previewB)` and `addNeighbor(rowB, previewA)`), plus anchored `BipartiteNoteItem` entries (`rowData.notes`). | `src/panels/TocTab.tsx:527-864` (`canvasAnnotations`, `bipartiteByRow`), `mcp-server/lib/annotate.mjs:217-335` (`stageCard`) |
-| **Calm monochrome badges & badge-only hover fan** | `renderBipartiteBadges()` draws compact monochrome `.toc-bipartite-chip` badges (`border: 1px solid currentColor; opacity: 0.55`) on rows with neighbors or notes. Hovering the badge (never the full row, so pointer travel across the ToC never triggers popups) opens `.toc-bipartite-hover-fan` in a portal with a scrollable stack of live `CanvasClipPanel` previews for each connected slide/section, a `This section` preview, and anchored notes, each with one-click `Jump ↗` navigation. | `src/panels/TocTab.tsx:866-944, 1146-1223` (`openBipartiteHover`, `renderBipartiteBadges`, `.toc-bipartite-hover-fan`), `src/DocumentPanel.css:912-1090` (commits `65a405a0c`, `c802363b6`, `80488f2e0`) |
+| **Calm monochrome badges & badge-only hover fan** | `renderBipartiteBadges()` draws compact monochrome `.toc-bipartite-chip` badges (`border: 1px solid currentColor; opacity: 0.55`) on rows with neighbors or notes. Hovering the badge (never the full row, so pointer travel across the ToC never triggers popups) opens `.toc-bipartite-hover-fan` in a portal with a scrollable stack of live `CanvasClipPanel` previews for each connected slide/section, a `This section` preview, and anchored notes, each with one-click `Jump ↗` navigation. | `src/panels/TocTab.tsx:866-944, 1146-1223` (`openBipartiteHover`, `renderBipartiteBadges`, `.toc-bipartite-hover-fan`), `src/DocumentPanel.css:912-1090` (commits `3e1210d08`, `7db70b119`, `4fbd0eaf1`) |
 
 ---
 
@@ -52,7 +52,7 @@ flowchart LR
 
 ### 1. Distinguishing source material from other project documents
 
-Commits `65a405a0c` and `c802363b6` removed the earlier `unaccounted` chip and the `isSourcePage = doc?.format === 'slides' && (h.page ?? 1) > 1` check (along with its `disused` label) because a deck project can contain arbitrary companion documents in `documentRoots`.
+Commits `3e1210d08` and `7db70b119` removed the earlier `unaccounted` chip and the `isSourcePage = doc?.format === 'slides' && (h.page ?? 1) > 1` check (along with its `disused` label) because a deck project can contain arbitrary companion documents in `documentRoots`.
 
 There is nothing special about homework paths or directory names: a project can hold any mix of companion documents, and **source documents are explicit**. No path or directory heuristics are used. A companion document (`canvasPage > 1`) on a deck canvas is recognized as a **source document** only when either:
 

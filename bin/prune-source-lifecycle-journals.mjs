@@ -2,7 +2,7 @@
 // One-off: reclaim the replica command payloads already sitting in lifecycle
 // journals on disk.
 //
-// `d0c2aac49` stops new ones accumulating — a replica drops its command when it
+// `a51752d0a` stops new ones accumulating — a replica drops its command when it
 // settles, and a replica pending past the expiry goes terminal and drops it.
 // But both run on WRITE, so a project that has not accepted a revision since
 // keeps carrying its payloads, and `GET /api/projects` reads every journal in

@@ -16,7 +16,7 @@ delayed".
 
 ## What the code does today
 
-Read from the code at `d64b642`; not reproduced in the app.
+Read from the code at `f89c121`; not reproduced in the app.
 
 1. **Figures are drawn on the canvas, over the page.**
    - The page reports its figures' positions (`reportFigures`), and the canvas draws plates there.

@@ -376,7 +376,7 @@ export async function compareCourseSurfaces(pages, {
       // the document-level stamp has no single rendered revision to name — it was
       // naming the Yjs sentinel's, which tracks shadow commits and on a failed
       // build is the revision that just failed. The page list carries the real
-      // answer since `1fec74057`; this brings it to the row that already writes a
+      // answer since `13c976da4`; this brings it to the row that already writes a
       // per-page sentence.
       build: page.build?.sourceRevision
         ? { sourceRevision: page.build.sourceRevision, buildId: page.build.buildId ?? null }

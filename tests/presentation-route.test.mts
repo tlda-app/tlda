@@ -175,10 +175,10 @@ test('a mode switch keeps the classroom marker and nothing else', () => {
 
 test('the TocTab load path derives pairing from page-info when it loads a toc.json', async () => {
   const { readFileSync } = await import('node:fs')
-  // The live defect on served `fcf884ccd`: the ordinary book path rendered the
+  // The live defect on served `41fe8a77a`: the ordinary book path rendered the
   // book's toc.json with zero deck chips because only one load branch derived the
   // pairing from page-info. The book branch (`loadHtmlToc(book.bookName)`) was
-  // deleted with book-as-project (b1babe9cf, 2026-10-07: a book is derived from
+  // deleted with book-as-project (f48411510, 2026-10-07: a book is derived from
   // its members), so the single-document path is the one place a loaded toc.json
   // becomes rows. It must pass through `enrichTocWithPageInfo`, and nothing that
   // loads a toc.json for a non-deck may set the rows without it.

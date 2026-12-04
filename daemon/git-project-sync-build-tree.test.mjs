@@ -281,7 +281,7 @@ test('a native checkout receives a browser edit without fast-forwarding onto its
   await git(['merge-base', '--is-ancestor', next.revision, resubmitted.revision])
   assert.equal(await git(['show', `${resubmitted.buildTree}:main.qmd`]), `${text}\nNative follow-up.\n`)
 
-  // Different incoming inputs the author has NOT incorporated. Since 9aa094fd8
+  // Different incoming inputs the author has NOT incorporated. Since 1a9256a5a
   // a checkout that has moved MERGES accepted inputs it lacks, as a merge
   // commit on its branch and on disk. What still holds: no accepted ancestry
   // is claimed for inputs until they are actually in the checkout.

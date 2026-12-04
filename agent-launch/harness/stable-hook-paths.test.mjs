@@ -8,7 +8,7 @@ import { stableRuntimePath } from '../stable-runtime-path.mjs'
 import { agentModeHookPath, laneHookBridgePath } from './lane-hooks.mjs'
 
 // tuesday-fixer, 2026-12-02: every tool call failed in its PreToolUse hook with
-// "Cannot find module …/testing-releases/567fa0cea…/bin/agent-mode-hook.mjs" —
+// "Cannot find module …/testing-releases/f63cebbe5…/bin/agent-mode-hook.mjs" —
 // release GC had deleted the release its launch config named. A hook baked
 // into a launch names the file through the stable runtime root instead.
 function deployTree(t) {

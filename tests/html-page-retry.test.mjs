@@ -1,6 +1,6 @@
 // Retry on a failed page. The Retry used to write a fresh reload token into the
 // shared page shape, so one viewer's click reloaded that page for every viewer,
-// the same defect class as the shared reload nonce removed in f7846dce2. Retry
+// the same defect class as the shared reload nonce removed in fd93e7ac5. Retry
 // is now a URL held by the clicking viewer's page component.
 import assert from 'node:assert/strict'
 import test from 'node:test'

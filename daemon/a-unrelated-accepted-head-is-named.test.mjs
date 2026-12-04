@@ -15,8 +15,8 @@
  * with its all-clear when sync flows again — and never a commit built from
  * a merge that refused to happen.
  *
- * Since 6d9c9d217 a push refused as WrongHead returns WrongHead rather than
- * merging and pushing the combination, and since 9aa094fd8 the merge happens
+ * Since 721f29bfc a push refused as WrongHead returns WrongHead rather than
+ * merging and pushing the combination, and since 1a9256a5a the merge happens
  * in `headChanged`, which merges the accepted inputs into a checkout that has
  * moved. That is where `combineWithAcceptedHead` runs now, so that is what
  * these drive: a real diverged checkout with real refs, and only `merge-tree`
@@ -123,7 +123,7 @@ test('a real merge-tree failure still throws as itself', async () => {
 test('a broken merge-tree invocation is never reported as an author conflict', async () => {
   // Exit 0 with output that is not a tree id is this code or its git being
   // wrong, never two authors disagreeing (was a-locked-out-checkout's test 5,
-  // which reached the merge through pushRevision before 6d9c9d217).
+  // which reached the merge through pushRevision before 721f29bfc).
   const { sync, accepted } = await divergedCheckout(async () => ({ stdout: "error: unknown option `write-tree'\n", stderr: '' }))
   await assert.rejects(
     () => sync.headChanged(accepted),

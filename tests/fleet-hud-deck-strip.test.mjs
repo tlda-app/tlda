@@ -163,7 +163,7 @@ test('the chapter alone still flows vertically', () => {
 })
 
 test('the strip stays excluded from classic document-page geometry', () => {
-  // The e7320958d guard survives: the strip must not leak into the
+  // The ae645219f guard survives: the strip must not leak into the
   // whole-page bounds/flow path. View-following consults it directly instead.
   assert.equal(isDocumentPageShape(strip), false)
   assert.equal(isDocumentPageShape(staleSlide), false)

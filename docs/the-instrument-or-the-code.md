@@ -866,7 +866,7 @@ check is the counterfactual: **make the assertion fail on purpose and confirm th
 exits non-zero** — not the step, the script.
 
 **And the sting, which is the part that outlives the bug.** The defect was fixed within
-the hour and landed on `main` as `3ec0ceef1`. **The verb still exited 0**, because
+the hour and landed on `main` as `7ba04a5e4`. **The verb still exited 0**, because
 `/opt/homebrew/bin/tlda-dev` resolves to `~/work/tlda/cli/tlda-dev.mjs` — the
 shared checkout, which was sitting on an unrelated branch:
 

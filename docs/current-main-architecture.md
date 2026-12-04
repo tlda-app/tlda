@@ -348,7 +348,7 @@ atomically" in [Push-to-deploy](live-deploy.md) is why:
 the two halves version-skew on every deploy, in an order nobody chooses, and both
 directions of skew have shipped. A dispatcher that rejected an unrecognised type
 would turn each deploy window into an outage. The comment is original to the
-first daemon-WS commit (`1d0bc5afd`, 2026-04-10) and the reason it gives is the
+first daemon-WS commit (`6d7b270e1`, 2026-04-10) and the reason it gives is the
 right one.
 
 **What is wrong is the silence, not the tolerance** — and the same repository

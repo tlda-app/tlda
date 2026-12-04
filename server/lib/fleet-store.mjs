@@ -4227,7 +4227,7 @@ export class FleetStore {
     // `env_name` here as well, and four of the seven readers called
     // `daemonAddress()` to put it straight back together. The three columns
     // those names came from were dropped from `agents` on 2026-07-28
-    // (4cdbb55b8), so the split was reconstructing a shape nothing stored.
+    // (79f00d736), so the split was reconstructing a shape nothing stored.
     return {
       ...agent,
       route_present: true,
@@ -5432,9 +5432,9 @@ export class FleetStore {
   // reconstruct a route, because `setAgentDaemonRoute` was "called from exactly
   // one place in the server, at mint". That was true when it was written and is
   // no longer. `main` has two production call sites and NEITHER is mint: the
-  // login path writes `routeProof.daemon_key` (`9f535cf5e`), and the
+  // login path writes `routeProof.daemon_key` (`aee3b2175`), and the
   // `agent-route` message handler writes what the daemon announces
-  // (`317c53fdc`). Both landed after this comment.
+  // (`26dde4557`). Both landed after this comment.
   //
   // The conclusion below still holds; the reason given for it does not, and
   // anyone deciding something adjacent from that sentence would be reasoning

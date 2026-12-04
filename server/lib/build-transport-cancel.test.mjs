@@ -44,10 +44,10 @@ function startAgainstWedged({ cancelTimeoutMs, onExit }) {
     executorUrl: 'ws://executor.example:7711',
     token: 'secret',
     stagingRoot: join(tmpdir(), `tlda-cancel-staging-${process.pid}`),
-    expectedRevision: '40eaab617',
+    expectedRevision: 'b5704f3c6',
     readProject: async () => ({ name: 'course', format: 'qmd' }),
     publishedHead: async () => 'published-revision',
-    fetchImpl: async () => new Response(JSON.stringify({ ok: true, protocol: 3, revision: '40eaab617', rsync: { port: 7712, module: 'instances' } }), {
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, protocol: 3, revision: 'b5704f3c6', rsync: { port: 7712, module: 'instances' } }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     }),

@@ -294,7 +294,7 @@ export function CanvasClipPanel({
       if (viewport?.screenBounds) {
         mainEditor.updateViewport(viewportId as TLViewportId, { camera })
       }
-      // The direct DOM write is the fast path from 11a3ee26a: HUD pans stay off
+      // The direct DOM write is the fast path from 87c5279ff: HUD pans stay off
       // FleetHUD's render path and the visible panels move immediately. Keep it,
       // but also publish the same camera into TldrawViewport's React prop below
       // so CanvasOverlays draws selection handles from the same frame.
@@ -325,7 +325,7 @@ export function CanvasClipPanel({
   // camera object with the same x/y/z. Without dedup, TldrawViewport receives a
   // new camera prop reference, re-registers the viewport, and useIsInViewport's
   // useValue recomputes — which can briefly flip isInViewport false, unmounting
-  // FleetChatInner/FleetAgentsInner (the remount bug, 2026-06-22, commit 1517e737).
+  // FleetChatInner/FleetAgentsInner (the remount bug, 2026-06-22, commit 4842613d).
   const stableCameraRef = useRef<{ x: number; y: number; z: number } | null>(null)
   const [syncedCamera, setSyncedCamera] = useState<{ x: number; y: number; z: number } | null>(null)
   const [interactiveCamera, setInteractiveCamera] = useState<{ x: number; y: number; z: number } | null>(null)

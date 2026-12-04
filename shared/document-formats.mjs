@@ -86,7 +86,7 @@ export function viewFormat(project) {
 /**
  * Every value a stored `format` can hold, onto the axes.
  *
- * Restored from `db61cefd4`, the RC's own first commit, which carried it and
+ * Restored from `6ec2c817c`, the RC's own first commit, which carried it and
  * then dropped it two commits later. Without it there is no route from a
  * project written before the RC to one the RC can read, and the RC's startup
  * assertion rejects every such project — which is why the RC has never been

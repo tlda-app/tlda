@@ -186,7 +186,7 @@ function renderSemanticOperationResult(toolName, text, ctx, input, ts, arg = '',
     return `<div class="semantic-operation-body" data-semantic-key="${key}" data-semantic-operation="${json}"></div>`
   }
   // No expand control. A search card shows every result it has: the clipped
-  // preview it used to expand FROM was deleted in 9496c3322, on Skip's
+  // preview it used to expand FROM was deleted in b1c3c8a7b, on Skip's
   // instruction that we were "over-truncating search results which are already
   // truncated for us" -- and the button outlived its mechanism by two days,
   // doing nothing but relabelling itself. Skip, 2026-08-19 05:37 EDT: "there are
@@ -1408,7 +1408,7 @@ export function dedupTools(toolItems) {
 
 // A delegation and a report each have their card, drawn from the delegate or
 // report event: the card Skip likes. The agent's own call that made it is the
-// same act a second time, and 23fe72ffd drew it with the whole brief, so every
+// same act a second time, and dee062c1d drew it with the whole brief, so every
 // Codex delegation showed twice (Skip, 2026-11-11, chat#10344028: "did they
 // ruin the thing I liked too or did they just build a second shitty version of
 // something that already existed and looked good?"). A call that succeeded
@@ -1420,7 +1420,7 @@ function drawnByItsCard(t) {
   if (input?.help) return false
   // Only a call that completed made its card. A started call, or one with no
   // status yet, stays as its row until it completes, and so does a failure
-  // (trust review of aaf4bdeb6: a pending or failed call vanished).
+  // (trust review of 47563a7c0: a pending or failed call vanished).
   return t._toolStatus === 'completed' && !t._toolResult?.error
 }
 

@@ -117,7 +117,7 @@ test('instructor identity failures name the condition that failed', async t => {
 // configured" when the name was empty. That read as a cosmetic complaint about
 // a badge and was not one: the solution chapter's marking asks `/me` before it
 // installs and gives up on a null identity, so on every course whose row
-// predates the column — which was every real course, since `4a01a1545` added it
+// predates the column — which was every real course, since `c6801c53e` added it
 // with no backfill — the marking layer silently never installed, and the only
 // visible trace was a toast about a name.
 //

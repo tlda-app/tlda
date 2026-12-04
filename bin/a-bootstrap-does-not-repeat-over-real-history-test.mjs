@@ -4,7 +4,7 @@
 // bin/source-restart-mid-edit-test.mjs already covers.
 //
 // state() in source-lifecycle.mjs reconciles against the live ref whenever a
-// ref exists at all (as of commit f0eda05b6, "Put the ref back when the
+// ref exists at all (as of commit 9b4ad3c75, "Put the ref back when the
 // record that follows it fails"):
 //
 //   async function state() {
@@ -19,7 +19,7 @@
 // gap this file originally found: bootstrap's cache starts UNINITIALIZED
 // (there is no prior authority.json to be stale), so the OLD narrower check
 // (`if (stored.state !== CURRENT) return stored`) never reconciled bootstrap's
-// own ref-move at all. f0eda05b6 also added a synchronous compensation path
+// own ref-move at all. 9b4ad3c75 also added a synchronous compensation path
 // (recordAcceptedAuthority's try/catch, which retracts the ref if the
 // authority.json write throws) -- but that path can only run in the SAME
 // process, so it protects against a catchable failure, not against the

@@ -186,7 +186,7 @@ function* htmlTocPages(outputDir, providedPageInfo = null) {
     if (!entry.file) continue
 
     // A declared page whose HTML is absent is a failed build, not a page to
-    // skip. Same rule as `Fail incomplete alternate renders` (815ee96d3):
+    // skip. Same rule as `Fail incomplete alternate renders` (0dbafea01):
     // something declared did not get produced.
     //
     // Which path this actually guards, because it is not the obvious one:

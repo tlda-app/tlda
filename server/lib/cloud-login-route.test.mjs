@@ -54,7 +54,7 @@ test('the extracted rewrite matches what normal login did inline before it', () 
   // This function was lifted out of the login path so the replay branch could
   // use the same rule. Extraction must not change normal login, so it is
   // checked against a faithful copy of the inline code it replaced, taken from
-  // server/unified-server.mjs at 51f6f3195.
+  // server/unified-server.mjs at a41909bec.
   const inlineBefore = (routeProof, existing, cloudMachines) => {
     if (existing.metadata?.cloud_session_id && Object.hasOwn(cloudMachines || {}, existing.metadata.cloud_machine)) {
       const account = existing.metadata.cloud_machine

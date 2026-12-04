@@ -292,7 +292,7 @@ The render gate is `FleetHudRenderGate` (`shapes/useIsInViewport.ts:50`): a
 component renders nothing when it has **no viewport id and the body carries
 `fleet-hud-open`**. It reads that class through a `MutationObserver`
 (`useIsInViewport.ts:33`), so it is DOM state rather than React state — the same
-signal the CSS uses. Commit `85c06a69e` moved the gate into that shared helper
+signal the CSS uses. Commit `16c9277fa` moved the gate into that shared helper
 and wrapped the nine registry panel types with it, so the main-canvas copy
 unmounts and its effects clean up while the HUD copy keeps running. `fleet-pill`
 is deliberately outside the gate: it is a transient drag preview that carries no
@@ -527,7 +527,7 @@ cameraReady` (`FleetHUD.tsx:493`). The `cameraReady` term is the youngest and th
 one that has already cost a day: on 2026-08-12 a change made the HUD render
 nothing until camera restore, the gesture hook ran against that empty render,
 found no element, installed no listeners, and never re-ran — so three-finger pan
-over the panels was dead on iPad and phone until `1b8eca699` mounted the gestures
+over the panels was dead on iPad and phone until `f21c353cd` mounted the gestures
 after camera restore. **A hook that installs DOM listeners against a conditional
 render needs a re-run condition, not just a mount.**
 
@@ -610,8 +610,8 @@ bookkeeping and must not consume an undo step, while still syncing normally.
 
 ## Errata
 
-Checked on 2026-08-12 against `main` at `3fc71ba18`; the most recent commit
-touching any path described here is `85c06a69e`. This says nothing about what is
+Checked on 2026-08-12 against `main` at `1fa0b1e65`; the most recent commit
+touching any path described here is `16c9277fa`. This says nothing about what is
 deployed. These are mismatches between the design above and the code as it
 stands.
 
@@ -645,14 +645,14 @@ The behaviour is not visibly wrong, which is exactly the problem: this is the
 belief three separate agents each had to disprove from symptoms.
 
 **And it is still being written into new code.** `shapes/fleet-nudge-guides.ts:9`
-— added by `210ff19ed` on 2026-08-12 — says a fleet panel "can be dragged on the
+— added by `667be592e` on 2026-08-12 — says a fleet panel "can be dragged on the
 HUD layer, which has its own editor, and only that editor can project its own
 pages." Same claim, twelve hours old. The stale comments are not merely
 historical residue; they are the source the next author reads, so each one
 reproduces itself. That is the argument for correcting them rather than leaving
 them as harmless.
 
-**Partly resolved on `rc/wm-layers`** (`1536d00f0`), and the rest deliberately
+**Partly resolved on `rc/wm-layers`** (`e7894ee18`), and the rest deliberately
 not. `dropPillOnTarget` acted on this belief in code rather than in a comment:
 it converted the drop point when `mainEditor !== editor`, a condition that can
 never be true. That branch, `translateFleetHudDropPointWithWM`, and
@@ -676,7 +676,7 @@ every render (`FleetHUD.tsx:1178-1187`). The comment there records why: the
 tradeoff cost the ability to interact with chat without switching tools, and Skip
 judged it bad. Both halves of a reverted feature are still in the tree.
 
-**Resolved on `rc/wm-layers`** (`8fe717b31`). Nothing anywhere *adds* the class,
+**Resolved on `rc/wm-layers`** (`9b7432a40`). Nothing anywhere *adds* the class,
 so all eighteen selectors were unreachable and the effect took a class off an
 element that never had one. Both halves are gone. Why the feature was pulled is
 in the git history and in this entry; it does not need half an implementation
@@ -693,7 +693,7 @@ Two API entries from that design never landed at all: `wm.hitTest` and
 `wm.snapTargets`. Hit-testing is still the DOM walk in `drop-targets.ts` and the
 gesture layer.
 
-**Resolved on `rc/wm-layers`** (`f2c67ed36`, `dc5dbebae`). The reason the three
+**Resolved on `rc/wm-layers`** (`8705ac32a`, `8c09d21ca`). The reason the three
 had no callers is findable: they required a `layerId` on the record, and no real
 shape carries one, so the operation could not be called on anything that exists.
 Membership is now **resolved from the shape record** — the core holds one
@@ -815,7 +815,7 @@ in the same viewport registration, and nothing makes them agree.
 ### The `viewport` backing is implemented and unmounted
 
 `LayerBacking: {kind: 'viewport'}` was routed through `wm-core` from the start
-with nothing implementing it; `de5646c21` supplied the adapter. Its only consumer
+with nothing implementing it; `ed36cb2f5` supplied the adapter. Its only consumer
 is `src/classroom/gradingPanes.ts`, whose only importer is
 `tests/classroom-grading-panes.test.mjs`. Nothing in the running application
 mounts a viewport-backed layer. `src/prototypes/HomeworkGradingPrototype.tsx`,
@@ -861,7 +861,7 @@ and at 13:19:58 EDT, on priority:
 > it's not super high priority, but it is an important feel issue, and I would
 > like it fixed.
 
-`210ff19ed` (13:35:52 EDT) is the response: the pull could never move a panel
+`667be592e` (13:35:52 EDT) is the response: the pull could never move a panel
 more than 3 screen pixels, which on a high-DPI tablet is not a perceptible
 distance, so strength became an `em` setting on the readability profile, and
 every match now draws a hairline guide at the line it is pulling toward.
@@ -879,7 +879,7 @@ then the render loop went and the tab with it (`React error #185`). The drop pat
 is corroborated independently by telemetry — a burst of `wm-drop-resolve` with
 `kind: "fleet-pill"`, `resolved: false`, `registeredHitCount: 0`, about seventy
 seconds before the crash, which is the `detached`-versus-nothing-registered
-distinction `drop-targets.ts:33-54` exists to record. `5c7b99029` fixes **one**
+distinction `drop-targets.ts:33-54` exists to record. `60acebfaa` fixes **one**
 mechanism: the chat container's ref cleanup could call a drop target's `leave()`
 — which sets React state — from inside React's own ref-replace path.
 
@@ -895,7 +895,7 @@ inside `FleetChatInner` (`shapes/FleetChatShape.tsx:4247-4248`) — **component
 state, not shape props.** They were made refs deliberately, to survive
 `dangerouslySetInnerHTML` re-renders; that is render-survival, which is a
 different problem from state that outlives a mount. So expansion is lost to a
-HUD toggle or a cull, and before `a824072f3` two mounts meant two copies that
+HUD toggle or a cull, and before `cd23a99be` two mounts meant two copies that
 could disagree. **Removing the second copy did not move the state.**
 
 **Chat scroll had two correction loops with different targets. Both fixes
@@ -903,8 +903,8 @@ landed.** Measured: `scrollTop` set to 0 on all four `.fleet-chat-log` elements,
 after which each snapped back to a *different* bottom — the canvas copies to
 `44647` and `35348`, the HUD copies to `27432` and `25416`. That is not a race on
 one element; it is two loops disagreeing about where the bottom is, with HUD
-state deciding which one owned his reading position. `8543d9048` defers
-correction while a pointer is held and `85c06a69e` removes the second render.
+state deciding which one owned his reading position. `cac819ee2` defers
+correction while a pointer is held and `16c9277fa` removes the second render.
 
 **Activity cards disappearing. Cause unknown, and the explanation attached to it
 belongs to a different symptom.**
@@ -942,14 +942,14 @@ it is a question about the drag path rather than about chat.
 
 For the cards themselves: existing telemetry counts *mounted DOM cards*, which
 Virtuoso may legitimately unmount, so it sits one layer too late to tell a vanish
-from ordinary virtualisation. An instrument was added in `7b0ae6236`. **Nothing
+from ordinary virtualisation. An instrument was added in `20af792d0`. **Nothing
 is established.**
 
 ### Smaller mismatches
 
 - `repackFleetShapes` (`FleetHUD.tsx:229`) is exported, carries an
   `eslint-disable` for being unused, and has no caller or test. **Left alone on
-  `rc/wm-layers`, deliberately.** `git log -S` puts it at `82e1f2e51`, "reflow
+  `rc/wm-layers`, deliberately.** `git log -S` puts it at `a36be4940`, "reflow
   remaining shapes into clean grid on deletion" — it is the implementation of the
   auto-reflow disabled two entries above, parked against that section's TODO to
   reimplement add-and-delete as identity. Deleting it discards a parked
@@ -960,14 +960,14 @@ is established.**
   (`CanvasClipPanel.tsx:116-119`). `FleetHUD` still passes all three
   (`FleetHUD.tsx:1495-1497`). `AGENTS.md` says this project does not preserve
   compatibility shims without a current requirement. **Resolved on
-  `rc/wm-layers`** (`bf661eb56`): the props, five call sites, three components'
+  `rc/wm-layers`** (`2173085bd`): the props, five call sites, three components'
   own props, and two locals are gone. `DocClipShape` and `FleetDocViewShape` each
   computed a filtered `shapeUtils` list and hardcoded a duplicate tldraw licence
   key solely to feed a parameter nobody read; no hardcoded key now remains under
   `src/`, and the live `<Tldraw licenseKey={LICENSE_KEY}>` is untouched.
 - `WMCore.updateLayer` assigns the new parent before `assertAcyclic` runs
   (`wm-core.ts:243-267`), so a rejected re-parent throws with the bad parent
-  already written. **Resolved on `rc/wm-layers`** (`f2c67ed36`): the parent is
+  already written. **Resolved on `rc/wm-layers`** (`8705ac32a`): the parent is
   restored when the check throws, so a caught cycle error means the change did
   not happen.
 - `scratch/wm-core-spec.md` (2026-06-20) is the design proposal this was built
@@ -985,7 +985,7 @@ is established.**
   here.
 - **The cause of the flicker.** Named as open above, deliberately without a
   mechanism.
-- **Whether the double render is fully gated.** `85c06a69e` covers the nine
+- **Whether the double render is fully gated.** `16c9277fa` covers the nine
   registry panel types through the shared gate. Whether any other component
   mirrored into the HUD viewport still mounts twice has not been measured.
 - **The performance cost of the two viewports** when the gate is inert — that is,

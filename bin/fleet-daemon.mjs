@@ -1731,7 +1731,7 @@ async function bindMintSeat(facts, processFact = facts?.processState || {}, crea
 // possible to have an addressable agent without ... daemon root."
 //
 // DELIBERATELY OUTSIDE `bindMintSeat`, and this is the part to read before
-// moving it. That function is local-only by design: `795fc7ce3` stripped
+// moving it. That function is local-only by design: `0cb405f00` stripped
 // terminal-capability rotation out of it and a durability guard now asserts its
 // body contains no `terminalCapability|daemonApi|sendMsg`. Publishing from
 // inside it fires that guard, correctly. This sits at the composition point

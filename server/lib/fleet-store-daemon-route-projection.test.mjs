@@ -9,7 +9,7 @@ import { FleetStore } from './fleet-store.mjs'
 // This used to assert that the projection ALSO split the key into `machine_id`
 // and `env_name`. It no longer does: four of the readers of those two fields
 // immediately rejoined them with `daemonAddress()`, and the columns they were
-// named after were dropped from `agents` on 2026-07-28 (4cdbb55b8). The
+// named after were dropped from `agents` on 2026-07-28 (79f00d736). The
 // property that matters is unchanged and is what this asserts — the projection
 // carries the daemon key that RPC routing keys `daemonConnections` on.
 test('agent route projection carries the daemon key RPC routing uses', async () => {

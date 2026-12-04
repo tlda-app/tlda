@@ -291,7 +291,7 @@ test('a projection requires its declared owner in the same checkout', async t =>
   }), /bound to another checkout/)
 })
 
-// A projection is cut from its owner's revision, and since 771b33556 a qmd
+// A projection is cut from its owner's revision, and since d0ff14d7c a qmd
 // owner's revision carries only its own closure. So a projection carries only
 // what its owner's closure reaches: a deck the book includes projects, and one
 // it does not is refused by name. No live binding projects outside its owner's

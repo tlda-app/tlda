@@ -16,7 +16,7 @@
  * already accepted. Previously a merge made the trees equal by construction.
  *
  * **This is not a red-on-`main` assertion and does not pretend to be one.** The
- * behaviour is correct on both `e2545ebea` and the parking branch; this is
+ * behaviour is correct on both `d2564be15` and the parking branch; this is
  * coverage for live code that has none, not evidence of a defect. It is green
  * either side and its job is to fail if someone deletes the short-circuit.
  *

@@ -161,7 +161,7 @@ test('two connections with the same filter still cost one evaluation', async () 
   assert.equal(matched.evaluations, 1, 'clause order must not split the evaluation');
 });
 
-// --- regressions from chat-lock's adversarial review of 150448ee ---
+// --- regressions from chat-lock's adversarial review of 1d314858 ---
 
 test('humanName reaches the evaluator — a filter naming the human by name matches', async () => {
   // Defect 1: match() built { agents, humanId } while the browser passes

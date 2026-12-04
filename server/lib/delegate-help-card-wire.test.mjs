@@ -1,5 +1,5 @@
 // delegate(help: true) is drawn from its RESULT: the list of delegation
-// choices exists nowhere at render time but the result string. 98d2c888c taught
+// choices exists nowhere at render time but the result string. 3514a00a6 taught
 // ingest and the renderer to keep and draw it, but every producer gated the
 // result on the tool's name alone, so the daemon never extracted it and the
 // browser drew the one-line fallback ("listed delegation choices" and one

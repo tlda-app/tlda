@@ -86,7 +86,7 @@ test('the group badge counts the rows it draws, not a delegation left to its car
   assert.equal([...doc.querySelectorAll('.activity-count')].map(badge => badge.textContent).every(count => count === '2'), true)
 })
 
-// Trust review of aaf4bdeb6: the suppression also hid a delegate or report
+// Trust review of 47563a7c0: the suppression also hid a delegate or report
 // still running or with no status, so a pending or failed one showed nothing.
 test('a delegate or report that has not completed stays visible until its card exists', () => {
   for (const status of ['started', undefined, 'error']) {

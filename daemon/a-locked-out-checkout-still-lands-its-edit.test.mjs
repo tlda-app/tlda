@@ -23,7 +23,7 @@
  * and the only trace is a log line the person never sees.
  *
  * **What must NOT be done to fix it, and why the constraint is tight.**
- * `d60d18573` removed five mutations of a repository the app does not own —
+ * `af6e7e196` removed five mutations of a repository the app does not own —
  * committing the person's dirty tree unasked, `checkout --force -B`, a
  * synthetic bridge commit on their HEAD, merging server history into their
  * checkout, and returning with that merge unresolved. None of that comes back.
@@ -44,7 +44,7 @@
  * in app-owned refs and in the proposal pushed to the remote, and it must NEVER
  * become the checkout's HEAD. The person stays on their own disk commit. That
  * is the difference between the app recording your edit and the app moving you
- * onto a merge you never asked for, which is what `d60d18573` removed.
+ * onto a merge you never asked for, which is what `af6e7e196` removed.
  *
  * **So the requirement is:** both sides' non-conflicting changes survive, the
  * result satisfies the server's ancestry rule, the checkout's HEAD is still the
@@ -52,7 +52,7 @@
  * conflict, the divergence is HELD and REPORTED — no winner is chosen here,
  * because that is merge semantics and not a test's to decide.
  *
- * **Superseded in part by `9aa094fd8` (2026-10-21).** The checkout's HEAD is
+ * **Superseded in part by `1a9256a5a` (2026-10-21).** The checkout's HEAD is
  * no longer kept off the merge: a checkout that has moved now has the accepted
  * revision's build inputs MERGED into its work branch, as a merge commit, so
  * that its next settle descends from the accepted head (96 proposals refused
@@ -60,7 +60,7 @@
  * still holds, and is what they assert: the person's edit lands, both sides'
  * non-conflicting changes survive, nothing is staged in their index, and a real
  * conflict is held and named, never dropped. The published revision names its
- * build inputs, as every revision has since `bc486fed7`; an accepted head
+ * build inputs, as every revision has since `28c341f66`; an accepted head
  * without that trailer leaves `mergeAcceptedInputs` nothing to merge, and
  * measured on testing on 2026-11-29 no actively syncing project has one.
  *
@@ -147,7 +147,7 @@ async function projectWithABrowserEditAhead(root, { browserFile, browserText }) 
   await git(browserSide, ['add', '-A'])
   await git(browserSide, ['commit', '-m', 'browser edit'])
   // Published the way a revision is: naming the full build inputs it was
-  // formed from (bc486fed7), which is what a checkout merges in.
+  // formed from (28c341f66), which is what a checkout merges in.
   const inputs = await sha(browserSide, 'HEAD')
   const browserHead = (await git(browserSide, ['commit-tree', `${inputs}^{tree}`, '-p', inputs,
     '-m', `browser revision\n\n${buildTreeMessageBody(inputs)}`])).stdout.trim()
@@ -208,7 +208,7 @@ test('a disk edit still lands after the browser has published, and keeps both si
   assert.match(notesText, /one-FROM-BROWSER/,
     'and the browser edit is still in it -- a fix that reverts the other side is not a fix')
 
-  // Since 9aa094fd8 the checkout's branch takes the accepted inputs in, so its
+  // Since 1a9256a5a the checkout's branch takes the accepted inputs in, so its
   // HEAD may be that merge. Its own edit is on it, and nothing is left over.
   assert.match((await git(checkout, ['show', 'HEAD:main.md'])).stdout, /bravo-FROM-DISK/,
     'the checkout still carries its own edit')
@@ -284,7 +284,7 @@ test('the ordinary case: same file, different lines, and both edits survive', as
     'and it is a document, not a merge for someone to resolve')
 
   assert.match((await git(checkout, ['show', 'HEAD:main.md'])).stdout, /charlie-FROM-DISK/,
-    'the checkout still carries its own edit (its branch takes the accepted inputs in since 9aa094fd8)')
+    'the checkout still carries its own edit (its branch takes the accepted inputs in since 1a9256a5a)')
   assert.equal((await git(checkout, ['diff', '--cached', '--name-only'])).stdout.trim(), '',
     'nothing staged in their index')
 })
@@ -333,4 +333,4 @@ test('CONTROL: with no browser edit ahead, the same harness lands the disk edit'
 
 // Its fifth test, that a malformed merge-tree success throws rather than reads as
 // an author conflict, moved to a-unrelated-accepted-head-is-named.test.mjs, which
-// drives combineWithAcceptedHead through its live caller since 6d9c9d217.
+// drives combineWithAcceptedHead through its live caller since 721f29bfc.

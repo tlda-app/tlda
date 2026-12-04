@@ -790,7 +790,7 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
     // frame late (or never, while the keyboard animates). Re-pin synchronously
     // on every viewport signal so the portaled pane stays under the input area
     // with the keyboard raised. This is what lets the terminal field converge
-    // on the recording-gated keyboard policy without reopening the b591e9e42
+    // on the recording-gated keyboard policy without reopening the a52619b59
     // pane-drag bug.
     const vv = (window as any)?.visualViewport as VisualViewport | undefined
     vv?.addEventListener('resize', remeasure)
@@ -2190,7 +2190,7 @@ function threadNick(id: any, periodName: any, nowName: any, agentLabel: (id: any
 
 // One event, many recipients. A `fleet-search` row carries `recipients` with
 // parallel `toNames` / `toNamesNow`, and has carried no scalar `to_id` since the
-// recipients table replaced it on 2026-07-31 (`1638fbe33`). Reading the scalar
+// recipients table replaced it on 2026-07-31 (`cc3d1d3db`). Reading the scalar
 // got `undefined`, `threadNick` returns '' on a falsy id, and every thread row
 // drew `from →` with nothing after the arrow — the recipient silently gone from
 // a transcript whose whole job is who said what to whom.
@@ -2288,7 +2288,7 @@ function threadRead(key: string, force: boolean, read: () => Promise<string>) {
 
 // Floats the card's collapse control at mid-scroller, clamped to its own card.
 //
-// It used to be `position: sticky`, and that stopped working when f34e43f77
+// It used to be `position: sticky`, and that stopped working when ba3031d23
 // replaced the chat scroller with the anchored list. In that list every
 // `.chat-row-wrap` laid out at the slice origin and was painted where it
 // belonged by `transform: translateY(y)`. Sticky takes its constraint
@@ -3840,7 +3840,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // size. docs/chat-rendering.md § "Row height changes after measurement"
   // enumerates them and says the ResizeObserver is what reacts to them — that
   // observer watched Virtuoso's item list and went away with Virtuoso in
-  // f34e43f77, so between then and now nothing did.
+  // ba3031d23, so between then and now nothing did.
   //
   // It measures only the rows that can have changed: a row element that was
   // just attached, a row whose item changed, and a row the observer reported
@@ -3862,7 +3862,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
           return row ? [[key, row] as [string, HTMLDivElement]] : []
         })
     for (const [key, row] of rows) {
-      // getBoundingClientRect, as it was at f34e43f77 — the state Skip asked
+      // getBoundingClientRect, as it was at ba3031d23 — the state Skip asked
       // for back. measureRowHeight (getComputedStyle) was introduced with the
       // padding deletion; together they made reaching the bottom depend on
       // momentum. His words: "give me my fucking shimmer back."
@@ -4403,7 +4403,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     // No `:semantic:` expansion state to restore: the only control that wrote
     // those keys was the search card's expand button, and it is gone along with
     // the clipped preview it toggled. (`semantic-chat-operation-open`, the other
-    // half of this restore, has not been emitted by anything since f7c2ec866.)
+    // half of this restore, has not been emitted by anything since 0ebaf3f50.)
     const previousCards = cardMounts.current
     const nextCards = new Map<string, CardMount[]>()
     el.querySelectorAll<HTMLElement>('.semantic-operation-body').forEach(slot => {
@@ -4429,7 +4429,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       // permanently empty. ThreadChatOperationView needs no editor access -- scope
       // the provider to the branch that actually needs it rather than wrapping
       // both, since wrapping the thread branch too broke its floating collapse
-      // button (regressed in 1bbe00cc0, fixed here).
+      // button (regressed in 9c3bdb6ac, fixed here).
       root.render(
         descriptor.kind === 'task-call'
           ? <TaskCallView descriptor={descriptor} renderCtx={semanticRenderCtx} host={body} expandedRows={expanded}
@@ -5336,7 +5336,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
         const targetAgent = agentObjs.find((a: any) => a.id === targetId)
         const targetName = targetAgent?.friendly_name || targetId.replace('fleet:', '')
         // Who asked, when the server recorded it (kills from a logged-in
-        // connection since 35f6c2fcb). An older event names no one, and the
+        // connection since 1a3a005e0). An older event names no one, and the
         // card then says nothing rather than guessing.
         const requesterId = typeof m.metadata?.requested_by === 'string' ? m.metadata.requested_by : ''
         const requesterName = requesterId
@@ -9629,7 +9629,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
                 ) : (
                   // Cut. Skip, 2026-08-25: "sometimes the 'x' that the cut icon
                   // has replaced shows up in the chat composer." Nothing renders
-                  // that x any more -- it was retired in 0126a233d and is not in
+                  // that x any more -- it was retired in 963cbf73d and is not in
                   // the deployed tree. What he is seeing is THIS mark reading as
                   // the x it replaced: two long blades crossing symmetrically in
                   // the middle of the box, with the only thing distinguishing

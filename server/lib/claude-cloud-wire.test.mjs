@@ -530,7 +530,7 @@ test('one owner token routes two sessions, preserves the old seat and refuses un
     assert.deepEqual(calls.map(call => call.argv[2]), agents.map(([, session]) => session))
     // A valid request whose session is absent or unknown is refused with 403:
     // the bearer authenticated an owner, and a 401 would tell an MCP client to
-    // re-authenticate, which a static bearer cannot (34999bde). A bearer that
+    // re-authenticate, which a static bearer cannot (dea1795a). A bearer that
     // authenticates no owner is still 401.
     const { MCP_VERSION } = await import('./hosted-events.mjs')
     const hostedRequest = (token, thread) => fetch(d.base + '/mcp/hosted', { method: 'POST', signal: AbortSignal.timeout(5000), headers: {
@@ -631,7 +631,7 @@ test('a Claude cloud session joins as an ordinary agent over the fleet socket an
     await assert.rejects(rpc('mint-shell', { agent_id: 'fleet:test-sender', kind: 'claude', shell: true, metadata: { cloud_session_id: 'session_other', cloud_machine: MACHINE } }), /joins as/)
     // A rejoin cannot move the agent to another account. A joined worker that
     // names another machine is first checked against both accounts' native
-    // ownership (51f6f319); OTHER's credential cannot be read here, so the
+    // ownership (a41909be); OTHER's credential cannot be read here, so the
     // check refuses and the association, route and machine stay as they were.
     await assert.rejects(rpc('cloud-identity', { session_id: JOIN, machine: OTHER }), /association unchanged/)
     const unmoved = await read()

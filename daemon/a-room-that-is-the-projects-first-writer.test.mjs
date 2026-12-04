@@ -13,10 +13,10 @@
  * **The project never had a head**, so this is not a missing fetch. It is the
  * gap between two decisions that are each right on their own:
  *
- *   `d60d18573`  settle stages TRACKED changes only, never `add -A`. Correct for
+ *   `af6e7e196`  settle stages TRACKED changes only, never `add -A`. Correct for
  *                a repository the app does not own; its stated cost is that a
  *                new file is not submitted until the author git-adds it.
- *   `de356e277`  the room stands on the project branch before writing. Correct
+ *   `166b2e96e`  the room stands on the project branch before writing. Correct
  *                whenever the project has a head to stand on.
  *
  * Neither covers a room that is the project's FIRST writer. `standOnWorkBranch`
@@ -76,7 +76,7 @@ const syncFor = (working, remote) => createGitProjectSync({
   log: { info() {}, warn() {}, error() {} },
 })
 
-// Since e00c263cd a settle captures the untracked files its document roots
+// Since 97b014d31 a settle captures the untracked files its document roots
 // reference, and Skip decided on 2026-11-29 that this applies to a checkout
 // with no commits too. So the first document in a zero-commit tree becomes a
 // proposal; an untracked file the roots do not reference still stays out.
@@ -110,7 +110,7 @@ test('in a zero-commit tree, the untracked document root is captured and nothing
 })
 
 test('a PERSON\'s checkout with an unstaged new file is still left alone', async () => {
-  // THE LINE THE REPAIR MUST NOT CROSS. `d60d18573` removed `add -A` because the
+  // THE LINE THE REPAIR MUST NOT CROSS. `af6e7e196` removed `add -A` because the
   // app does not stage files in a repository it does not own, and the accepted
   // cost is that a new file waits for `git add`. Whatever fixes the room must
   // not reintroduce that for a person — this test is what tells the two apart,
@@ -228,7 +228,7 @@ test('through the real source-room API, a first document becomes a proposal', as
 test('NEGATIVE: a file that cannot become a revision is not answered as queued', async t => {
   // THE FAILURE PATH, and it is the one that hides everything else. A room's
   // files go through `submitRoomFiles`, one baseline/candidate/submit
-  // transaction (cf2de21cb). When it refuses a file, the writer must not
+  // transaction (ca0577420). When it refuses a file, the writer must not
   // answer `202 queued` for a document that will never appear: the answer says
   // so and why, and nothing reaches the server's proposals.
   //

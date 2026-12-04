@@ -28,7 +28,7 @@ export function parentTranscriptContainsToolUse(sessionPath, toolUseId) {
 // native child that could be calling, so a tool use missing from the parent's
 // transcript tail is the parent racing its own transcript write -- asking the
 // server then cost every ordinary agent a 2-5 s lookup, and refusing on its
-// timeout refused ordinary calls (4d2141241). Unknown is not none.
+// timeout refused ordinary calls (3791b8929). Unknown is not none.
 export function sessionMayHaveNativeChildren(sessionPath) {
   if (!sessionPath) return true
   try {

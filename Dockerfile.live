@@ -248,7 +248,7 @@ RUN npm install --production
 #
 # That check now runs in `pre-receive`, so it cannot be off. It previously lived
 # only in the dev bot, and on 2026-08-12 the bot was in a restart loop all day:
-# c668f9b78 imported `yjs` in server/lib/source-room-daemon.mjs, declared at the
+# a6e1da8de imported `yjs` in server/lib/source-room-daemon.mjs, declared at the
 # root and not here, and crash-looped testing to its restart cap. The check was
 # correct and nobody was running it.
 COPY server/lib/ ./server/lib/
@@ -309,7 +309,7 @@ COPY bin/git-proposal-hook.mjs ./bin/git-proposal-hook.mjs
 # the build worker above and quieter, because the spawn is deliberately
 # fire-and-forget — without this line the child dies with ERR_MODULE_NOT_FOUND,
 # the server stays healthy, and the only symptom is that global session history
-# goes on taking ~25s forever. Measured on the deployed box at 027d5d940, where
+# goes on taking ~25s forever. Measured on the deployed box at e50d76bdd, where
 # the call site shipped and this file did not.
 COPY bin/build-session-history-index.mjs ./bin/build-session-history-index.mjs
 

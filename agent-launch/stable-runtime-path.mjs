@@ -7,7 +7,7 @@
 // itself. Baked into an agent's launch config, that path outlives the release:
 // release GC deleted it under a running session, and every tool call then
 // failed in its hook (tuesday-fixer, 2026-12-02: "Cannot find module
-// …/testing-releases/567fa0cea…/bin/agent-mode-hook.mjs"). Named through the
+// …/testing-releases/f63cebbe5…/bin/agent-mode-hook.mjs"). Named through the
 // runtime root, the same file follows the current release.
 //
 // Only when the runtime root is declared and points at the release this

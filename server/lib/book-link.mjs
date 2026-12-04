@@ -100,7 +100,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
   // table of contents.
   // A declared PART keeps its classification. `extractHtmlToc` reads
   // `tocLevel === 'part'` to reset chapter numbering within the part, so losing
-  // it renumbers every chapter in the book -- agent-icck's `45bfcad9d` requires
+  // it renumbers every chapter in the book -- agent-icck's `305067f9c` requires
   // the declared part sources to stay Part rows in the served TOC and the page
   // manifest. Levels come from the revision's own config, matched on the exact
   // source path.

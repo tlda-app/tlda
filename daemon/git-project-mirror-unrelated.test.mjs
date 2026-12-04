@@ -43,7 +43,7 @@ async function fixture({ local = null, accepted = null } = {}) {
   await git(checkout, ['update-ref', 'refs/tlda/project/paper', (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()])
   // The state `project link` leaves a checkout in: standing on its work branch.
   // settle only commits and pushes when it is, so a fixture on `main` is a
-  // checkout that would not sync in real use either. Same correction 84c48f6e4
+  // checkout that would not sync in real use either. Same correction 6d0f4a053
   // made to the other two fixture files; this one was missed.
   await git(checkout, ['checkout', '-q', '-b', 'tlda/paper'])
   const submitted = []
@@ -131,7 +131,7 @@ test('recover submits local work the server never saw, without moving the shared
   assert.equal((await git(f.remote, ['rev-parse', 'refs/tlda/source/paper'])).stdout.trim(), f.revision, 'the shared head is the server\'s to move')
 })
 
-// This asserted the opposite until 84c48f6e4: that their branch stayed put and
+// This asserted the opposite until 6d0f4a053: that their branch stayed put and
 // their tree stayed dirty. That was the defect, not the contract — a checkout
 // permanently dirty against its own HEAD is one where `git checkout` and
 // `tlda project remote pull` refuse forever. settle now commits the edit under

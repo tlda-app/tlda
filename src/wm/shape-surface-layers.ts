@@ -14,7 +14,7 @@
  * against the same core with the same layer id. Removing the layer in each
  * renderer's unmount therefore deleted it out from under the other renderer:
  * `Layer "fleet-docview:…" is not defined`. That cleanup was correct while
- * every surface had its own core and became wrong the moment `c6cb4d66a`
+ * every surface had its own core and became wrong the moment `3196a337c`
  * consolidated them into one — nothing revisited it then.
  *
  * Two renderers of one shape are not two owners. Nothing counts them. The

@@ -6,7 +6,7 @@
 // fully-landed work as unmerged. AGENTS.md already says to check by commit
 // SUBJECT instead. That works for a cherry-pick, which preserves the message,
 // and fails for a SQUASH, which does not: `rc/anchored-list`'s component landed
-// as one squashed commit, `f34e43f77`, and the check called the branch
+// as one squashed commit, `ba3031d23`, and the check called the branch
 // unlanded. On 2026-08-12 this class produced six false negatives in one night
 // and sent agents chasing work that had already shipped; four of the five
 // owners flagged were the artifact and one was real.

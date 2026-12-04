@@ -68,7 +68,7 @@ stamp on its heading saying where it came from:
 
 ```markdown
 ## Weak overlap {#weak-overlap from=week03-slides@7a8b9c0}
-- The treated and control densities barely meet {#weak-overlap:1 rev=0fb3f1a}
+- The treated and control densities barely meet {#weak-overlap:1 rev=23558c8}
 ```
 
 `from=<project>@<revision>` names another deck; `rev=<revision>` names this

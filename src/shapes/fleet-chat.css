@@ -2115,7 +2115,7 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   position: relative;
 }
 /* Only the thread card has a control to hold. A search card's collapse was
-   deleted in `3d4454abe` and its column is empty, so it keeps the width it had
+   deleted in `357ddafa9` and its column is empty, so it keeps the width it had
    -- widening dead space there would be an appearance change nobody asked for. */
 .fleet-chat-shape .thread-shell {
   grid-template-columns: var(--chat-collapse-gutter) minmax(0, 1fr);

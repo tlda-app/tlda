@@ -515,7 +515,7 @@ test('per-unit partial publications progress one revision and refuse once supers
     // Unit one lands in the instance; the first partial publication serves it.
     // It does not move the head: a sourceless publication is partial by
     // construction, and the head advances only when a full publication lands
-    // (6acb4be21, 2026-10-02, replaced the old advance-on-first-unit).
+    // (c2ca6721f, 2026-10-02, replaced the old advance-on-first-unit).
     writeFileSync(join(growing, 'output', 'unit-one.html'), 'unit one')
     const first = await publishBuildInstance(name, queued, 2, growing, [], ['output', 'build.log'])
     assert.equal(first.published, true)

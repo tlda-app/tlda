@@ -933,7 +933,7 @@ export async function generateSharedCode(projectDir, name, log) {
  * and a symlink's blob bytes are its target PATH -- so a reader that takes
  * whatever `_quarto.yml` holds parses the string `_quarto_book.yml`, finds no
  * `book`, and concludes the project declares nothing. agent-icck measured
- * exactly that on an accepted revision in `45bfcad9d`, where the merge stamped
+ * exactly that on an accepted revision in `305067f9c`, where the merge stamped
  * zero Part rows while `_quarto_book.yml` carried four `part:` declarations.
  *
  * The eligibility test is what carries the symlink case: a pointer string is not
@@ -1514,7 +1514,7 @@ function mergeStagedTree(from, to) {
  * `tocLevel === 'part'` to reset chapter numbering, and dropping it renumbers
  * every chapter in the book.
  *
- * agent-icck's `45bfcad9d` establishes this as required behaviour alongside the
+ * agent-icck's `305067f9c` establishes this as required behaviour alongside the
  * symlink read. Flattening parts into a plain root list, which is what this
  * returned before, loses it.
  */

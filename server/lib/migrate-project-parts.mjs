@@ -1,4 +1,4 @@
-// `25825e519` moved the parts root from `sourceDir(name)` to `projectDir(name)`,
+// `fcdfb6b65` moved the parts root from `sourceDir(name)` to `projectDir(name)`,
 // because publishing renames `source/` aside and swaps in a copy materialized from
 // the revision — which never contains server-written `parts/` or `.tlda/`, so every
 // build silently took them. Rooting them beside `source/` rather than inside it is

@@ -5,7 +5,7 @@
 // Skip's decision, 2026-07-21: "one uniformly-used transport library that does
 // durability and sockets right... an internal library that no one fucks with."
 // He defined done as deletion plus a guard that fails on any `new WebSocket`
-// outside the library. The stopgap that night was `11414bc4` (reaper grace);
+// outside the library. The stopgap that night was `40ab91af` (reaper grace);
 // the consolidation never started, and by 2026-08-09 nobody could say how big
 // the problem was without re-grepping. That is why it stalled.
 //

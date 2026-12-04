@@ -91,7 +91,7 @@ const GITIGNORE_CONTENT = `# Build artifacts
  * one commit — the bootstrap — with no error anywhere.
  *
  * NOT the whole story, and do not let this be read as such: build instances
- * landed in `83cd0b0d6` on 2026-08-20, and the freeze being investigated starts
+ * landed in `db5895711` on 2026-08-20, and the freeze being investigated starts
  * 2026-08-17. This explains 08-20 onward. The three days before it do not have
  * an explanation yet.
  */
@@ -1289,7 +1289,7 @@ export async function compileHistoricalDvi({ srcDir, mainFile }) {
   const compileDir = join(srcDir, dirname(mainFile))
 
   // The scratch AUTHORING path was deleted deliberately -- see commit
-  // 5e8f968f8. This stays so historical checkouts whose paper contains
+  // ff6674937. This stays so historical checkouts whose paper contains
   // \inputscratch{} sections still compile. Do not "finish" the cut by
   // removing it; that breaks real, already-written papers.
   //
@@ -1486,7 +1486,7 @@ export async function buildCurrentPage(name, pageNum, texBase, options = {}) {
   // path (`<texBase>-page-N.svg`) and 404s an unknown target before reaching
   // this, so the fallback was unreachable — and had it ever run it would have
   // rendered the project's first root under another root's name, which is the
-  // defect 6895a5aef fixed in buildShadowPage.
+  // defect 1cad2011b fixed in buildShadowPage.
   if (!texBase) throw new Error(`buildCurrentPage requires a texBase: which target's page ${pageNum} of ${name} is this?`)
   const ctx = { ...currentCtx(name, texBase), coldPageRender: options.coldPageRender === true }
   return ensure(ctx, `${texBase}-page-${pageNum}.svg`)

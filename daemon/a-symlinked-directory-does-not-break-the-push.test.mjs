@@ -171,7 +171,7 @@ test('a symlink pointing OUT of the repository ships nothing and does not wedge 
 })
 
 // Filtering to the closure used to happen at link time, by rewriting the branch
-// (`standOnWorkBranch({ refilter: true })`). d9986078f deliberately removed that:
+// (`standOnWorkBranch({ refilter: true })`). e22968ec5 deliberately removed that:
 // a link leaves the branch whole, and the closure is cut as a revision by every
 // settle (filteredProjectCommit). The refusal is the same check, on that path.
 test('filtering to the closure refuses a member absent from the immutable tree', async () => {

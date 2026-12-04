@@ -250,7 +250,7 @@ export async function mirrorShadow(name, hash, sourceRevision, acceptSeq) {
   return mirrorShadowSnapshot({ name, hash, bundleBase64, sourceScope, sourceRevision, acceptSeq })
 }
 
-// The scratch AUTHORING path was deleted deliberately -- see commit 5e8f968f8.
+// The scratch AUTHORING path was deleted deliberately -- see commit ff6674937.
 // This reader stays so documents that already contain scratch/*.md files keep
 // building. Do not "finish" the cut by removing it; that breaks real papers.
 function convertScratchMarkdown(srcDir, addLog) {
@@ -1056,7 +1056,7 @@ export async function compileLaTeX(ctx) {
   }
 
   // The scratch AUTHORING path (the routes/MCP tools that created new scratch
-  // sections) was deleted deliberately -- see commit 5e8f968f8. This stays so
+  // sections) was deleted deliberately -- see commit ff6674937. This stays so
   // documents that already contain \inputscratch{} sections keep building. Do
   // not "finish" the cut by removing it; that breaks real, already-written papers.
   //
@@ -1910,7 +1910,7 @@ function writeRelevantFiles(ctx) {
   // the RESOLVED dirs. Before this, the post-realpath input was tested against
   // the un-resolved srcDir, never matched, and the paper scope came out empty —
   // which silently froze shadow commits after the 2026-06-14 persist migration
-  // (commit 46fb299d introduced the symlink). Relative output is what keeps
+  // (commit 28e4abd7 introduced the symlink). Relative output is what keeps
   // that class closed: there is no second path space left to disagree with.
   const dirs = { srcDir, realSrcDir: realDirOf(srcDir), realAuthorDir: realDirOf(authorDir) }
   const relevant = new Set()
@@ -2432,7 +2432,7 @@ export async function finalizeBuildVersion({
   // stale by construction, and the next accept carries anything newer.
 
   // `recorded.hash` is `git rev-parse HEAD` in commitSnapshot — the full sha,
-  // and the build card has always carried the short form. c16e8472a deleted the
+  // and the build card has always carried the short form. fe92f71ce deleted the
   // mirror block this local was declared in and left the uses below it behind,
   // which is what made every change summary since throw.
   const hash7 = recorded.hash.slice(0, 7)

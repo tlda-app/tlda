@@ -36,7 +36,7 @@ function installTransportStub(spawnResult) {
   return { durableCalls }
 }
 
-// This file used to assert the bug. Between 42fe1daa2 (2026-08-08) and this
+// This file used to assert the bug. Between df3bbb9b1 (2026-08-08) and this
 // commit, `delegate({mint:...})` sent `spawn` with await_ready, whose server
 // response resolves only from the minted agent's real login() -- ~20s for a
 // Claude seat -- while this client stops waiting for a durable ack at

@@ -1416,7 +1416,7 @@ export function createGitProjectSync({
     // Only a settle that moves the branch has an index to publish. One that
     // committed nothing (its tree is HEAD's, so nothing the person staged
     // differs from HEAD) takes no lock: holding theirs for nothing is what made
-    // a `git add` right after a save fail on index.lock, since e00c263cd made
+    // a `git add` right after a save fail on index.lock, since 97b014d31 made
     // writing a watched include settle on its own.
     const updatesAuthorIndex = settled !== previousHead && await currentBranchRef() === workBranchRef
     const indexLockPath = `${indexPath}.lock`
@@ -1504,7 +1504,7 @@ export function createGitProjectSync({
    * `merge-tree --write-tree` merges two commits entirely in the object
    * database: it writes a tree and prints its id, and it reads nothing from the
    * working tree and writes nothing to it or to the index. That is what makes
-   * it usable here at all -- `d60d18573` removed five mutations of a repository
+   * it usable here at all -- `af6e7e196` removed five mutations of a repository
    * the app does not own, and none of them may come back.
    *
    * Exit 0 means a clean merge; exit 1 means a real conflict, and the stdout
@@ -2884,7 +2884,7 @@ export function createGitProjectSync({
         // `WrongHead`, and `combineWithAcceptedHead` could not rescue it either:
         // `merge-tree` on unrelated histories exits 128, which `pushRevision`
         // rethrows, so the settle died after the caller had already been told
-        // `202 queued`. Measured on deployed 594900c02.
+        // `202 queued`. Measured on deployed d5912427d.
         //
         // Fetching here costs one call on the no-commits path only, and it is
         // the same call `settle` makes anyway. It cannot invent a head: for a

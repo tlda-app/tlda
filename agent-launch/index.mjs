@@ -329,7 +329,7 @@ function spawnEnv(params = {}, config = {}, requestedKind = '', { resume = false
   const env = { ...process.env }
   if (params.activeEnvName) env.TLDA_ENV = params.activeEnvName
   if (params.machineId) env.TLDA_MACHINE_ID = params.machineId
-  // Restored 2026-09-20 after the July self-reverts (b7477abd, 33fc2086d):
+  // Restored 2026-09-20 after the July self-reverts (d3d64b8c, 85bae3e9a):
   // same-author self-reverts, minutes after their own originals, one 90-minute
   // window, bare titles with no body, nothing touching the idea since. That is
   // a sweep aborting its own change, not a team rejecting it — so restore,

@@ -8,7 +8,7 @@
  * it was one. It computed a mime type, set it as the `Content-Type`, and then
  * served whatever it had been handed — Markdown, HTML, anything with a path. A
  * shared read token was therefore a general file-read primitive on the server.
- * Measured 2026-08-22 against a server at `e2545ebea` with token gating on: a
+ * Measured 2026-08-22 against a server at `d2564be15` with token gating on: a
  * bare read token, no enrollment, got `HTTP 200` and the bytes of a plain-text
  * file outside any project.
  *

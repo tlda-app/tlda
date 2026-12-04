@@ -1125,7 +1125,7 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
 })
 
 // The transient part of a shared document. Revived from the July project-parts
-// path (7bd831f45, ee031800e; its byte-writing half was removed in 94583b80b):
+// path (65abe76e6, 5376f7e6e; its byte-writing half was removed in 6e81ddf31):
 // `parts/<id>.md` and its parts-manifest row under the project directory,
 // outside `source/` -- no commit, no build. A share writes it as soon as the
 // message arrives, opening nothing; a click or Go shows it at once from

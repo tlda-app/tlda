@@ -24,7 +24,7 @@
  *      the dependency closure is scanned against the COMMITTED tree
  *
  * Neither outcome is assumed. Run it on both branches and compare:
- *   passes on e2545ebea, fails on the fix  → the fix introduces it
+ *   passes on d2564be15, fails on the fix  → the fix introduces it
  *   fails on both                          → pre-existing, not ours
  *   passes on both                         → the code read was wrong
  *

@@ -27,7 +27,7 @@
 //
 // This bug was CREATED by a consolidation, and the same shape will recreate it.
 //
-// Before `516268e2e` (2026-05-22, "extract shared config, HTTP client,
+// Before `6b9f2eb0d` (2026-05-22, "extract shared config, HTTP client,
 // WebSocket, and build decision modules") the daemon held three handlers with
 // three different behaviours:
 //

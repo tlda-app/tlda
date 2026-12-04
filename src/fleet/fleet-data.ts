@@ -569,7 +569,7 @@ export function replaceFleetEvents(events: readonly Record<string, unknown>[]): 
     for (const event of events) store.upsert(asFleetEvent(event))
   })
   // Server-fed buffers are their own query, not the browser's event store
-  // (8314f701d): reconciling would strip rows the client predicate stops
+  // (7f137db8d): reconciling would strip rows the client predicate stops
   // matching — a peer renamed, died, or fell off the roster page — and plant
   // global rows the server never sent. Same guard as eventBuffer().
   for (const buffer of eventBuffers.values()) {

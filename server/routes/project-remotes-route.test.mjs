@@ -14,7 +14,7 @@ import { createGitRemotes } from '../../shared/git-remotes.mjs'
 const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8' })
 
-// Tokens carry no level (f046144a3): every admitted caller sees the remotes as
+// Tokens carry no level (b69bb40c0): every admitted caller sees the remotes as
 // writable, and only the daemon's own per-remote and per-branch writability can
 // make one read-only. Who may push is requireOperatorWrite's question, which
 // resolves a token identity; with no token gating configured it admits every

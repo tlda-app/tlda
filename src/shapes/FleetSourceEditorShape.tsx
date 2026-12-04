@@ -1826,7 +1826,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       sourceWindowRef.current = sourceWindowForText(nextFullText, sourceWindowRef.current.targetLine)
       setStatus('synced')
       // This said 'Synced; build queued' when `postAcceptEffects` named a build,
-      // and it could not since `f6d0f9089` "Delete parallel server source
+      // and it could not since `ef85eceb7` "Delete parallel server source
       // authority" (2026-08-20) removed the route that returned the field. Two
       // consumers, no producer — so the condition was always false and the
       // person editing was told 'Synced' whether or not a build followed.

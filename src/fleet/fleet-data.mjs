@@ -1510,7 +1510,7 @@ export function connect() {
         // panel's only live source: dispatchFilterEvent hands it to the
         // subscription's onEvents, which puts it in that panel's buffer.
         //
-        // Also the high-water mark. b51f60a93 deleted the browser's global event
+        // Also the high-water mark. efc152156 deleted the browser's global event
         // intake, and with it the one line that advanced _lastEventId — leaving
         // the variable, getLastEventId(), and all four readers in place reporting
         // a constant 0. chat-freeze-probe's census is built to read as "panel tail

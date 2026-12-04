@@ -77,7 +77,7 @@ export function ProjectTab({ query = '' }: { query?: string }) {
   }
   // A declared root that is not on the map yet -- a lazy Markdown note beside
   // a deck -- is still one of the project's documents, and this panel is the
-  // way onto it. Removing these rows (64046b3d2) left such a document with no
+  // way onto it. Removing these rows (237ee9836) left such a document with no
   // way onto the canvas at all. An SVG output is a TeX target the primary
   // build places itself, so it has no unplaced path here.
   // The primary document's map node carries no path; its pages' URLs do.
@@ -283,7 +283,7 @@ function ImageRecovery() {
 }
 
 // The live-canvas minimap rendered only the current tldraw page, and a book's
-// chapters have lived on one page each since 9f24bd343 — so the "project map"
+// chapters have lived on one page each since 797d571cf — so the "project map"
 // was one chapter's rectangle in a grey box. A labelled button until a
 // multi-page minimap exists.
 function ProjectMapButton({

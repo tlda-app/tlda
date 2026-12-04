@@ -325,8 +325,8 @@ finished and to design it afresh. Both commits are ancestors of `main`:
 
 | | |
 | --- | --- |
-| `68cd40874`, 2026-08-19 | *"Call the mirror from the accept, because nothing called it at all"* — adds `mirrorAcceptedRevision` to the push route and `bin/an-accept-that-actually-mirrors-test.mjs` to prove it |
-| `f6d0f9089`, 2026-08-20 | *"Delete parallel server source authority"* — removes 1,135 lines from `server/routes/projects.mjs`, and the caller with them |
+| `0978101f4`, 2026-08-19 | *"Call the mirror from the accept, because nothing called it at all"* — adds `mirrorAcceptedRevision` to the push route and `bin/an-accept-that-actually-mirrors-test.mjs` to prove it |
+| `ef85eceb7`, 2026-08-20 | *"Delete parallel server source authority"* — removes 1,135 lines from `server/routes/projects.mjs`, and the caller with them |
 
 `mirrorAcceptedRevision` and the test that guarded it are both **absent from
 `main`** (measured 2026-08-22, `git show main:server/routes/projects.mjs |
@@ -518,7 +518,7 @@ to report blocks automatic submission until an authoritative project sync
 changes the known revision.
 
 This document said until 2026-08-18 that the daemon *writes those markers into
-the linked checkout*. It stopped doing that in `cf6e30cf0`, because it was
+the linked checkout*. It stopped doing that in `a859bcc94`, because it was
 overwriting a file its owner was editing — on 2026-08-17 it replaced
 voice-dictated text four times in one session. **The merged text is on the
 server and is not currently surfaced anywhere a person can see it.** That is a
@@ -717,9 +717,9 @@ After a successful apply, the daemon advances to the accepted `sourceRevision`.
 | --- | --- | --- |
 | `bin/source-lifecycle-authority-test.mjs` | yes | **red** — fails at import, no `classifyThreeWay` export from `server/lib/source-lifecycle.mjs` |
 | `bin/a-commit-per-accepted-push-test.mjs` | yes | **red** — `TypeError: lifecycle.readAuthority is not a function` |
-| `bin/mirror-failure-visible-test.mjs` | **no** | deleted with the stored sync mark it guarded; it had been red since `mirrorAcceptedRevision` was removed (`f6d0f9089`) |
+| `bin/mirror-failure-visible-test.mjs` | **no** | deleted with the stored sync mark it guarded; it had been red since `mirrorAcceptedRevision` was removed (`ef85eceb7`) |
 | `bin/source-change-correlation-test.mjs` | **no** | absent |
-| `bin/source-conflict-delivery-test.mjs` | **no** | deleted in `672ba4d90` |
+| `bin/source-conflict-delivery-test.mjs` | **no** | deleted in `3837f78ae` |
 | `bin/source-server-update-apply-test.mjs` | **no** | absent |
 | `bin/an-unanswered-source-push-releases-the-project-test.mjs` | **no** | absent |
 | `bin/an-edit-made-before-a-restart-is-still-pushed-test.mjs` | **no** | absent |
@@ -765,7 +765,7 @@ wrote**, the conflict must be reported, and the server must still hold its own
 side — neither side's text may be lost.
 
 Until 2026-08-18 this gate read *"the linked checkout must contain both sides as
-conflict markers."* No implementation could have passed it since `cf6e30cf0`,
+conflict markers."* No implementation could have passed it since `a859bcc94`,
 and nothing complained.
 
 The two added 2026-08-18 with the move to commits, both **red** per the table
@@ -819,7 +819,7 @@ each had outlived its subject.** Re-run on `main`, 2026-08-22:
   Somebody repaired it and the note outlived the repair — and a stale red is the
   worse direction, because it hides a real one.
 - `bin/source-conflict-delivery-test.mjs` was recorded here as **green as of
-  2026-08-18**. **The file does not exist.** It was deleted in `672ba4d90`, "Cut
+  2026-08-18**. **The file does not exist.** It was deleted in `3837f78ae`, "Cut
   daemon source sync over to Git proposals". This section named it twice, once
   as a check on stale-base conflicts and once as a colour, for a file that had
   been gone the whole time. The nearest live successor is

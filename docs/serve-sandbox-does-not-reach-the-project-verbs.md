@@ -1,7 +1,7 @@
 # `tlda-dev serve --sandbox` isolates the server; the `project` verbs do not follow it
 
 Measured 2026-09-12, 17:40–18:10 EDT, on the mini, worktree
-`~/worktrees/build-card-visible` at `eca57bfcf`, trying to make a build card
+`~/worktrees/build-card-visible` at `8ee7c7915`, trying to make a build card
 appear on a disposable project so it could be photographed.
 
 **Why this is written down rather than worked around.** Skip, 2026-09-12: *"if

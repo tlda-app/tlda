@@ -26,7 +26,7 @@ const HANDED_IN = `${COURSE}:ada`
 const NOT_HANDED_IN = `${COURSE}:biko`
 // A real instructor principal always carries the id of an instructor row
 // (server/routes/classroom.mjs builds it from one), and `isInstructorOf` checks
-// that row since the instructors table replaced token grants (a9817b503).
+// that row since the instructors table replaced token grants (e5f50b2fe).
 const INSTRUCTOR = { role: 'instructor', instructorId: `${COURSE}:prof`, courseId: COURSE }
 
 const HOMEWORK_PAGE = '_book/homework/homework-calibration.html'

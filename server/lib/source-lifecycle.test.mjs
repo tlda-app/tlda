@@ -10,7 +10,7 @@ import { createSourceLifecycleStore, projectRevisionStatus } from './source-life
 // each phase recorded must survive the process, or a restart forgets which
 // revision is building and which finished. The request-id operation journal and
 // the replica control plane this test once also covered were deleted with the
-// parallel server source authority (f6d0f9089, 2026-08-20).
+// parallel server source authority (ef85eceb7, 2026-08-20).
 test('a revision lifecycle survives store reconstruction', () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-source-lifecycle-'))
   try {

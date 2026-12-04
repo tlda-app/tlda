@@ -9,7 +9,7 @@
 // subscription until a human killed the process. chat-lint sat in the same shape
 // for six days.
 //
-// The fix may not be a silence timer that closes the socket — `e04564cbb`
+// The fix may not be a silence timer that closes the socket — `58cc604a6`
 // removed exactly that on purpose. So the bot asks a question instead, and
 // reconnects only when the socket demonstrably cannot carry a round trip.
 

@@ -24,7 +24,7 @@ way. That is the safe default, stated here because the whole-project path
 is exactly where a future reader would expect pruning to happen. Tests in
 `server/lib/build-qmd-output-assertion.test.mjs` (13).
 
-The `[build]` markers added on missing output (6c1d86f4b) catch the next
+The `[build]` markers added on missing output (44c9f4bb6) catch the next
 *instance*. This design catches the *class*.
 
 ## What this check is not

@@ -18,7 +18,7 @@ const { computeFleetHudDefaultAnchor } = await import('../src/overlays/fleet-hud
 // requires them equal. "Above the deck not on top": the band must not overlap
 // the slides.
 //
-// THAT IDENTITY IS WHAT app-tester MEASURED. On pic-dev `b3134a531` the deck's
+// THAT IDENTITY IS WHAT app-tester MEASURED. On pic-dev `ebacba1d3` the deck's
 // top edge sat at screen 0 and four of six panels reported `bottom: -55`. With
 // marginGap 55 the rule predicts -55 exactly. At deck-top 0 there is no visible
 // margin, so the band is off screen — and that is the behaviour, not a defect:
@@ -111,12 +111,12 @@ test('a deck band with room is visible and stays out of the slides', () => {
 })
 
 test('no room: the band leaves with the margin, and that is correct', () => {
-  // Deck top at screen 0 — the b3134a531 regime. The rule predicts bottom -55
+  // Deck top at screen 0 — the ebacba1d3 regime. The rule predicts bottom -55
   // and the function must agree with the measurement, not rescue against it:
   // the HUD gets out of the way while he is presenting, and he swipes up to
   // reach it. Invisible unless he wants it not to be.
   const { top, bottom } = deckAnchor({ docNearScreen: 0 })
-  assert.equal(bottom, -55, 'app-tester, pic-dev b3134a531: four panels at -55')
+  assert.equal(bottom, -55, 'app-tester, pic-dev ebacba1d3: four panels at -55')
   assert.equal(top, -55 - 667, 'whole band above the viewport')
 })
 
@@ -198,7 +198,7 @@ test('a deck anchor written under the new placement is honoured', () => {
 
 test('invalidation is scoped: the deck bump did not take papers with it', () => {
   // The alternative — one global rule name — discards every paper anchor on
-  // documents whose placement never moved. That cost is what b81326d6a avoided.
+  // documents whose placement never moved. That cost is what 66d114efa avoided.
   assert.notEqual(ANCHOR_RULES.x, ANCHOR_RULES.y)
   assert.equal(ANCHOR_RULES.y, 'flow-axis-1', 'the paper rule name is unchanged')
   assert.equal(ANCHOR_RULES.x, 'deck-above-1', 'the deck rule name is the new one')

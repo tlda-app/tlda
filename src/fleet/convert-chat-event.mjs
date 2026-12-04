@@ -25,8 +25,8 @@ export function convertChatEvent(e) {
     // Name provenance, stamped by the server against name_history at this row's
     // own timestamp. Carried through because this converter is an allowlist: a
     // field it does not name does not reach the renderer, and `chat-render`
-    // reads all four. They were added in 9b18e400c and lost 17 minutes later in
-    // afdb19f0c, a wholesale revert of an unrelated filtering change — after
+    // reads all four. They were added in 97010c255 and lost 17 minutes later in
+    // 783301a2e, a wholesale revert of an unrelated filtering change — after
     // which every historical line silently rendered its participants' CURRENT
     // names. `toNames`/`toNamesNow` are the per-recipient form group send
     // replaced the scalar `toName` with.
@@ -147,7 +147,7 @@ export function convertChatEvent(e) {
   if (e.metadata?.context?.bullets) {
     msg._bullets = e.metadata.context.bullets
   }
-  // Who asked for a kill (server, since 35f6c2fcb). The kill card reads it;
+  // Who asked for a kill (server, since 1a3a005e0). The kill card reads it;
   // without this entry the card never saw it and named no one.
   if (typeof e.metadata?.requested_by === 'string') {
     msg.metadata = { ...(msg.metadata || {}), requested_by: e.metadata.requested_by }

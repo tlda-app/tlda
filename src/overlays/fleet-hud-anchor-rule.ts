@@ -22,7 +22,7 @@ import type { Axis } from '../shapes/document-flow-axis'
  * and an existing deck keeps the offscreen position the change exists to
  * repair. Neither is what the change means.
  *
- * This is the same reasoning `b81326d6a` used when it added the per-anchor
+ * This is the same reasoning `66d114efa` used when it added the per-anchor
  * `axis` tag rather than bumping: invalidate exactly the anchors whose rule
  * actually changed. A deck's placement moved from along the top edge to above
  * it (2026-09-28, Skip's proportion), so `x` gets a new name and `y` keeps

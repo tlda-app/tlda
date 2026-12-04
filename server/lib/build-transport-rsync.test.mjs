@@ -296,12 +296,12 @@ test('the transport pulls over rsync and deltas the second build', { ...NEED_RSY
       executorUrl: 'ws://127.0.0.1:7711',
       token: 'secret',
       stagingRoot,
-      expectedRevision: '40eaab617',
+      expectedRevision: 'b5704f3c6',
       healthRetryBudgetMs: 0,
       readProject: async () => ({ name: 'course', format: 'qmd' }),
       publishedHead: async () => null,
       fetchImpl: async () => new Response(JSON.stringify({
-        ok: true, protocol: 3, revision: '40eaab617', rsync: { port: daemon.port, module: 'testmod' },
+        ok: true, protocol: 3, revision: 'b5704f3c6', rsync: { port: daemon.port, module: 'testmod' },
       }), { status: 200, headers: { 'content-type': 'application/json' } }),
       connect: () => {
         const socket = new FakeSocket()

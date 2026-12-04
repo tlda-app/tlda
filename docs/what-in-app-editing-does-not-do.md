@@ -1,6 +1,6 @@
 # What in-app source editing does not do
 
-Measured 2026-08-22 against `main` at `993553073`, on the Fly server
+Measured 2026-08-22 against `main` at `e0039890b`, on the Fly server
 (`tlda-fly.example-tailnet.ts.net`), using throwaway projects only. Nothing here was
 established by reading anyone's real work, and nothing here should be re-established that
 way — see AGENTS.md §"NEVER DISCUSS HIS PAPERS. VERIFY ON A NEW PROJECT".
@@ -161,11 +161,11 @@ does not.** Same manager, two entry points, one of them broken.
 **Fixes on branch `inapp-build-version`, typecheck clean, not deployed** (server-side, and a
 deploy freeze was in force):
 
-- `3225bc503` — move HEAD to the fetched project revision for an app-owned tree. One
+- `ff19e283b` — move HEAD to the fetched project revision for an app-owned tree. One
   functional line. Counterfactual: unfixed → no submission and no ref, silently; fixed →
   submitted, ref lands. Same harness, same rule, one variable.
-- `5be6546a4` — log a returned `{ ok: false }` proposal result. Separate on purpose.
-- `94569675b` — the `init` adoption bug in §4.
+- `c2bc124d0` — log a returned `{ ok: false }` proposal result. Separate on purpose.
+- `45a6324ef` — the `init` adoption bug in §4.
 
 **Two hypotheses died on the way, each by counterfactual before any code was written**, and
 both are worth knowing because each looked settled:

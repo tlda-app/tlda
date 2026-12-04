@@ -1,7 +1,7 @@
 // A re-render of a long chat in which nothing changed measures no rows, and a
 // one-item change measures that row, not every rendered row.
 //
-// Skip's profile of a canvas pan (build c37ce896d) put 27–29% of the in-pan
+// Skip's profile of a canvas pan (build 9c25c8b23) put 27–29% of the in-pan
 // samples in reconcileRowHeights, which read getBoundingClientRect on every
 // rendered row each time the list's `items` array was rebuilt, and a quarter
 // of all JS in getBoundingClientRect itself. The rebuilt array carries fresh

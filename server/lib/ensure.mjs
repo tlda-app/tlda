@@ -464,7 +464,7 @@ const RECIPES = [
   //
   // There used to be a second extraction here, described as a backfill for
   // caches predating the inline write. No such cache ever existed -- this
-  // recipe and the inline write arrived in the same commit, 02a1fc71f -- and
+  // recipe and the inline write arrived in the same commit, 521ab0049 -- and
   // it rebuilt the .tex path from the project's CURRENT mainFile, so across a
   // rename it retried a failed extraction with a worse input than the attempt
   // that had just failed. Measured on `bregman-duality`: of 49 shadow

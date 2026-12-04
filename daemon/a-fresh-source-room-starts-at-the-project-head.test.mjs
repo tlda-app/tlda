@@ -12,7 +12,7 @@
  * was born unborn, and the room's first commit was a **root commit unrelated to
  * the project**.
  *
- * **What that cost, measured on deployed `594900c02`.** Every proposal from that
+ * **What that cost, measured on deployed `d5912427d`.** Every proposal from that
  * room was rejected `WrongHead`, and the rescue path could not help either:
  * `merge-tree --write-tree` on unrelated histories exits **128**, and
  * `pushRevision` rethrows anything that is not exit 1, so the settle threw after

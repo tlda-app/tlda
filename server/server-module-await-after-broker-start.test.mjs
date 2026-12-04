@@ -1,6 +1,6 @@
 // A deploy keeps an unchanged broker running, so a new server's broker
 // connection can complete as soon as evaluation yields. On 2026-11-11
-// (c81e65ac4) a module-level await at unified-server.mjs:7183 held evaluation
+// (f19cbba33) a module-level await at unified-server.mjs:7183 held evaluation
 // open, the broker's connect callback called releaseHeldNotifications before
 // its `const` was initialized, and the server crash-looped until the deploy
 // rolled back. A whole-server boot against a local broker did not reproduce it:

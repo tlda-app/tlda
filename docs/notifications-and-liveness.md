@@ -215,7 +215,7 @@ the server reports `channel-silent` to that agent's daemon on its next notice.**
 environment variable. The precedent for that placement is in the same file's own
 comments: those values *"were fly.\*.toml [env] variables until an unset one
 presented as a missing feature instead of an error."* (The move into files was
-2026-07-31, `5abcc5105`.)
+2026-07-31, `621f14364`.)
 
 It has no default: a deployment states it.
 
@@ -339,7 +339,7 @@ implementer's to infer.
    fallback; what the server records at that moment is not stated.
 
 5. **`chat` refuses a routeless recipient and `delegate` accepts one.** Measured
-   on `a2adffdff`, two probes minutes apart against the same seat — a fixture
+   on `0f1b08653`, two probes minutes apart against the same seat — a fixture
    with `dead: true` and no process:
 
    ```

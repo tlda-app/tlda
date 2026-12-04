@@ -15,7 +15,7 @@ test('findLiveSessionProcess ignores wake CLI, bot manager, fleet-daemon, and si
     '90851 70000 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-current/cli/tlda.mjs agent wake bot:testing:todd',
     '90852 70000 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-current/cli/tlda.mjs agent wake bot:testing:grammar',
     '29352 29177 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-current/mcp-server/index.mjs',
-    '29353 29177 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-releases/501d3d0f0dfed9d14e3f96adf2fc8f7d98eabd33/node_modules/@playwright/mcp/cli.js --browser chromium',
+    '29353 29177 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-releases/49b9de70eb86c7f5efb5342268aa1fb40bc3d268/node_modules/@playwright/mcp/cli.js --browser chromium',
     '19108  3988 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/tlda-bots/lint/lint-bot.mjs',
     '22100  3988 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/tlda-bots/dev/dev-bot.mjs',
   ].join('\n')
@@ -117,11 +117,11 @@ test('live claude, codex, and agy processes with mcp-server/playwright/tlda flag
   const codexBinaryArgs =
     '/opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex --no-alt-screen -c check_for_update_on_startup=false -c projects."/Users/skip/work/tlda".trust_level="trusted" -c mcp_servers.tlda.args=["/Users/skip/work/deploy/testing-current/mcp-server/index.mjs"] -c mcp_servers.tlda.env.FLEET_ID="fleet:4cc1210b" -c mcp_servers.tlda.env.FLEET_MINT_ID="mint-codex-21556"'
   const claudeArgs =
-    'claude --settings {"hooks":{"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"curl https://tlda.cormorant-matrix.ts.net/api/fleet/agent-hook?agent=fleet%3A3cbcd7b3"}]}]}} --dangerously-load-development-channels server:tlda --dangerously-skip-permissions --mcp-config {"mcpServers":{"tlda":{"type":"stdio","command":"/opt/homebrew/Cellar/node/26.3.1/bin/node","args":["/Users/skip/work/deploy/testing-current/mcp-server/index.mjs"]},"playwright":{"type":"stdio","command":"/opt/homebrew/Cellar/node/26.3.1/bin/node","args":["/Users/skip/work/deploy/testing-releases/c4894931d89ae237b062097e59cedf7eb004b341/node_modules/@playwright/mcp/cli.js","--browser","chromium"]}}} --session-id c916108e-d142-41cc-89df-ec2bbd2d79e7 --model claude-fable-5-2'
+    'claude --settings {"hooks":{"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"curl https://tlda.cormorant-matrix.ts.net/api/fleet/agent-hook?agent=fleet%3A3cbcd7b3"}]}]}} --dangerously-load-development-channels server:tlda --dangerously-skip-permissions --mcp-config {"mcpServers":{"tlda":{"type":"stdio","command":"/opt/homebrew/Cellar/node/26.3.1/bin/node","args":["/Users/skip/work/deploy/testing-current/mcp-server/index.mjs"]},"playwright":{"type":"stdio","command":"/opt/homebrew/Cellar/node/26.3.1/bin/node","args":["/Users/skip/work/deploy/testing-releases/7219bcc272b186f7c2d628befaedbb56b60add77/node_modules/@playwright/mcp/cli.js","--browser","chromium"]}}} --session-id c916108e-d142-41cc-89df-ec2bbd2d79e7 --model claude-fable-5-2'
   const agyArgs =
     '/Users/skip/.local/bin/agy --model gemini-4-carbon --effort high --add-dir /Users/skip/work/tlda --conversation 92577f24-1b15-4c61-bd09-20c70aff339d --prompt-interactive [tlda-agent:fleet:daac9052] --dangerously-skip-permissions'
   const ingesterArgs =
-    '/opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-releases/c4894931d89ae237b062097e59cedf7eb004b341/bin/fleet-jsonl-ingester.mjs'
+    '/opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-releases/7219bcc272b186f7c2d628befaedbb56b60add77/bin/fleet-jsonl-ingester.mjs'
 
   const psText = [
     '  PID  PPID ARGS',
@@ -133,7 +133,7 @@ test('live claude, codex, and agy processes with mcp-server/playwright/tlda flag
     '50810  3988 /bin/zsh -lc claude',
     `50900 50810 ${claudeArgs}`,
     '51921 50900 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-current/mcp-server/index.mjs',
-    '51922 50900 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-releases/c4894931d89ae237b062097e59cedf7eb004b341/node_modules/@playwright/mcp/cli.js --browser chromium',
+    '51922 50900 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-releases/7219bcc272b186f7c2d628befaedbb56b60add77/node_modules/@playwright/mcp/cli.js --browser chromium',
     '56100  3988 /bin/zsh -lc agy',
     `56148 56100 ${agyArgs}`,
   ].join('\n')

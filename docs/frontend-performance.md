@@ -159,7 +159,7 @@ JavaScript stacks or measure total process CPU.
 
 These interval summaries and the locally returned `sample()` value exist on
 the review branch; do not assume the already-open tab has them. Main at
-`f4755f8e` caps live long-task events at 60 over the probe lifetime. The independent
+`7fb17668` caps live long-task events at 60 over the probe lifetime. The independent
 continuous CPU sampler still retains windows. A quiet legacy long-task stream
 after its quota cannot establish that the user's later session was healthy.
 
@@ -171,7 +171,7 @@ measurement and requires Node with TypeScript stripping and `--expose-gc`.
 
 ```sh
 mkdir -p scratch/perf-closeout
-node --expose-gc bin/perf-probe-retention-benchmark.mjs scratch/perf-closeout/before f4755f8e706b8a7a9ad30941bdce71fe93ca794a
+node --expose-gc bin/perf-probe-retention-benchmark.mjs scratch/perf-closeout/before 7fb176689f7e5b3004cfde97bff0c4594458d9c7
 node --expose-gc bin/perf-probe-retention-benchmark.mjs scratch/perf-closeout/after
 ```
 

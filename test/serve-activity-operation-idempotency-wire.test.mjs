@@ -165,7 +165,7 @@ os.setPriority = (...args) => {
   let historyClient
   try {
     await waitForServer(child)
-    // Same rule as the server (776b4fe93): readable certs → TLS, else the
+    // Same rule as the server (3a8402b0e): readable certs → TLS, else the
     // plain-HTTP fallback. Under a secrets fence the pair exists but reads
     // EPERM, so the booted server speaks ws and a wss dial dies EPROTO.
     let serverTls = false

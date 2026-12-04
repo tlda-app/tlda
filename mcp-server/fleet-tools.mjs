@@ -3731,7 +3731,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       ...(shellId ? { agent_id: shellId } : {}),
       ...(localAgentId ? { local_agent_id: localAgentId } : {}),
       // No session_id. The server dropped session_id, session_ids and resume_id
-      // from `agents` in 11c018d6c and its login handler does not read one; the
+      // from `agents` in 6c36ad609 and its login handler does not read one; the
       // session lives in the mint record, joined there from the login marker.
       tmux_session: detectedTmux || undefined,
       cwd: cwd || undefined,
@@ -3953,7 +3953,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
 
     // Auto-derive a description from the message when the caller gives none --
     // but NOT on a transfer. There the derived string is the hand-off note, and
-    // d416d6edf made `description` load-bearing on that branch on the stated
+    // 6670fb81c made `description` load-bearing on that branch on the stated
     // premise that "omitting description keeps the existing one, which is what
     // every current caller passes". This layer never omitted it, so every
     // re-delegation wrote its own note over the task's real title, and a bulk

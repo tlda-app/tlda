@@ -769,7 +769,7 @@ function SpatialLodHtmlPage({ shape }: { shape: any }) {
       // reading surface: it draws the page itself, never the mid-zoom sketch.
       // The sketch keeps the same live page underneath, so it saved nothing
       // here, and every reading surface that did not opt out showed grey bars
-      // (the DocView and table of contents in c3cdf1137, then slide hovers).
+      // (the DocView and table of contents in 7eecac12a, then slide hovers).
       // Far out, the map placeholder still stands in for the page.
       return spatialLodLevelForZoom(viewport.camera.z) === 'map' ? 'map' as const : 'full' as const
     },
@@ -1183,7 +1183,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     // book names the project that owns its file) goes straight back into this
     // handler as though this copy's own frame had sent it. Posting it through
     // `window` instead lands with the parent as its source, and the own-frame
-    // check below drops it -- which, from ce79c4f8e until this, left every
+    // check below drops it -- which, from c8f9b3236 until this, left every
     // opened cross-project document unscrolled to its anchor.
     const renavigate = (data: Record<string, unknown>) =>
       handler(new MessageEvent('message', { data, source: iframeRef.current?.contentWindow ?? null }))

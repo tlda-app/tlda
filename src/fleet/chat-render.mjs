@@ -458,7 +458,7 @@ function recipientNamesAtSend(m) {
 // LIVE roster (`agentNameTextOnly` → `agentLabel` → the raw id), which made a
 // recipient's name dynamic: the same historical line renders differently
 // depending on when it is opened, and a recipient no longer in the roster falls
-// through to printing its bare `fleet:` address. Group send (ed96a97bc) added
+// through to printing its bare `fleet:` address. Group send (fb13a87fb) added
 // the per-recipient stamps on the server and left this reading the roster; the
 // sender half of the same line kept using `periodNick`, which is why one line
 // could show a name for its sender and an address for its recipient.

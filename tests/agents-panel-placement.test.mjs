@@ -49,7 +49,7 @@ test('the placed parent shows the subagent time starred outside the aligned text
 test('the footer is one composer-style field showing the filter as ghost text, with no "This project" button; rows get their placement lead', async () => {
   const { readFileSync } = await import('node:fs')
   const panel = readFileSync(new URL('../src/shapes/FleetAgentsShape.tsx', import.meta.url), 'utf8')
-  assert.doesNotMatch(panel, />This project</, 'the "This project" footer button is gone (it came with f6b317829, unasked)')
+  assert.doesNotMatch(panel, />This project</, 'the "This project" footer button is gone (it came with 0791c9151, unasked)')
   assert.doesNotMatch(panel, /project: \$\{currentDoc\}/, 'a project filter reads as its plain summary')
   // The field is the footer (chat#10975495): composer buttons, mint then filter,
   // at rest too, and the applied filter as the field's ghost text. No filter row.

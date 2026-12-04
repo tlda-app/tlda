@@ -6,7 +6,7 @@ rows, who is allowed to move the scroll position, and when — the machinery in
 and `chatVirtuosoIndex.mjs`. It is not user guidance.
 
 > **Dated 2026-08-13.** The scroll model described below — `react-virtuoso` with
-> our capture/restore anchoring over it — was replaced by `f34e43f77` with a
+> our capture/restore anchoring over it — was replaced by `ba3031d23` with a
 > fixed-height scroll sensor and an absolutely positioned slice. The body of this
 > document has not been rewritten. Read
 > [the errata](#the-scroll-model-this-document-describes-was-replaced-on-2026-08-13)
@@ -27,7 +27,7 @@ Skip's invariant, quoted at the top of `chatViewportAnchor.mjs:4-8`:
 > scroll changes.
 
 Two consequences are worth separating, because collapsing them is what deleted a
-guard in `7430200ad` and put a jitter under his finger:
+guard in `2965d1dfd` and put a jitter under his finger:
 
 - **Whether** the reader's position is preserved never depends on input. A
   gesture decides whether the reader is off the tail; it does not authorize
@@ -282,16 +282,16 @@ The two guards are not symmetric and the asymmetry is deliberate:
   every rendered row, not a correction.
 
 **That latch is precautionary, not measured, and its history says why that
-distinction is worth keeping.** It shipped in `c951b38fa` arguing it interrupted a
+distinction is worth keeping.** It shipped in `9ca349143` arguing it interrupted a
 re-measurement loop — our write renders a different row window, the rows measure
-differently, the list changes height, the observer fires. `69e4df695` reverted it
+differently, the list changes height, the observer fires. `0802174b7` reverted it
 on the telemetry its own sibling commit shipped: **`scrollHeight` is constant
 within every measured burst**, so the list was not changing height while the
-observer fired dozens of times, and there was no loop to interrupt. `3bc8615fc`
+observer fired dozens of times, and there was no loop to interrupt. `6cbf99d95`
 then restored the guard with the true reason — it saves a forced layout — rather
 than the falsified one. The object this repository keeps paying for is a guard
 that reads as load-bearing while watching a window that never opens; see
-`8543d9048` in the errata.
+`cac819ee2` in the errata.
 
 **The observer's diagnostics run before its guard** (`:4255`), deliberately: a
 suppressed firing is exactly the one worth seeing, and `recordRowResizes` (`:4220`)
@@ -440,7 +440,7 @@ What does reach it, all `ns: "chat-anchor"`:
 
 | record | written at | what it establishes |
 |---|---|---|
-| `preserved viewport across content resize` | `:4128` | a correction ran, with its delta — and since `794e585cc`, the `scrollTop`/`scrollHeight`/`clientHeight` triple |
+| `preserved viewport across content resize` | `:4128` | a correction ran, with its delta — and since `c053c0ada`, the `scrollTop`/`scrollHeight`/`clientHeight` triple |
 | `anchor row gone; viewport left uncorrected` | `:4094` | a correction was owed and impossible |
 | `anchor correction outside scroll range` | `:4108` | the correction exceeded the range on offer |
 | `anchor drifted with no input` | `:4060` | the anchored row moved with nothing driving it |
@@ -464,7 +464,7 @@ count from the table above.
   mechanism is an item already on screen getting taller. **Neither counter can
   move when it happens.** His account was right.
 - **A guard's own deferral count cannot tell you the window was empty.**
-  `8543d9048` recorded **one deferral against 211 corrections** (session
+  `cac819ee2` recorded **one deferral against 211 corrections** (session
   unverified) and read as working. The window it watched — pointers currently down — does not open during
   an iOS momentum glide, which is the entire case it existed for.
 - **`log.debug` does not reach this file**, so absence of `chat-scroll` records and
@@ -485,7 +485,7 @@ count from the table above.
 
 - **A field arrives when a device loads the page, not when the person is
   working.** `viewportTop`, `rowTop`, `scrollTopBefore` and `requested` shipped in
-  `3bc8615fc` and are present in the served bundle — verified against the file
+  `6cbf99d95` and are present in the served bundle — verified against the file
   named by `dist/index.html`, `assets/index-BDfnpjpq.js`, rather than against a
   deploy's exit code. **Both bursty sessions are `isTouch: true` phone sessions.**
   So those fields appear only when his *phone* next loads the page, which is a
@@ -525,21 +525,21 @@ he blessed something".
 
 ## Errata
 
-**Checked on 2026-08-13 04:30 UTC against `main` at `afba9ef66`**, which is also `HEAD` of
+**Checked on 2026-08-13 04:30 UTC against `main` at `19b48f603`**, which is also `HEAD` of
 the shared checkout and the most recent commit touching any path described here.
 This says nothing about what is deployed: the last recorded observation of Skip's
-own tab, session `c3a1abbb` at 04:27 UTC, is running `794e585cc` or `c951b38fa`
+own tab, session `c3a1abbb` at 04:27 UTC, is running `c053c0ada` or `9ca349143`
 — dated by which telemetry fields its records carry, since no `loadedSha` line
 survives in the readable window. So he is several commits behind `main` and, in
-particular, is not on `3bc8615fc`.
+particular, is not on `6cbf99d95`.
 
 **Every `file:line` in this document is as of that sha, and this file moved three
-times in the ninety minutes after the document was written.** `c951b38fa` added 31
-lines and removed 2, `69e4df695` reverted exactly that, and `3bc8615fc` added 77
+times in the ninety minutes after the document was written.** `9ca349143` added 31
+lines and removed 2, `0802174b7` reverted exactly that, and `6cbf99d95` added 77
 against 6 — and each time every citation here silently pointed one function too
 early, in the way that reads as correct. If the numbers do not
 match what you find, read the file at the sha in this header
-(`git show afba9ef66:src/shapes/FleetChatShape.tsx`) and re-pin rather than trust
+(`git show 19b48f603:src/shapes/FleetChatShape.tsx`) and re-pin rather than trust
 them. A line number in a hot file is a fact with a half-life measured in hours.
 
 ### Whose session is it
@@ -567,7 +567,7 @@ Measurements below are `chat-flick-live`'s, with the query behind each one in
 ### `position: sticky` cannot work anywhere inside the chat log
 
 **This is a property of the container, not a bug in any control that tries it.**
-`f34e43f77` replaced the scroller this document describes with the anchored list,
+`ba3031d23` replaced the scroller this document describes with the anchored list,
 so everything above about Virtuoso is about a scroller that is gone — `Virtuoso`
 no longer appears in `FleetChatShape.tsx` at all.
 
@@ -583,13 +583,13 @@ which knows nothing about ancestor transforms.** So a sticky element inside a
 chat row is evaluated against a box nowhere near the scroll position, gets pinned
 at that box's edge, and rides the row off screen — which looks exactly like
 sticky having been forgotten. Measured read-only in Skip's own session on
-2026-08-19 at deployed `f94c5b957`: the first eight rows report `offsetTop` `0`
+2026-08-19 at deployed `88c3f0533`: the first eight rows report `offsetTop` `0`
 while their painted `getBoundingClientRect().top` values span `-1102` to `-279`,
 the slice carries `transform: matrix(1,0,0,1,0,9960550)`, and the scroller reports
 `scrollTop 10000000` against `scrollHeight 15252014` for a `clientHeight` of
 `462`.
 
-This cost the thread card its floating collapse control from `f34e43f77` until
+This cost the thread card its floating collapse control from `ba3031d23` until
 2026-08-19. Skip: *"the collapse button doesn't move with you as you scroll
 through the fucking thread card"*, and *"that's a regression it used to."*
 Nothing had touched the control; the CSS still said `position: sticky` and read
@@ -614,7 +614,7 @@ already measured (a content bug upstream of every correction in this document) a
 a row Virtuoso rendered for the first time during a scroll (virtualization
 working).
 
-Until `794e585cc` there was no per-row height record at all, so **every diagnosis
+Until `c053c0ada` there was no per-row height record at all, so **every diagnosis
 of this path for a week was inference from a total**, including two of
 `chat-flick-live`'s own. `recordRowResizes` (`:4220`) now supplies the attribution,
 and it is one night old.
@@ -627,23 +627,23 @@ scroller — has been added, deleted, rebuilt wrong, and restored:
 | sha | date | author | what it did |
 |---|---|---|---|
 | `d6ca3c8c3` | 08-06 00:10 | restart | added it, with `restoreViewportAnchor` |
-| `7430200ad` | 08-11 20:11 | chat-invariants | **deleted** it, reasoning about message arrival |
-| `8543d9048` | 08-12 14:54 | anchor-drift | rebuilt it keyed on **pointers-down**, which cannot see an iOS glide |
-| `794e585cc` | 08-12 23:11 | chat-flick-live | restored it as `isReaderInputInFlight`, spanning the glide |
+| `2965d1dfd` | 08-11 20:11 | chat-invariants | **deleted** it, reasoning about message arrival |
+| `cac819ee2` | 08-12 14:54 | anchor-drift | rebuilt it keyed on **pointers-down**, which cannot see an iOS glide |
+| `c053c0ada` | 08-12 23:11 | chat-flick-live | restored it as `isReaderInputInFlight`, spanning the glide |
 
-`7430200ad` did not delete one term. It deleted three — the touch guard, the
+`2965d1dfd` did not delete one term. It deleted three — the touch guard, the
 deferral (`deferredGeometryReconcileRef`), and the settle flush — and **shipped 77
 lines of tests asserting the reduced form**. Two of those tests named an `input`
 of `active-wheel` and `momentum-touch` in the fixture and **never passed it to the
 function**, then asserted the correction was written anyway. So the suite was green
 on the behaviour that put a jitter under Skip's finger.
 
-`8543d9048` is the other instructive one: a correct-looking guard that recorded
+`cac819ee2` is the other instructive one: a correct-looking guard that recorded
 **one deferral against 211 corrections**, because the window it watched was empty
 during exactly the gesture it existed for. **That figure is inherited and its
 session is unverified** — it predates the readable telemetry window, so it is
 evidence about the guard and not about Skip. See §"Whose session is it". Its ref carries the
-same name as the one `7430200ad` deleted, so it reads as the original.
+same name as the one `2965d1dfd` deleted, so it reads as the original.
 
 `chatViewportAnchor.mjs:14-20` now carries the distinction all three missed —
 *whether* a viewport is preserved never depends on input, *when* the correction may
@@ -669,7 +669,7 @@ The ratio has a precise meaning and is easy to overstate:
 
 **It does not establish where the other 2825px went.** The old record carried only
 `delta`, so it cannot distinguish our write being reverted from our write never
-landing. `794e585cc` adds `scrollTop`/`scrollHeight`/`clientHeight` for exactly
+landing. `c053c0ada` adds `scrollTop`/`scrollHeight`/`clientHeight` for exactly
 that reason.
 
 The self-write resize guard was never the cause either, in either direction: when
@@ -677,7 +677,7 @@ the anchor is already in place `restoreViewportAnchor` returns at the 0.5px
 epsilon and writes nothing, so a self-caused resize was never the expensive case.
 
 Three candidate readings, each separated by fields that exist only from
-`794e585cc` onward:
+`c053c0ada` onward:
 
 | reading | signature on the new records |
 |---|---|
@@ -693,7 +693,7 @@ always carried a gap — it requires Virtuoso to hand back roughly 49px per fram
 and its author, who proposed it, never had a mechanism for that.
 
 **And as of 04:16–04:27 UTC this is measured in Skip's session too**, not only in
-agent sessions — his tab reloaded off `9d97454a6` and the fields now exist for him.
+agent sessions — his tab reloaded off `cab44bf50` and the fields now exist for him.
 §"It reproduces in Skip's session" has the numbers. All three readings die there on
 the same evidence, so the table above is now a record of what was ruled out rather
 than a live set of candidates.
@@ -701,7 +701,7 @@ than a live set of candidates.
 **What remains open is narrower and better posed than the table.** Not *which of
 these three*, but: the write does not move the scroller, and nobody can yet
 separate *refused* from *landed and written back inside the same frame* — the
-record logs `scrollTop` only after the assignment. `3bc8615fc` adds
+record logs `scrollTop` only after the assignment. `6cbf99d95` adds
 `scrollTopBefore` and `requested` for exactly that, and Skip's tab is not on it
 yet.
 
@@ -709,14 +709,14 @@ Two things about the burst that any explanation has to fit: the motion was
 **monotone at roughly 1.2px per frame for four seconds**, which is neither a
 momentum-glide velocity curve (those rise and decay in well under two seconds) nor
 a discrete append (one step, then nothing). And **whether he was touching at all is
-not established** — see §"How this path is instrumented". On `794e585cc` and later
+not established** — see §"How this path is instrumented". On `c053c0ada` and later
 it becomes checkable: a hold logs `geometry reconcile deferred; reader input in
 flight`, so a burst that still produces corrections is proven input-free.
 
 ### `restoreViewportAnchor` has not been observed to move the scroller
 
-**Measured 2026-08-13 04:05–04:15 UTC on `794e585cc`, in agent sessions**
-(`7a75d31f`, `bdb70dd4`) — **not Skip's**, whose tab was on `9d97454a6` when this
+**Measured 2026-08-13 04:05–04:15 UTC on `c053c0ada`, in agent sessions**
+(`7a75d31f`, `bdb70dd4`) — **not Skip's**, whose tab was on `cab44bf50` when this
 was written. So this does not close his burst; the three readings above remain open
 *for his session*. What it does is settle two of them everywhere it could be
 measured, and invalidate a premise older than any of them.
@@ -752,7 +752,7 @@ Three things die here, each on one field:
 - **The re-measurement loop** — **`scrollHeight` is constant within each burst**
   (172981 across all 59 at `top=170710`). The list did not change height while
   the observer fired 59 times, so there was no re-measurement to interrupt. This
-  is why `c951b38fa`'s guard is precautionary rather than measured; its comment
+  is why `9ca349143`'s guard is precautionary rather than measured; its comment
   now says so.
 - **"`.fleet-chat-log` is not a scroll container"** — a tempting reading of a
   write that does nothing, and false. **A non-scrollable element returns 0 from
@@ -763,7 +763,7 @@ Three things die here, each on one field:
 **What is not resolved: refused versus restored.** The record logs `scrollTop` only
 after the write, so *the assignment was refused* and *the assignment landed and
 something wrote it back inside the same frame* produce an identical record. They
-are different bugs. `scrollTopBefore` and `requested`, added in `3bc8615fc`,
+are different bugs. `scrollTopBefore` and `requested`, added in `6cbf99d95`,
 separate them. **Virtuoso is the candidate for the second** — it owns this
 `Scroller` and has its own scroll and resize listeners on it (see
 §"The re-entrancy map"), and a write-back within the frame would look exactly like
@@ -774,7 +774,7 @@ both hold still.** `delta` is measured against `viewportTop` — `el.getBounding
 the panel's position **on screen**, not the content's. A panel moving or resizing
 on the canvas while its content is still would produce a changing `delta`, a
 firing `ResizeObserver`, and an unchanged `scrollHeight` together. `viewportTop`
-and `rowTop` in `3bc8615fc` test that directly. **It is a hypothesis and it does
+and `rowTop` in `6cbf99d95` test that directly. **It is a hypothesis and it does
 not explain the unmoved scroller.**
 
 **Why this entry matters more than a cause would have.** Every fix on this path
@@ -807,9 +807,9 @@ than either. Whatever the voice namespace records, it does not separate him from
 driven session, and no test in this document does.
 
 **His tab is dated by the fields, not by a `loadedSha` line.** These records carry
-`scrollTop`/`scrollHeight`/`clientHeight`, which `794e585cc` added, and do **not**
-carry `scrollTopBefore`/`requested`/`viewportTop`/`rowTop`, which `3bc8615fc`
-added. So he is on `794e585cc` or `c951b38fa` — no longer on `9d97454a6`, and not
+`scrollTop`/`scrollHeight`/`clientHeight`, which `c053c0ada` added, and do **not**
+carry `scrollTopBefore`/`requested`/`viewportTop`/`rowTop`, which `6cbf99d95`
+added. So he is on `c053c0ada` or `9ca349143` — no longer on `cab44bf50`, and not
 yet on the commit that separates *refused* from *restored within the frame*. That
 question stays open.
 
@@ -830,7 +830,7 @@ delta        -5 -7 -8 -9 -9   -11 -19 -43 -83 -130 -179 -224
   688 corrections. It is real (see below) and it is not what drives these.
 - **Input** — only **9** deferrals across 688 corrections, so the bursts are
   overwhelmingly input-free. This is the check §"How this path is instrumented"
-  said would become possible on `794e585cc` and later, and it has.
+  said would become possible on `c053c0ada` and later, and it has.
 
 **Almost every burst diverges, and each one is a straight line.** Both of his
 sessions, grouped into bursts at a 100ms gap, bursts of 5 or more records,
@@ -838,8 +838,8 @@ classified by whether `|delta|` ends larger or smaller than it started:
 
 | session | build | records | span | rate | bursts | diverging | converging | sign-crossing |
 |---|---|---|---|---|---|---|---|---|
-| `325dc382` | pre-`794e585cc` | 1262 | 48.2 min | 26/min | 62 | **49** | 10 | 3 |
-| `c3a1abbb` | `794e585cc`/`c951b38fa` | 688 | 11.4 min | 60/min | 15 | **14** | 0 | 1 |
+| `325dc382` | pre-`c053c0ada` | 1262 | 48.2 min | 26/min | 62 | **49** | 10 | 3 |
+| `c3a1abbb` | `c053c0ada`/`9ca349143` | 688 | 11.4 min | 60/min | 15 | **14** | 0 | 1 |
 
 And in `c3a1abbb`, where the fields exist to check: `scrollTop` changes in **0 of
 15** bursts, `scrollHeight` in **0 of 15**, and **0 of 15** span more than one
@@ -850,7 +850,7 @@ fit. Worst: 130 records at `scrollTop 15800` taking `delta` from 163 to **401px*
 **Three things follow, and the second corrects the framing this document had.**
 
 - **The linear divergence is the main event, not a new development.** It was
-  already 49 of 62 bursts on the older build. Nothing about `794e585cc` produced
+  already 49 of 62 bursts on the older build. Nothing about `c053c0ada` produced
   it.
 - **The converging shape is real, is his, and belongs in the record.** The
   `03:10:54` burst the night's analysis was built on came from `325dc382` — same
@@ -862,7 +862,7 @@ fit. Worst: 130 records at `scrollTop 15800` taking `delta` from 163 to **401px*
   "converging bursts vanished" as improvement while the total rate went up.
 
 `325dc382` carries **no `scrollTop` field at all** in any of its 1262 records,
-which independently confirms it predates `794e585cc` — and means the unmoved
+which independently confirms it predates `c053c0ada` — and means the unmoved
 scroller cannot be checked on it.
 
 A mechanism that explains a decaying error does not explain a diverging one, and
@@ -885,7 +885,7 @@ bursts on both builds — 49 of 62, then 14 of 15.
 **It is a hypothesis about `delta` and it does not explain the unmoved scroller.**
 Under it the write would still move the scroller, by the wrong amount. These stay
 two separate open facts: `delta` may be a phantom, and the write does not land.
-`viewportTop` and `rowTop`, added in `3bc8615fc`, test the first directly — if
+`viewportTop` and `rowTop`, added in `6cbf99d95`, test the first directly — if
 `viewportTop` moves across consecutive records while `scrollTop` and `scrollHeight`
 hold still, the anchor math is reading screen movement as content displacement.
 
@@ -1077,15 +1077,15 @@ Within two days:
 
 | sha | date | subject |
 |---|---|---|
-| `657dfa9e5` | 08-11 18:18 | Restore thread message expand affordance |
-| `f877316ae` | 08-11 18:37 | Revert "Restore thread message expand affordance" |
-| `f4242bbf6` / `9398eb420` | 08-11 | Restore thread message more affordance / Revert |
+| `e084cf05c` | 08-11 18:18 | Restore thread message expand affordance |
+| `6ffdbcd01` | 08-11 18:37 | Revert "Restore thread message expand affordance" |
+| `a32d103c4` / `d5d48b662` | 08-11 | Restore thread message more affordance / Revert |
 | `c8c654e73` / `cf0ddd979` | 08-11 | Restore thread message marker folding / Revert |
-| `eaf39674c` / `0610c4d55` | 08-11 | Cap thread bodies only while collapsed / Revert |
+| `68d64d35e` / `f0e7795d9` | 08-11 | Cap thread bodies only while collapsed / Revert |
 
 Every revert message is the bare `git revert` default — "This reverts commit
 …" — and nothing else. Nineteen minutes separates the first restore from its
-revert. `f8da9eb67` (08-12 23:14) is the first commit in the sequence whose message
+revert. `7de726ce2` (08-12 23:14) is the first commit in the sequence whose message
 states a mechanism: the fold key was written and read in two different index
 spaces, so a row carrying a second expand button remembered the expansion under
 `:pretty:1` and looked it up under `:pretty:0`.
@@ -1107,10 +1107,10 @@ churn lands directly on the machinery here.
   `react-virtuoso`'s own documentation describes only decreasing it, for
   prepending (`dist/index.d.ts:1186-1191`). Whether increasing it is supported is
   not established here.
-- `9434e5eb9` "Remove corrupt chat virtual index", `ba1ff21f5` "Preserve chat
-  viewport while prepending history" and `c42b2e8f0` "Keep all chat rows while
+- `cbc290d2a` "Remove corrupt chat virtual index", `4d75cca17` "Preserve chat
+  viewport while prepending history" and `7ebaf61ab` "Keep all chat rows while
   preserving viewport" — the three commits that established the current
-  single-virtualizer arrangement — all have **empty bodies**. `c42b2e8f0` is the
+  single-virtualizer arrangement — all have **empty bodies**. `7ebaf61ab` is the
   one that removed our own message windowing from on top of Virtuoso's; the reason
   it was there survives nowhere.
 
@@ -1118,7 +1118,7 @@ churn lands directly on the machinery here.
 
 ### The scroll model this document describes was replaced on 2026-08-13
 
-`f34e43f77` *"Replace fleet chat scroll with anchored list"* landed the branch the
+`ba3031d23` *"Replace fleet chat scroll with anchored list"* landed the branch the
 previous version of this section called unmerged and never rendered. **It is
 merged, it is what ships, and it is what Skip is looking at.** The section it
 replaces said the opposite, which means every reader of this document since
@@ -1258,7 +1258,7 @@ which would present exactly as not being able to scroll up. That path is
   distinguish them do not exist for his session, because his tab is behind the
   commit that added the fields.
 - **Whether Skip was touching during that burst**, which decides whether
-  `794e585cc` already covers it. Touch logs nothing, `chat-scroll` is below the
+  `c053c0ada` already covers it. Touch logs nothing, `chat-scroll` is below the
   `warn` gate, and scrolling while already in reader mode emits no transition — the
   last one was nine minutes earlier. "No input" is not established.
 - **What moves the row in that burst.** Monotone, ~1.2px per frame, four seconds.

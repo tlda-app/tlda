@@ -51,7 +51,7 @@ function splitDaemonKey(value) {
 }
 
 // The address an agent row actually carries. The machine_id/env_name columns
-// were dropped from agents on 2026-07-28 (4cdbb55b8); since then the only
+// were dropped from agents on 2026-07-28 (79f00d736); since then the only
 // source is the route table, surfaced on every row as route_daemon_key. A
 // caller or target read for machine_id sees nothing, so any default below it
 // is dead unless the route is consulted. The machine_id read stays for

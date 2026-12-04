@@ -15,7 +15,7 @@ const statusOf = async name => projectRevisionStatus((await sourceLifecycleStore
 /**
  * Strand a revision exactly as the defect did.
  *
- * Settle a real attempt, perform the pre-`0dbbc0918` retry against the queue
+ * Settle a real attempt, perform the pre-`eb0d59e13` retry against the queue
  * store (which is what left the journal's `acceptSeq` behind the new row id),
  * then record an admission at the new id -- the call the duplicate branch used
  * to make. That is the write that cleared the disposition and deleted the

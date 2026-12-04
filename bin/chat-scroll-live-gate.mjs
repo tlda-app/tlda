@@ -224,7 +224,7 @@ function chatVisibleBoxFn() {
 
 // Live traffic arrives only through a server-fed `chat:` buffer, which needs
 // a NON-empty filter (empty reads the global store, and nothing has fed it
-// received mail since b51f60a93). So the gate watches an OR of hot agent
+// received mail since efc152156). So the gate watches an OR of hot agent
 // pairs — from/to each — via the same updateShape the filter picker uses.
 // Defaults are the night shift's loudest; --agents overrides.
 function setGateFilterFn({ agents, shapeId }) {

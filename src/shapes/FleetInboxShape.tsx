@@ -421,7 +421,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
   )
   // The inbox reads its own server-fed buffer, the same way a chat panel does.
   // Without a bufferKey `useFleetEvents` filters the browser's global event
-  // store, and nothing has fed that store received mail since b51f60a93 removed
+  // store, and nothing has fed that store received mail since efc152156 removed
   // the global intake — every remaining writer is this tab's own optimistic
   // send. So the inbox could only ever show messages the tab itself sent, and
   // showed "no messages yet" to an identity holding delivered mail.

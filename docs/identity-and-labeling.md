@@ -256,7 +256,7 @@ The migration and merge scripts also read this history.
 prepared statement had no caller anywhere — only an entry in the exposed-methods
 list. Its comment claimed a thread-header provenance trail, which is the trap:
 a comment describing a feature is not evidence the feature calls it. Removed in
-`dae9477ef`. The table itself stays, for the three readers above.
+`9a805d30a`. The table itself stays, for the three readers above.
 
 ## The namespace already exists as a projection
 
@@ -382,7 +382,7 @@ charset — and `_normalizeCompleteLabels` (`:2268`) only de-dupes and type-chec
 So these paths can write a label `awake`, or another agent's id, or `a&b`, each of
 which `label()` rejects.
 
-**Extent, as of `c591133bc`.** Mint is fixed: `server/unified-server.mjs:1942-1945`
+**Extent, as of `a686ee214`.** Mint is fixed: `server/unified-server.mjs:1942-1945`
 calls `checkNameAvailable` before `upsertAgent`, commented "Same gate as
 label()". The gate went into `checkNameAvailable`, which `mutateAgentLabels`
 calls and `upsertAgent` does not — so the remaining open paths are the ones that

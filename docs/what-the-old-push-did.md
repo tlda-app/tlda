@@ -15,7 +15,7 @@ the old path does and check each item.
 **This is the deletion commit's gate.** Nothing here marked **GAP** should be
 deleted out from under.
 
-Measured on `accept-path-daemon-push` at `6f90f72c2`. Re-run the checks at the
+Measured on `accept-path-daemon-push` at `f760d018b`. Re-run the checks at the
 moment the deletion lands — this file is a disposition, and a disposition is
 as of now.
 
@@ -46,7 +46,7 @@ as of now.
 | journal the accepted revision | `applyAcceptedSourceEffects` |
 | replace a book's member set | moved to `PATCH /:name/members` — since removed entirely with the book project format; book membership now comes from the Quarto manifest and is never written through the API |
 
-**`applyAcceptedSourceEffects` no longer exists.** As of `d6009b693` it is absent
+**`applyAcceptedSourceEffects` no longer exists.** As of `10a4346ad` it is absent
 from `server/`, `daemon/`, `bin/` and `shared/` entirely, so every row above
 naming it points at a function that is gone. **Only the build row has been
 re-checked** — see §2, which is where it went and what that changed. The other
@@ -58,7 +58,7 @@ broken either. Re-check the one you need.
 
 | what it does | why it does not come across |
 |---|---|
-| `beginProjectSourceTransaction` / `commit` / `rollback` | the accept is one ref move; there is no multi-step local mutation to unwind. What replaces it is `retractHead` — see `f0eda05b6` |
+| `beginProjectSourceTransaction` / `commit` / `rollback` | the accept is one ref move; there is no multi-step local mutation to unwind. What replaces it is `retractHead` — see `9b4ad3c75` |
 | `recoverProjectSourceTransactions` on entry | nothing writes those journals any more |
 | `expectedRevision === undefined` → 428 | the base is structural. `null` and absent both reach `bootstrap`; there is no sentinel to disagree about |
 | `observedServerFiles` / `observedSourceManifest` | a bootstrap-only reconciliation against files on disk. The git store compares trees |
@@ -121,7 +121,7 @@ ruling.**
 
 ### 2. The build fires unconditionally — and the old remedy is no longer available
 
-**Re-measured 2026-08-23 against `d6009b693`.** The gap is still open. The fix
+**Re-measured 2026-08-23 against `10a4346ad`.** The gap is still open. The fix
 this section used to imply is no longer available, and reading it as *"so call
 `shouldBuildOnPush` at the admit sites"* ships dropped pushes. It was briefed
 that way once already.
@@ -179,8 +179,8 @@ too — narrowing the change to the one verdict that can fire does not make
 suppressing it at the admit site safe.
 
 This fusion is the durable-queue design rather than an accident. `advanceHead`
-entered the dispatcher in `fa3f3874c` "Implement durable daemon build queue", and
-`4a3f6b139` "Publish source and revision status atomically" is what made the
+entered the dispatcher in `04211f274` "Implement durable daemon build queue", and
+`68014d058` "Publish source and revision status atomically" is what made the
 source publish atomic with the head move.
 
 **Getting the benefit therefore requires a way to publish source and advance the

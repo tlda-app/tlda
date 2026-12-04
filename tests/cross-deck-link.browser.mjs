@@ -116,7 +116,7 @@ async function startServer(cleanups, dir) {
       ...process.env,
       HOST: '127.0.0.1',
       PORT: String(port),
-      // Plain HTTP whatever certificate the host holds (as dd473cdcf): these paths never exist.
+      // Plain HTTP whatever certificate the host holds (as 2154586a0): these paths never exist.
       TLDA_TLS_CERT: join(dir, 'no-tls', 'cert.pem'), TLDA_TLS_KEY: join(dir, 'no-tls', 'key.pem'),
       PROJECTS_DIR: join(dir, 'projects'),
       TLDA_FLEET_DB: join(dir, 'fleet.db'),

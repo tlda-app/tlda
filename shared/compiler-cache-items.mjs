@@ -3,8 +3,8 @@
 // Three legs read this set — the executor's hand-back, the executor's
 // invalidation, and the server's seed into a fresh instance — and before this
 // module they each spelled it separately. That divergence is not hypothetical:
-// the seed learned that Quarto writes under the project root in `7a81af538` and
-// the hand-back did not until `873604b65`, four hours later, so for those four
+// the seed learned that Quarto writes under the project root in `953189d24` and
+// the hand-back did not until `9bd0a62c1`, four hours later, so for those four
 // hours the seed read a level nothing wrote to and every build reported
 // `caches 0ms` while carrying nothing.
 //

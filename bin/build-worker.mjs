@@ -302,7 +302,7 @@ export async function renderRelevance(msg, lifecycle) {
       changedFiles: scopeChangedFiles,
       anyChanged: scopeChangedFiles.length > 0,
     })
-    // A library-only change rendering nothing was `a22ef2c0c`, which is on
+    // A library-only change rendering nothing was `d224dabc0`, which is on
     // main and deployed. It is not here, and the advocate's reading of why is
     // right: it gated on `format === 'qmd'` and on the literal `shared/` path
     // prefix, where Skip stated the rule as membership — "shared code is in

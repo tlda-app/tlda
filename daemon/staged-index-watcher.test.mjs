@@ -108,7 +108,7 @@ test('an empty revision with object document roots captures its first document',
     log: { info() {}, warn: value => warnings.push(value), error: value => warnings.push(value) },
   })
   manager.bindSource('item', checkout, { documentRoots: [{ path: 'main.md', format: 'markdown' }] })
-  // Since e00c263cd a settle captures the untracked files its roots reference,
+  // Since 97b014d31 a settle captures the untracked files its roots reference,
   // and Skip decided on 2026-11-29 that this holds for a checkout with no
   // commits too: the first document is captured at startup, with no `git add`.
   // The object roots must still be read as paths (the crash this test caught
@@ -132,7 +132,7 @@ for (const linked of [false, true]) {
     await git(base, ['config', 'user.name', 'Index test'])
     await git(base, ['config', 'user.email', 'index@example.test'])
     await writeFile(path.join(base, 'main.md'), '[Data](asset.csv)\n')
-    // Ignored: since e00c263cd a settle captures an untracked file its roots
+    // Ignored: since 97b014d31 a settle captures an untracked file its roots
     // reference, so a referenced asset reaches a revision through the staged
     // index only when git ignores it and the person force-adds it. That is the
     // path this test holds.
@@ -165,7 +165,7 @@ for (const linked of [false, true]) {
     const settlesBefore = logs.filter(line => line.includes('settle via')).length
     await writeFile(path.join(checkout, 'scratch.csv'), 'never,staged\n')
     await writeFile(path.join(checkout, 'asset.csv'), 'sample,value\n1,7\n')
-    // The missing include is watched (e00c263cd), so creating it settles once
+    // The missing include is watched (97b014d31), so creating it settles once
     // on its own; ignored, it is not captured. Wait for that settle to run and
     // go quiet: it takes the person's index lock while it publishes, and a
     // `git add` landing inside it fails on index.lock.
@@ -194,7 +194,7 @@ for (const linked of [false, true]) {
     await delay(1100)
     assert.equal(await git(checkout, ['rev-parse', 'HEAD']), settledHead, 'daemon index reset cannot repeat the settle')
     // One submission for the staged asset, and the branch stays put. A count of
-    // settle attempts is not asserted: since e00c263cd a write to the watched
+    // settle attempts is not asserted: since 97b014d31 a write to the watched
     // include also settles on its own, which adds an attempt but no submission.
     assert.equal(submissions.length, initialSubmissions + 1, warnings.join('\n'))
     await writeFile(path.join(checkout, 'main.md'), '[Data](asset.csv)\nordinary member edit\n')

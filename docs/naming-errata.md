@@ -395,7 +395,7 @@ Measured 2026-08-22 on a throwaway project, same source, three include forms:
 | `figures/vector.pdf` | builds, and renders the real SVG |
 
 **This is pre-existing and not a regression** — it fails identically before and after the
-raster-figure work of `a23a8bb9b`, which added the three raster rules and deliberately left
+raster-figure work of `18ee229f7`, which added the three raster rules and deliberately left
 `.svg` alone.
 
 **Fixing it is one line** — `\DeclareGraphicsRule{.svg}{eps}{.bb}{}` in `PRETEX` — because
@@ -538,12 +538,12 @@ identically at their call sites in `dropPillOnTarget` — `pillType === 'file'
 report branch runs **only** when `isMarkdownChip` is false, and
 `sourceKind === 'markdown'` implies `isMarkdownChip` is true. **The markdown
 half of `createReportArtifactShapeFromPill` is unreachable**, and has been
-since `31e3ecbd9` on 2026-08-09 took the markdown case. Each function has
+since `77f18464f` on 2026-08-09 took the markdown case. Each function has
 exactly one caller and both are in `dropPillOnTarget`, so there is no other way
 in. Only the `'rendered'` half — html and svg — is live, and that half is a
 genuine second capability rather than a duplicate.
 
-**The cost, measured.** `b8ed1ec24` (2026-08-13) fixed a coordinate bug on the
+**The cost, measured.** `185359df7` (2026-08-13) fixed a coordinate bug on the
 report branch: it projected the drop point with the main camera while
 `placeFleetShapeAtScreenPoint` un-projected it through the HUD viewport, so the
 shape landed off by the overlay transform. **The docview branch had the

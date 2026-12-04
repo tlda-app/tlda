@@ -244,7 +244,7 @@ runtime process.
 
 ## Wake failure after the liveness fix
 
-Commit `902cdd270` made that proposed shape current behavior. A wake that finds
+Commit `eef2e76f2` made that proposed shape current behavior. A wake that finds
 an existing tmux session with no live runtime now fails with an explicit
 "exists but has no live runtime; wake declined to replace it" error instead of
 returning `alreadyAlive: true`.

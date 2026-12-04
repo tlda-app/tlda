@@ -3530,7 +3530,7 @@ async function performSpawnRelay(caller, msg) {
   // agent's real login (~20s for a Claude seat), the client's durable send gives
   // up at 15s and answers "queued", and the mint path treated queued as "stop" --
   // so leg 2 was never sent. Not sometimes: 15 < 20 with no concurrency, so the
-  // delegation was dropped on every mint from 42fe1daa2 (2026-08-08) onward.
+  // delegation was dropped on every mint from df3bbb9b1 (2026-08-08) onward.
   //
   // Composing it server-side removes the failure rather than moving it: there is
   // no second leg to abandon, one operation_id covers both halves, and the ack no
@@ -6988,7 +6988,7 @@ app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
 // switch requested for these route families; it is a plain link and carries
 // none of the canvas bridge behavior. A splice into the
 // served bundle is what killed the Bootstrap deck (first-`</body>` splice inside
-// the RevealNotes template string; `80776def2` moved it to the last, removing
+// the RevealNotes template string; `df9d4f9db` moved it to the last, removing
 // the instance but not the class). So `static/` pages go out as the build wrote
 // them: no bridge and no title.
 const isPublishedStaticPage = (servedFilePath) => servedFilePath.startsWith('static/')
@@ -8964,7 +8964,7 @@ async function requestWake(agentId, nudgeText = null, asker = null, traceId = nu
 // after the handler returns. Nothing marked "in flight", so a retry that landed
 // while the first attempt was still running ran the whole handler a second time.
 //
-// 217132a11 fixed this for `spawn` alone, inline, and _chatTempInflight does the
+// 2d408dcd4 fixed this for `spawn` alone, inline, and _chatTempInflight does the
 // same job for chat. Fixing `delegate` the same way would have been the third
 // copy of one guard with the other 79 operation types still exposed, so the
 // guard lives here instead, once, for every type.
@@ -13848,13 +13848,13 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
   // daemon/prompt-plan.mjs:212).
   //
   // That report had no handler here from 2026-05-19, when the sender was added
-  // in 1b95014fc, until this case. So no server ever recorded that a permission
+  // in 1b3c977ad, until this case. So no server ever recorded that a permission
   // prompt was answered by the machine: the one branch that acts WITHOUT a human
   // was the one branch that left no trace, while the branch that only asks was
-  // durably recorded. `e4623647c` moved the three send sites between files and
+  // durably recorded. `afba89d78` moved the three send sites between files and
   // did not remove a handler -- there was never one to remove.
   //
-  // Worse than an ordinary dropped type, because bb55dcd98 put it in
+  // Worse than an ordinary dropped type, because e5bb5d5f6 put it in
   // DURABLE_TYPES (daemon/delivery-policy.mjs:18): the daemon persists it,
   // retries it, holds it across reconnects, and receives a POSITIVE ack from a
   // dispatcher that had no case for it -- see docs/current-main-architecture.md
@@ -13970,7 +13970,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
   // An unhandled type is a message someone is still sending and nobody is
   // receiving. Ignoring it silently is how 'agent-route' spent eleven days being
   // announced by the daemon on every reconnect, durably and in order, into a
-  // server that had dropped its handler in 5df067015 — with green tests either
+  // server that had dropped its handler in 38f49a8b6 — with green tests either
   // side asserting the daemon still sent it. Nothing anywhere said so, and an
   // agent Skip needed could not be reanimated because of it.
   //

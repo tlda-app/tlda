@@ -12,8 +12,8 @@ import { test } from 'node:test'
 
 import { resolveDaemonIsolation } from './daemon-identity.mjs'
 
-const RELEASE = '/Users/skip/work/deploy/testing-releases/9c69f0c9/bin/fleet-daemon.mjs'
-const RELEASE_ROOT = '/Users/skip/work/deploy/testing-releases/9c69f0c9'
+const RELEASE = '/Users/skip/work/deploy/testing-releases/db765a8f/bin/fleet-daemon.mjs'
+const RELEASE_ROOT = '/Users/skip/work/deploy/testing-releases/db765a8f'
 const RIG = '/Users/skip/work/tlda/.worktrees/my-rig/bin/fleet-daemon.mjs'
 
 // Paths here do not exist on disk, so the realpath calls fall back to resolve().

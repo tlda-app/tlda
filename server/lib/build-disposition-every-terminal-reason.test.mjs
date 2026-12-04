@@ -11,8 +11,8 @@ import { acceptedRevisionBuildStatus, createDispatcherWithOptions } from './buil
 
 // EVERY terminal state and reason has to end `building`. A settled queue row
 // whose revision keeps the `pending` its admission wrote read `building` for a
-// build that would never run again; three commits (9a5b58d07, 5a39e699c,
-// 015da6de5) each closed one terminal path by recording a phase and left the
+// build that would never run again; three commits (8e5227087, 56793d1c8,
+// 764e74c46) each closed one terminal path by recording a phase and left the
 // next open. The status now reads a pending build through its queue
 // submission, so the test runs over the whole set of terminal dispositions.
 const settleTick = () => new Promise(resolve => setTimeout(resolve, 60))

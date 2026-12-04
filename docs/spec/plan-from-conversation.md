@@ -19,7 +19,7 @@ Instances from 2026-10-10:
 
 ## What exists today
 
-Checked in code at `1f9ebed`; not exercised in the app.
+Checked in code at `39f6e00`; not exercised in the app.
 - **File-backed outline messages:** chat takes `outline: true` and refuses an outline that isn't file-backed
   (`mcp-server/fleet-tools.mjs:2247`).
 - **`OutlineShape`:** a move-only outline on the canvas (reorder, insert, delete; existing rows round-trip
@@ -73,7 +73,7 @@ Checked in code at `1f9ebed`; not exercised in the app.
 Skip, 2026-10-10: "chunked chat above slides"; "a correctable like 'this is this slide; with like ok here is the
 live description / superseded etc'".
 
-- **Where:** at mid zoom the deck shows as a sketch (`78e72ed`). Above each slide sits that slide's piece of
+- **Where:** at mid zoom the deck shows as a sketch (`9d1e804`). Above each slide sits that slide's piece of
   the plan.
 - **What each piece shows:** his own chat text about that slide, in order, highlighted programmatically
   (Skip: "it could just be text programmatically highlighted"):

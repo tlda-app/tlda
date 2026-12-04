@@ -342,7 +342,7 @@ test('the unchanged gated socket boundary refuses unadmitted calls before lookup
   const frameEnd = source.indexOf('function hasOpenFleetSocketForAgent', frameStart)
   const dispatchStart = source.indexOf('async function dispatchFleetWsMessage(')
   const guardEnd = source.indexOf('  const operationEnvelope = ', dispatchStart)
-  const baseline = execFileSync('git', ['show', '8a2abcd08:server/unified-server.mjs'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
+  const baseline = execFileSync('git', ['show', '5dc0f4370:server/unified-server.mjs'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
   assert.equal(source.slice(frameStart, frameEnd), baseline.slice(baseline.indexOf('async function handleFleetWsFrame('), baseline.indexOf('function hasOpenFleetSocketForAgent')))
   assert.equal(source.slice(dispatchStart, guardEnd), baseline.slice(baseline.indexOf('async function dispatchFleetWsMessage('), baseline.indexOf('  const operationEnvelope = ', baseline.indexOf('async function dispatchFleetWsMessage('))))
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor

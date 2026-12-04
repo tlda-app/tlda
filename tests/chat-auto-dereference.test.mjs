@@ -23,7 +23,7 @@ test('an inline code span that is one reference becomes that reference, keeping 
   for (const [code, attr] of [
     ['fleet:fec9-mwg8lllu', 'data-task-ref="fleet:fec9-mwg8lllu"'],
     ['app-lead-carbon', 'class="agent-nick [^"]+"[^>]*data-agent-id="fleet:daac9052"'],
-    ['43dc15166', 'data-commit-ref="43dc15166"'],
+    ['0c5d11297', 'data-commit-ref="0c5d11297"'],
     ['src/shapes/FleetChatShape.tsx:5031', 'data-file-ref="src/shapes/FleetChatShape.tsx:5031"'],
     ['README.md', 'data-file-ref="README.md"'],
     ['talking-to-people', 'data-skill-ref="talking-to-people"'],
@@ -42,14 +42,14 @@ test('real code stays code', () => {
     const html = `<p><code>${code}</code></p>`
     assert.equal(deref(html), html, code)
   }
-  const fenced = '<pre><code>chat#123 app-lead-carbon 43dc15166</code></pre>'
+  const fenced = '<pre><code>chat#123 app-lead-carbon 0c5d11297</code></pre>'
   assert.equal(deref(fenced), fenced)
   const fencedNoLang = '<pre><code class="language-js">fleet:daac9052</code></pre>'
   assert.equal(deref(fencedNoLang), fencedNoLang)
 })
 
 test('inside longer code only unmistakable references are marked', () => {
-  const out = deref('<p><code>run fleet:daac9052 then skip 43dc15166</code></p>')
+  const out = deref('<p><code>run fleet:daac9052 then skip 0c5d11297</code></p>')
   assert.match(out, /^<p><code>run <span class="agent-nick [^"]+" data-agent-id="fleet:daac9052" data-agent-name="app-lead-carbon">fleet:daac9052<\/span>/)
   assert.doesNotMatch(out, /ref-chip/)
   assert.doesNotMatch(out, /data-commit-ref/)
@@ -58,12 +58,12 @@ test('inside longer code only unmistakable references are marked', () => {
 
 test('prose forms: events, ranges, tasks, agents, versions, files, skills and places', () => {
   const out = deref('<p>app-lead-carbon asked in #10478733 (message 10478881) about chat#10435572–chat#10435576 and fleet:fec9-mwg8lllu; '
-    + 'fixed in 43dc15166, homework-07@61fec7c, ed00c3c0..43dc15166, ~/work/notes/plan.md and [[staffing]]; see Slide 4, frame 2 and #exr-3.</p>')
+    + 'fixed in 0c5d11297, homework-07@61fec7c, ed00c3c0..0c5d11297, ~/work/notes/plan.md and [[staffing]]; see Slide 4, frame 2 and #exr-3.</p>')
   for (const attr of [
     'data-agent-id="fleet:daac9052"', 'data-agent-name="app-lead-carbon"',
     'data-canonical-event-ref="#10478733"', 'data-canonical-event-ref="#10478881"',
     'data-canonical-range-ref="chat#10435572–chat#10435576"', 'data-task-ref="fleet:fec9-mwg8lllu"',
-    'data-commit-ref="43dc15166"', 'data-commit-ref="homework-07@61fec7c"', 'data-commit-ref="ed00c3c0..43dc15166"',
+    'data-commit-ref="0c5d11297"', 'data-commit-ref="homework-07@61fec7c"', 'data-commit-ref="ed00c3c0..0c5d11297"',
     'data-file-ref="~/work/notes/plan.md"', 'data-skill-ref="staffing"',
     'data-canvas-place-ref="slide-num:4:2"', 'data-canvas-place-ref="anchor:exr-3"',
   ]) assert.ok(out.includes(attr), attr)
@@ -78,7 +78,7 @@ test('look-alikes are left alone', () => {
 test('links, existing references and math are not re-read', () => {
   for (const html of [
     '<p><a href="/x">app-lead-carbon</a></p>',
-    '<p><span class="ref-chip" data-token="x">43dc15166</span></p>',
+    '<p><span class="ref-chip" data-token="x">0c5d11297</span></p>',
     '<p><span class="katex">abc1234f</span></p>',
     '<p><span data-md-src="$x$">app-lead-carbon</span></p>',
     '<p><template>chat#123</template></p>',
@@ -160,8 +160,8 @@ test('task, range, file, version and project previews read their record and repo
   assert.match(file, /class="reference-preview-file-line marked"><span class="reference-preview-file-number">3<\/span><span>c<\/span>/)
   assert.match(await preview.loadFileReferencePreview({ eventId: null, path: 'a.mjs' }), /File a\.mjs unavailable \(the reference is not in a recorded message\)/)
 
-  const commit = await preview.loadCommitReferencePreview('43dc15166', fetcher({
-    '/api/ref-commit/43dc15166': { isRange: false, repo: 'tlda', isoDate: '2026-11-14T09:00:00Z', author: 'A', subject: 'feat: outline', files: ['src/x.ts'], shadowPreviewUrl: null },
+  const commit = await preview.loadCommitReferencePreview('0c5d11297', fetcher({
+    '/api/ref-commit/0c5d11297': { isRange: false, repo: 'tlda', isoDate: '2026-11-14T09:00:00Z', author: 'A', subject: 'feat: outline', files: ['src/x.ts'], shadowPreviewUrl: null },
   }))
   assert.match(commit, /<strong>feat: outline<\/strong>/)
   assert.match(commit, /src\/x\.ts/)

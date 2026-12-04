@@ -46,7 +46,7 @@ export function createSourceProposalAdmissionHandler({
       submissionId = row.id
       // Stamp who caused this revision, so the build card can be addressed to
       // them. `resolveEditedBy` reads exactly this pair and requires it inside a
-      // ten-minute window; nothing had written it since f6d0f9089 on 08-20, so it
+      // ten-minute window; nothing had written it since ef85eceb7 on 08-20, so it
       // returned null for every project and no agent had received a build card
       // since 08-21. The daemon resolves the name from its own edit records --
       // see resolveProposalEditor in bin/fleet-daemon.mjs -- and this is where it

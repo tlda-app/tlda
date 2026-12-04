@@ -317,7 +317,7 @@ export function createBot({
     onClose: () => { disarmLivenessProbe(); fire('close'); },
   });
 
-  // Why a probe rather than a silence timer. `e04564cbb` ("Stop timeout-only
+  // Why a probe rather than a silence timer. `58cc604a6` ("Stop timeout-only
   // destructive recovery") removed exactly that: a timer that closes an
   // established socket because nothing arrived is destroying something that may
   // be working, and it stays removed. What the reconnect path recognises instead

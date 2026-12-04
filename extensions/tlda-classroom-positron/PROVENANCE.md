@@ -30,7 +30,7 @@ on 2026-08-31.
 | `src/images.js` | byte-identical (`cmp`) |
 | `src/submission.js` | byte-identical (`cmp`) |
 | `src/extension.js` | 0.2.3 plus the Submit command |
-| `src/classroom-upload.js` | this repo's, unchanged since `c09e3943d` |
+| `src/classroom-upload.js` | this repo's, unchanged since `449aa5d37` |
 
 ## Publishing
 

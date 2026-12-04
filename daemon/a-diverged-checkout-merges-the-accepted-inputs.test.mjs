@@ -149,7 +149,7 @@ test('a genuine conflict is reported with the file named and the checkout left c
 // checkout, and its parent is the older base, so merging it three-way against
 // that base sets the person's later edit of a line against the same line's
 // earlier accepted edit, which the checkout already holds. That is not a
-// conflict: there is nothing to merge. Since 9aa094fd8 it was reported as one,
+// conflict: there is nothing to merge. Since 1a9256a5a it was reported as one,
 // at critical severity, and the checkout's next save stayed unbuilt.
 test('inputs the checkout already carries, under a new checkpoint, are not a conflict', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-diverged-equivalent-')))

@@ -42,7 +42,7 @@ const FENCE_AGENT_WRITE_ROOTS = [
   // Prefix glob on purpose — fleetTransportOutboxPath() derives one file per
   // agent id, plus SQLite's -wal/-shm/-journal siblings. Naming one exact
   // filename is what rotted: the allowlist still said `mcp-fleet-transport.sqlite`
-  // after 7ae996fc (2026-07-24) split the outbox per agent.
+  // after 1ce0f003 (2026-07-24) split the outbox per agent.
   '~/.config/tlda/mcp-fleet-transport*',
   '~/Library/Application Support/Google/Chrome for Testing',
   '~/Library/Application Support/Google/Chrome for Testing/**',

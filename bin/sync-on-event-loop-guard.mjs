@@ -77,7 +77,7 @@ const BUDGET = {
   // some point, but for now, I don't know." Undecided, not on a hot path.
   // Excluded rather than forced into a decision nobody asked for.
   'server/lib/outline/outline.mjs': 1,
-  // `git` in the source room's Yjs participant, added 2026-08-12 in d628f27a6.
+  // `git` in the source room's Yjs participant, added 2026-08-12 in 606d64ae5.
   // It went in after this guard landed and was never budgeted, so `npm run lint`
   // has been RED since that day -- and nothing noticed, because the deploy gate
   // ran `npm run build` and never `npm run lint`. That is how 2026-08-17's

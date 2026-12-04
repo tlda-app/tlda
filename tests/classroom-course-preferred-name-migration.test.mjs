@@ -8,7 +8,7 @@ import { ClassroomStore } from '../server/lib/classroom-store.mjs'
 
 // Opening the store finishes a migration that was left half-done.
 //
-// `4a01a1545` added `courses.preferred_name` with a bare ALTER TABLE — nullable,
+// `c6801c53e` added `courses.preferred_name` with a bare ALTER TABLE — nullable,
 // no backfill — on a field the app treats as required, and had `/me` answer 409
 // when it was missing. Every course predating it was null forever, and the 409
 // stopped the solution chapter's marking from installing at all.

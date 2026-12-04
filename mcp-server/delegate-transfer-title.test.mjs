@@ -3,7 +3,7 @@
 // `delegate` derives a description from the message when the caller gives none.
 // That derived string is the hand-off note, and on the transfer branch the
 // server writes whatever `description` it receives over the task's real title
-// (d416d6edf, on the stated premise that callers omit the field -- this client
+// (6670fb81c, on the stated premise that callers omit the field -- this client
 // never did). So a bulk hand-off stamped its own note across every row it
 // touched: 39 open tasks read as 3 distinct sentences, and the work underneath
 // them was unreadable.

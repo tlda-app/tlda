@@ -545,7 +545,7 @@ function FleetSearchInner({ shape, expandedRows }: { shape: any; expandedRows: S
       // nothing are different facts, and the panel renders them in the same
       // place. Without it `searchFleet` catches the error and returns [], so a
       // 45s `WS request idle timeout` arrives here as an empty array and the
-      // panel prints "no results" — measured on deployed 196dd5929, where the
+      // panel prints "no results" — measured on deployed a9d7847bc, where the
       // console carried the timeout while the surface claimed the corpus was
       // empty. The reader cannot tell a broken search from an empty one, which
       // is the whole of the complaint that search is unusable.

@@ -17,7 +17,7 @@ import { baseMacros } from '../shared/katex-base-macros.mjs'
 // generalisation for its own sake — `\DeclarePairedDelimiter` does not exist in
 // KaTeX, so reading the star means peeking at the next token, which only a
 // function can do. See shared/katex-base-macros.mjs. This file typed the map as
-// `Record<string, string>` and had since 2026-06-08, which is why `e16aff937`
+// `Record<string, string>` and had since 2026-06-08, which is why `d15a17b14`
 // turned `tsc -b` red everywhere.
 type KatexMacroMap = NonNullable<KatexOptions['macros']>
 

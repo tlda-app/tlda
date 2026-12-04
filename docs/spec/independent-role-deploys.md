@@ -131,7 +131,7 @@ other's and deploy), never one push.
 
 ### implementation status, and the staged sequence
 
-**Deployed 2026-10-31.** Both roots serve `295a83061` on the iMac:
+**Deployed 2026-10-31.** Both roots serve `ae4ac97e7` on the iMac:
 testing at `~/apps/tlda` (declared `testing static executor voice`),
 Preview at `~/apps/tlda-preview` (declared `preview`), each with its
 own pin, checkout and receiver, `dirty:false` on both origins. The

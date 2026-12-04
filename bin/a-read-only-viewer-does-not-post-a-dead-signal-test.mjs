@@ -9,7 +9,7 @@
 // to produce it.
 //
 // The refusal was correct. The POST was not: `signal:viewport` existed to give
-// the build a page-priority hint, and `b26994172` removed every consumer of it
+// the build a page-priority hint, and `1096551fc` removed every consumer of it
 // — the watcher's SSE handler and cached-signal seed, both server-side
 // `priorityPages` resolutions, and the per-page SVG conversion they fed. What
 // was left was a writer with no reader, and the repair was to delete it rather

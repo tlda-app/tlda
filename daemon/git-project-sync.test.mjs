@@ -256,7 +256,7 @@ test('settle submits an immutable daemon proposal and HeadChanged fetches exact 
   await git(checkout, ['merge-base', '--is-ancestor', remoteSibling, proposal.revision])
   assert.deepEqual((await git(remote, ['ls-tree', '-r', '--name-only', proposal.revision])).stdout.trim().split('\n'), ['chapter.tex', 'main.tex'])
   await assert.rejects(git(remote, ['cat-file', '-e', `${proposal.revision}:notes.txt`]))
-  // Since bc486fed7 the revision is the closure, cut from the settled branch
+  // Since 28c341f66 the revision is the closure, cut from the settled branch
   // commit (filteredProjectCommit), so a settle reads the tree and, for a TeX
   // root like this one, extracts it to resolve the closure. Only qmd, html and
   // Markdown roots populate selectively without extraction
@@ -972,7 +972,7 @@ test('a settled revision stamps the observed actor on the commit', async () => {
   writeFileSync(join(checkout, 'main.tex'), 'edited\n')
   const result = await sync.submitCurrent()
   assert.equal(result.ok, true)
-  // Two commits per settle since bc486fed7, the full branch commit and the
+  // Two commits per settle since 28c341f66, the full branch commit and the
   // closure revision, and each is stamped. Resolving reads, it does not
   // consume (settleActorRecords does, once), so both name the same actor.
   assert.deepEqual(seen, [['main.tex'], ['main.tex']])
@@ -1012,7 +1012,7 @@ test('a throwing actor resolver still commits, stamped record-failed', async () 
   const result = await sync.submitCurrent()
   assert.equal(result.ok, true)
   // One lookup per stamped commit (the branch commit and the revision, since
-  // bc486fed7), and each failure is said.
+  // 28c341f66), and each failure is said.
   assert.equal(warnings.length, 2)
   for (const line of warnings) assert.match(line, /revision actor lookup failed: ingestor down/)
   const message = (await git(checkout, ['log', '-1', '--format=%B', result.revision])).stdout

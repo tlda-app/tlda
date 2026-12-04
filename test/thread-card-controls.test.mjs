@@ -184,7 +184,7 @@ test('the thread rerun evaluates me as the recorded caller', () => {
 // put a fucking expand button."
 //
 // A search card shows every result it has. The clipped preview it used to expand
-// FROM -- `max-height: 12em` with a fade -- was deleted in 9496c3322 because it
+// FROM -- `max-height: 12em` with a fade -- was deleted in b1c3c8a7b because it
 // re-truncated snippets the backend had already truncated; the control outlived
 // it. This test replaces one that asserted that deleted rule, and had therefore
 // been failing since.
@@ -240,8 +240,8 @@ test('a long bash tool call labels the card once', () => {
 //
 // Pin the mechanism that ships. Visibility is a CSS rule keyed on
 // `thread-middle-open`, set on the shell by the expand click, the restore pass
-// and the collapse itself (2a05017cd). 7020b5117 added a SECOND mechanism for
-// the same fact -- a `middleOpen` React state -- and 45d25909c deleted it
+// and the collapse itself (c0d2c3f15). 2ef5130b8 added a SECOND mechanism for
+// the same fact -- a `middleOpen` React state -- and 317f1c886 deleted it
 // because the re-render landed on DOM the click handler had already mutated, so
 // the card snapped shut and left Collapse floating beside a collapsed card:
 // the very thing this test exists to prevent. Asserting the React branch would
@@ -283,7 +283,7 @@ test('the gap marker and its rows name each other without counting siblings', ()
   // The arrangement that used to shift the key: a search activity ahead of the
   // marker. It contributed the second `.pretty-expand-btn` that made the two
   // sides count differently — this was `2` until the search card's expand
-  // control was deleted, having had nothing to expand since 9496c3322. The
+  // control was deleted, having had nothing to expand since b1c3c8a7b. The
   // marker still names its rows in the markup, which is what the key reads, so
   // the pairing does not depend on there being one button or two.
   const withSearch = renderThreadRows([

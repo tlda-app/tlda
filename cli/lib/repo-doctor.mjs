@@ -2,7 +2,7 @@
  * tlda repo-doctor — diagnose (and eventually rescue) a project's source repo
  * after it has accumulated tlda-generated commits on the user's branch.
  *
- * Background: prior to commit b317ecc, the build pipeline did
+ * Background: prior to commit d6b837d, the build pipeline did
  * `git reset --mixed <shadow-hash>` inside the user's source repo on every
  * successful build, silently moving the user's branch ref onto the shadow's
  * history line. After hundreds of builds a repo's `master` is on a

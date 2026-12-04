@@ -284,7 +284,7 @@ phase('rendered page', async () => {
 
   assert.equal((await git(checkout, ['symbolic-ref', '--short', 'HEAD'])).stdout.trim(), `tlda/${project}`)
   // The work branch holds the full settled tree and the revision is its
-  // closure (bc486fed7): the branch is at the build tree the revision names.
+  // closure (28c341f66): the branch is at the build tree the revision names.
   assert.equal((await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim(), submission.buildTree)
   assert.equal(parseBuildTreeTrailer((await git(checkout, ['log', '-1', '--format=%B', submission.revision])).stdout), submission.buildTree)
   assert.equal(submission.buildTree, authorRevision, 'the link keeps the author\'s own commit; it no longer rewrites the branch to the closure (458f97c6f)')
@@ -412,7 +412,7 @@ phase('remote-backed edit convergence', async () => {
     token: 'fixture-token',
     watch: () => remoteWatcher, quietMs: 10, log: { info: record, warn: record, error: record },
   })
-  // This was `remoteManager.prepareRemote(...)` until a811ad4ea, "Make project
+  // This was `remoteManager.prepareRemote(...)` until d201fbc7d, "Make project
   // link the sole creation path", which deleted it and `remoteCheckoutsRoot`
   // with it -- the daemon no longer clones anybody's remote for them. Nothing
   // replaced the method: the clone is the person's, and then they link it.

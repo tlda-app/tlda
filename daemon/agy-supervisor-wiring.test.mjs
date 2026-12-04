@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 
 // The daemon's module-level `agents` array has been permanently empty since
-// 8e2e15895 deleted the roster payload (Jul 2026); the JSONL path moved to
+// f2c1e7029 deleted the roster payload (Jul 2026); the JSONL path moved to
 // the permission-ledger projection while the sqlite-tick supervisors were
 // left reading the dead array. An agy supervisor fed `[]` emits no activity
 // events: no cards, nothing searchable, never armed, roster stuck `unknown`.

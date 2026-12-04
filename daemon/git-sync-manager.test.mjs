@@ -92,9 +92,9 @@ test('one broken binding does not prevent a later project binding from starting'
   t.after(() => manager.closeAll())
   manager.bindSource('broken', brokenCheckout, { documentRoots: ['main.tex'] })
   manager.bindSource('good', goodCheckout, { documentRoots: ['main.tex'] })
-  // The empty checkout is legitimate since 73adc3047 (it starts at the project
+  // The empty checkout is legitimate since 55798bb45 (it starts at the project
   // head), but its remote does not exist, so its startup recovery cannot fetch.
-  // `sync()` reports that recovery failure (a9cb65c40), naming only `broken`,
+  // `sync()` reports that recovery failure (dec167411), naming only `broken`,
   // after every binding has started: the broken one does not stop the other.
   await assert.rejects(
     manager.sync([{ name: 'broken', mainFile: 'main.tex' }, { name: 'good', mainFile: 'main.tex' }]),
@@ -102,8 +102,8 @@ test('one broken binding does not prevent a later project binding from starting'
   )
 
   assert.equal((await manager.submit('broken')).status, 'empty-checkout')
-  // `good` started and its startup settle pushed its proposal (5408bf367), so
-  // the explicit submit finds that revision already submitted (04ff8bf9e).
+  // `good` started and its startup settle pushed its proposal (361c3cb13), so
+  // the explicit submit finds that revision already submitted (75f5b6b47).
   const submitted = await manager.submit('good')
   assert.equal(submitted.status, 'already-submitted', JSON.stringify(submitted))
   const proposal = `refs/tlda/proposals/daemon-isolation/main/${submitted.revision}`
@@ -215,10 +215,10 @@ test('an up-to-date immutable proposal is not resubmitted, and a forced rebuild 
   t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout, { documentRoots: ['main.tex'] })
   await manager.sync([{ name: 'paper', mainFile: 'main.tex' }])
-  // Startup settles once (5408bf367: a restart must not eat an edit made while
+  // Startup settles once (361c3cb13: a restart must not eat an edit made while
   // the daemon was down), and that settle submits and requests admission.
   assert.equal(admissions.length, 1)
-  // Since 04ff8bf9e a submit of the revision already submitted is not pushed
+  // Since 75f5b6b47 a submit of the revision already submitted is not pushed
   // again: the watcher's echo of an explicit submit yields the same revision,
   // and re-pushing it is what made every explicit submit echo.
   const first = await manager.submit('paper')

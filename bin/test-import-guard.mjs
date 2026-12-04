@@ -2,7 +2,7 @@
 // A test whose imports no longer resolve reports nothing at all.
 //
 // bin/agent-route-spawn-contract-test.mjs imported server/lib/agent-route-events.mjs,
-// which was deleted on 2026-07-28 in 5df067015. It did not fail — it could not
+// which was deleted on 2026-07-28 in 38f49a8b6. It did not fail — it could not
 // start, and a test that cannot start is indistinguishable from a test that
 // passes. It was the contract test for the exact surface that then broke, and it
 // was silent for eleven days while an agent Skip needed became unreanimatable.

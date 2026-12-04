@@ -10,7 +10,7 @@ import { listProposalRefs, proposalRef, validateProposalUpdates } from './git-pr
 // A client that times out and resends is the ordinary case, and landing it twice
 // would mean two revisions for one edit. The request-id journal that once
 // answered a retry from a record was deleted with the parallel server source
-// authority (f6d0f9089, 2026-08-20); a proposal is now an immutable ref named by
+// authority (ef85eceb7, 2026-08-20); a proposal is now an immutable ref named by
 // its own revision, so a retry is the same ref pushed again and cannot make a
 // second one. Moving a proposal ref to a different revision is what is refused.
 const ZERO = '0'.repeat(40)

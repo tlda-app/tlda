@@ -27,7 +27,7 @@ with a standing rule at the bottom:
 
 > **A test that quotes Skip in its header is a specification, not a fixture.**
 
-**Nothing was carried.** Measured on `main` at `5969602f682b`, 2026-08-22:
+**Nothing was carried.** Measured on `main` at `7944bf8f6e5f`, 2026-08-22:
 **twelve of the sixteen files are deleted; four survive**, and all four survivors
 throw before their first assertion because the store API they call was removed.
 **Zero of the sixteen are currently verified by anything.**
@@ -96,7 +96,7 @@ floor under.
 > on fucking GitHub or Overleaf, nothing is gonna go away. But the goal is to not
 > lose fucking data."
 
-**Origin.** `bin/an-edit-that-reached-nowhere-test.mjs`, deleted in `f6d0f9089`
+**Origin.** `bin/an-edit-that-reached-nowhere-test.mjs`, deleted in `ef85eceb7`
 *"Delete parallel server source authority"*.
 
 ## A2. A process that dies mid-accept loses no work, and disk does not diverge from authority
@@ -156,7 +156,7 @@ this promise, it has changed it.
 **Recovered.**
 
 **Origin.** `server/lib/durable-source-acceptance.test.mjs`, deleted in
-`f6d0f9089`.
+`ef85eceb7`.
 
 ## A4. A replayed request does not double-apply
 
@@ -171,7 +171,7 @@ converge rather than duplicate.
 **Recovered.**
 
 **Origin.** `server/lib/source-operation-ingress.test.mjs`, deleted in
-`f6d0f9089`.
+`ef85eceb7`.
 
 ## A5. A character typed into a socket that goes away is not lost silently
 
@@ -191,7 +191,7 @@ suspect.**
 **Recovered.**
 
 **Origin.** `bin/typing-when-the-socket-goes-away-test.mjs`, deleted in
-`f6d0f9089`.
+`ef85eceb7`.
 
 ---
 
@@ -215,7 +215,7 @@ that reverts work the room never heard about.**
 > plus the editor is starting to be a real collaboration. And then we can go from
 > there... like, two n. That's the pattern."
 
-**Origin.** `bin/collaborators-and-an-editor-test.mjs`, deleted in `f6d0f9089`.
+**Origin.** `bin/collaborators-and-an-editor-test.mjs`, deleted in `ef85eceb7`.
 
 ## B2. The daemon rows of that same matrix
 
@@ -225,7 +225,7 @@ bound, not a mechanism** — nothing needs rewriting when someone asks for four.
 
 **Recovered.**
 
-**Origin.** `bin/collaborators-on-one-project-test.mjs`, deleted in `672ba4d90`
+**Origin.** `bin/collaborators-on-one-project-test.mjs`, deleted in `3837f78ae`
 *"Cut daemon source sync over to Git proposals"*.
 
 ## B3. Two participants editing different files both land; two editing the same file produce a legible refusal
@@ -264,7 +264,7 @@ refinement.**
 
 **Recovered.**
 
-**Origin.** `bin/a-paper-with-figures-in-it-test.mjs`, deleted in `a48b5a07a`
+**Origin.** `bin/a-paper-with-figures-in-it-test.mjs`, deleted in `12289a5c1`
 *"Remove retired source-room test metadata"*.
 
 ---
@@ -330,7 +330,7 @@ that boundary.
 
 **Recovered.**
 
-**Origin.** `bin/a-refusal-that-left-no-trace-test.mjs`, deleted in `a48b5a07a`.
+**Origin.** `bin/a-refusal-that-left-no-trace-test.mjs`, deleted in `12289a5c1`.
 
 ## C3. Adding a document the way the app offers is not a deletion
 
@@ -370,7 +370,7 @@ is processed, so it moves just as happily for a push that is about to be refused
 landing.**
 
 **Origin.** `bin/a-document-he-clicked-is-not-a-deletion-test.mjs`, deleted in
-`672ba4d90`.
+`3837f78ae`.
 
 ---
 
@@ -398,7 +398,7 @@ guard.*
 > "is that do we have, like, the git story? Worked out too? Like, the sort of
 > Overleaf type situation?"
 
-**Origin.** `bin/the-room-and-a-git-remote-test.mjs`, deleted in `e3ba10559`
+**Origin.** `bin/the-room-and-a-git-remote-test.mjs`, deleted in `33da05048`
 *"Make Git remotes ordinary daemon sources"*.
 
 ## D2. When a remote advances, the people editing are told
@@ -420,7 +420,7 @@ notification will regrow this.
 
 **Recovered.**
 
-**Origin.** `bin/a-remote-pull-tells-nobody-test.mjs`, deleted in `e3ba10559`.
+**Origin.** `bin/a-remote-pull-tells-nobody-test.mjs`, deleted in `33da05048`.
 
 ## D3. A browser edit concurrent with a remote edit is refused; a non-overlapping one reaches the remote
 
@@ -451,7 +451,7 @@ for the outbound work, and it is supposed to fail until that work exists.
 
 **Recovered.**
 
-**Origin.** `test/linked-remote-divergence.test.mjs`, deleted in `e3ba10559`.
+**Origin.** `test/linked-remote-divergence.test.mjs`, deleted in `33da05048`.
 
 ---
 
@@ -492,21 +492,21 @@ cannot start.**
 
 | # | promise | origin | state on `main` |
 | --- | --- | --- | --- |
-| A1 | bounded exposure window | `an-edit-that-reached-nowhere` | deleted `f6d0f9089` |
+| A1 | bounded exposure window | `an-edit-that-reached-nowhere` | deleted `ef85eceb7` |
 | A2 | restart mid-accept | `source-restart-mid-edit` | survives, cannot start |
-| A3 | durable at both boundaries | `durable-source-acceptance` | deleted `f6d0f9089` |
-| A4 | replay does not double-apply | `source-operation-ingress` | deleted `f6d0f9089` |
-| A5 | socket goes away mid-keystroke | `typing-when-the-socket-goes-away` | deleted `f6d0f9089` |
-| B1 | 2 + n, editor is a participant | `collaborators-and-an-editor` | deleted `f6d0f9089` |
-| B2 | the daemon rows | `collaborators-on-one-project` | deleted `672ba4d90` |
+| A3 | durable at both boundaries | `durable-source-acceptance` | deleted `ef85eceb7` |
+| A4 | replay does not double-apply | `source-operation-ingress` | deleted `ef85eceb7` |
+| A5 | socket goes away mid-keystroke | `typing-when-the-socket-goes-away` | deleted `ef85eceb7` |
+| B1 | 2 + n, editor is a participant | `collaborators-and-an-editor` | deleted `ef85eceb7` |
+| B2 | the daemon rows | `collaborators-on-one-project` | deleted `3837f78ae` |
 | B3 | two participants converge | `two-participant-source-convergence` | survives, cannot start |
-| B4 | a bystander file does not refuse | `a-paper-with-figures-in-it` | deleted `a48b5a07a` |
+| B4 | a bystander file does not refuse | `a-paper-with-figures-in-it` | deleted `12289a5c1` |
 | C1 | a refusal names what differed | `a-refusal-that-names-what-differed` | survives, cannot start |
-| C2 | a marker-less refusal is recorded | `a-refusal-that-left-no-trace` | deleted `a48b5a07a` |
-| C3 | a clicked document is not a deletion | `a-document-he-clicked-is-not-a-deletion` | deleted `672ba4d90` |
-| D1 | linked remote, both directions | `the-room-and-a-git-remote` | deleted `e3ba10559` |
-| D2 | a remote advance tells everyone | `a-remote-pull-tells-nobody` | deleted `e3ba10559` |
-| D3 | concurrent refused, disjoint published | `linked-remote-divergence` | deleted `e3ba10559` |
+| C2 | a marker-less refusal is recorded | `a-refusal-that-left-no-trace` | deleted `12289a5c1` |
+| C3 | a clicked document is not a deletion | `a-document-he-clicked-is-not-a-deletion` | deleted `3837f78ae` |
+| D1 | linked remote, both directions | `the-room-and-a-git-remote` | deleted `33da05048` |
+| D2 | a remote advance tells everyone | `a-remote-pull-tells-nobody` | deleted `33da05048` |
+| D3 | concurrent refused, disjoint published | `linked-remote-divergence` | deleted `33da05048` |
 | E1 | one file does not read the others | `one-file-out-of-a-big-book` | survives, cannot start |
 
 Twelve deleted across five commits; four surviving and unable to reach their first

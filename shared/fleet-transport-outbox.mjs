@@ -36,7 +36,7 @@ function parseRow(row) {
 // `deadline exceeded` matched and retried -- even though the server may already
 // have executed it -- while `was not accepted before deadline` did not match, so
 // a request that never reached the wire was discarded forever. The regex and the
-// string it fails to match were added in the same commit (fb65f8e70) and never
+// string it fails to match were added in the same commit (c7aa6db7c) and never
 // checked against each other. Matching prose is how that happens: a thrown
 // string is not a contract, and every future error would have to remember to
 // contain one of these words.

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { withOverlayEditor, withoutOverlayEditor } from '../src/classroom/overlayEditorRegistry.ts'
 
-// The live failure this comes from, app-tester on pic-dev sha 599f9d081:
+// The live failure this comes from, app-tester on pic-dev sha cf6230071:
 //
 //   "With exactly ONE annotation selected ... badge label 'Mine', expected
 //   'Move 1'. The control stays in target-setting mode."

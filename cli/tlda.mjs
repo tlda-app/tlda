@@ -477,7 +477,7 @@ function printPushBuildStatus(result, unchangedMessage = 'No changes detected.',
   }
   // THERE USED TO BE A "Build triggered." BRANCH HERE AND IT COULD NOT FIRE.
   // It read `result.postAcceptEffects`, which the accept route returned as
-  // `postAcceptEffects: ran` until `f6d0f9089` "Delete parallel server source
+  // `postAcceptEffects: ran` until `ef85eceb7` "Delete parallel server source
   // authority" (2026-08-20) took that route out. Nothing has produced the field
   // since -- two consumers, no producer -- so the branch was dead and this
   // message was the only one a push could ever print.
@@ -7091,7 +7091,7 @@ export async function dismissAgent(name, {
     return { ok: true, already: true, agent }
   }
   // Kill-first: reap the process before the row dies (pre-Jul-28 shape;
-  // c8343e1b6 deleted the kill along with the route lookup). No route lookup
+  // 1504c1278 deleted the kill along with the route lookup). No route lookup
   // here — kill-session resolves the route server-side now. Refuse on any
   // unverified kill: transport/HTTP failure, or ok-but-terminal_unresolved
   // (the daemon did nothing and the process is very likely still running —

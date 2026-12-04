@@ -25,11 +25,11 @@ function startColocated({ colocated = true, onMessage, onError, onExit } = {}) {
     token: 'secret',
     stagingRoot,
     colocated,
-    expectedRevision: '40eaab617',
+    expectedRevision: 'b5704f3c6',
     healthRetryBudgetMs: 0,
     readProject: async () => ({ name: 'course', format: 'qmd' }),
     publishedHead: async () => 'published-revision',
-    fetchImpl: async () => new Response(JSON.stringify({ ok: true, protocol: 3, revision: '40eaab617', rsync: { port: 7712, module: 'instances' } }), {
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, protocol: 3, revision: 'b5704f3c6', rsync: { port: 7712, module: 'instances' } }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     }),

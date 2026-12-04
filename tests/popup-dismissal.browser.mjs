@@ -54,7 +54,7 @@ const NOTE_ID = 'shape:popup-probe-note'
 
 const MESSAGE = [
   `Task ${TASK} is open.`,
-  'Commit 11b73086a closes the eye.',
+  'Commit f32ccb294 closes the eye.',
   'File src/previewEye.ts:120 has the binding.',
   'Notes: [probe-notes.md](/api/file?path=/tmp/popup-probe/probe-notes.md).',
   `Annotation «annotation:Probe note#${NOTE_ID}».`,
@@ -94,7 +94,7 @@ function seedHoverDevice() {
 
 const POPUPS = [
   { name: 'task chip', chip: `.ref-chip[data-task-ref="${TASK}"]`, popup: '.chip-hover-popover' },
-  { name: 'commit chip', chip: '.ref-chip[data-commit-ref="11b73086a"]', popup: '.chip-hover-popover' },
+  { name: 'commit chip', chip: '.ref-chip[data-commit-ref="f32ccb294"]', popup: '.chip-hover-popover' },
   { name: 'file chip', chip: '.file-line-ref[data-file="src/previewEye.ts"]', popup: '.chip-hover-popover' },
   { name: 'markdown chip', chip: '.ref-chip-doc[data-path$="probe-notes.md"]', popup: '.annotation-viewer' },
   { name: 'annotation chip', chip: '.ref-chip-annotation[data-bounds]', popup: '.annotation-viewer' },

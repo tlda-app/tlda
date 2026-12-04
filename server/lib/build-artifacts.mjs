@@ -380,7 +380,7 @@ export async function referenceArtifactOnBranch({ project, root, fromBranch, toB
  * malformed selection, a selection naming no build, and unreadable provenance
  * are not cache misses — they are a store that cannot say what it holds, and
  * reading them as "never built" is how a corrupt store quietly becomes a full
- * rebuild. That distinction is `35a26b62d`'s and it stands; what changes here
+ * rebuild. That distinction is `4fe93d792`'s and it stands; what changes here
  * is only that absent BYTES stop being counted among them.
  *
  * ALSO NOT IN THIS LIST: deliberate eviction. Nothing on disk distinguishes an
@@ -520,7 +520,7 @@ export function readArtifact(project, root, branch = 'main', options = {}) {
  * whether a root has a retained build: missing bytes answer no, which is
  * already the answer that makes `ordinaryRootsToCompile` recompile the root.
  * `onMiss` is required in practice rather than optional in spirit — a miss
- * that no one reports is the quiet full rebuild `35a26b62d` removed.
+ * that no one reports is the quiet full rebuild `4fe93d792` removed.
  */
 export function retainedArtifact(project, root, branch = 'main', { storeRoot = null, onMiss = () => {} } = {}) {
   const resolved = resolveArtifact(project, root, branch, { storeRoot })

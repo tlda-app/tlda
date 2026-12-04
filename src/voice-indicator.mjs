@@ -90,7 +90,7 @@ export function voiceIndicatorState(recording, healthLabel) {
   // currently sending. "mic dead" is the same width, but means capture itself is
   // broken and talking would be lost.
   //
-  // They were renamed to 'receiving audio' (15) and 'listening' (9) in b82f6e84 — a pure
+  // They were renamed to 'receiving audio' (15) and 'listening' (9) in 9638c8d0 — a pure
   // rename riding inside a real reliability fix, states and logic untouched. Centered
   // text of different lengths shifts on every transition, so the panel strobed in his
   // face while he read. His words: "the persistent flickering between receiving and

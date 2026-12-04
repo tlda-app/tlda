@@ -12,7 +12,7 @@ import { JSDOM } from 'jsdom'
 import { agentNameTitle, renderChatLine } from '../src/fleet/chat-render.mjs'
 
 // Names in agent lists open their card after the list delay, not chat's 450 ms
-// (c7aada44c, Skip found the cards disruptive there). Read from the source so
+// (90d2c7212, Skip found the cards disruptive there). Read from the source so
 // these tests follow it; past it, a card that should open has, and a check that
 // none opened means something.
 const LIST_HOVER_MS = Number(readFileSync(new URL('../src/shapes/FleetAgentDirectoryRow.tsx', import.meta.url), 'utf8')

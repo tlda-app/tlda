@@ -175,7 +175,7 @@ export class ClassroomStore {
   /**
    * Finish the migration that added `preferred_name`.
    *
-   * `4a01a1545` added it with a bare `ALTER TABLE courses ADD COLUMN
+   * `c6801c53e` added it with a bare `ALTER TABLE courses ADD COLUMN
    * preferred_name TEXT` — nullable, no backfill — on a field the app treats as
    * required, and then had `/me` answer 409 when it was missing. Every course
    * predating that commit was null forever, which is every real course on the

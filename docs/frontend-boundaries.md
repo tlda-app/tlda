@@ -1,6 +1,6 @@
 # Frontend boundary proposal
 
-Status: ported to current main `732b47c2457ef3437a9174dc605c132505f896f2` for
+Status: ported to current main `72d7cd3637589d518bc8c641145246138d93d350` for
 renewed independent review. Real-app verification is outstanding, so the merge
 contract below is not yet satisfied. No local test, type, or build result is
 claimed for this port yet.

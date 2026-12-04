@@ -40,9 +40,9 @@ function identityOf(current, runtimeRoot, declared = true) {
 
 test('two releases behind the declared runtime root are one install, so the upgrade replaces the old boot', t => {
   const { release, current, point } = deployLayout(t)
-  point(release('65a2c021d'))
+  point(release('d22e38940'))
   const before = identityOf(current, current)
-  point(release('c06ef0fda'))
+  point(release('12a29b9a5'))
   const after = identityOf(current, current)
   assert.equal(before, join(current, 'bin', 'fleet-daemon.mjs'))
   assert.equal(after, before, 'the install does not change with the release')
@@ -56,7 +56,7 @@ test('two releases behind the declared runtime root are one install, so the upgr
 
 test('an undeclared tree on the same machine is still another install, and is refused', t => {
   const { base, release, current, point } = deployLayout(t)
-  point(release('a6f78968b'))
+  point(release('6f647932a'))
   const deployed = identityOf(current, current)
   const rig = join(base, 'worktrees', 'dev-rig')
   mkdirSync(join(rig, 'bin'), { recursive: true })
@@ -72,7 +72,7 @@ test('an undeclared tree on the same machine is still another install, and is re
 
 test('a tree outside the declared root reports its own path, and is refused', t => {
   const { base, release, current, point } = deployLayout(t)
-  point(release('a6f78968b'))
+  point(release('6f647932a'))
   const deployed = identityOf(current, current)
   const other = join(base, 'checkout')
   mkdirSync(join(other, 'bin'), { recursive: true })

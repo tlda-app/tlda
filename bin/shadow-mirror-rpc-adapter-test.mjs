@@ -5,7 +5,7 @@
 // version and everyone else silently fell behind.
 //
 // This file previously asserted the single-daemon call shape. It had also been
-// dead since the transport rename in e9993c9e — it injected `sendRpc` while the
+// dead since the transport rename in 8f5f57dd — it injected `sendRpc` while the
 // factory took `sendDaemonEphemeral`, so it threw before reaching an assertion
 // and nobody noticed. It now tests the contract that actually matters.
 

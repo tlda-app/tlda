@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { daemonRuntimeStatus } from './runtime-status.mjs'
 
-const SHA = 'a6f78968ba267188c11beb3cc83fbb1c5fe42c77'
+const SHA = '6f647932a335a55dbe5d25d556c4a54f8d9af8aa'
 
 test('a daemon\'s reported runtime sha names its release, not what its declared root points at now', () => {
   // The install path names the declared runtime root, which a deploy re-points

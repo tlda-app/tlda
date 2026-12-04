@@ -17,10 +17,10 @@ Only the first is found by grepping the pref key.
 **1. A revert removes the feature and leaves its control behind.** Twice,
 independently:
 
-- `12351a0b5` "Revert corner rail slider controls" deleted `CornerRailSlider.tsx`,
+- `865e0f717` "Revert corner rail slider controls" deleted `CornerRailSlider.tsx`,
   its CSS, and 857 lines across six files — and never touched `PrefsTab.tsx`.
-- `1b67e27e9` "Delete obsolete slide navigation mode" removed the reader; 53
-  seconds later `6f167e1df` "Keep slide preference surface unchanged" restored
+- `55acda983` "Delete obsolete slide navigation mode" removed the reader; 53
+  seconds later `331a4d992` "Keep slide preference surface unchanged" restored
   the control, touching only `PrefsTab.tsx` and `preferences.ts`.
 
 The tell is a diffstat that deletes a feature's implementation files with the

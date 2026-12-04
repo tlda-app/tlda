@@ -71,7 +71,7 @@ function harness(t, prefix) {
  *
  * `retryTerminal` removes the terminal row and admits a new one, so the new
  * submission carries a HIGHER row id — and row id is `acceptSeq`. Before
- * `0dbbc0918` a duplicate admission left an existing journal entry untouched
+ * `eb0d59e13` a duplicate admission left an existing journal entry untouched
  * ("first writer wins"), so a revision retried then kept its original, lower
  * `acceptSeq` while its queue row id moved on. Reproduced here by settling an
  * attempt and then performing that retry against the queue store directly,

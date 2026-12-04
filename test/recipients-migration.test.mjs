@@ -5,7 +5,7 @@
 // simply gone from somebody's history, or present in somebody else's, and the
 // only way anyone finds out is by missing it.
 //
-// The DDL below is `events` and `unread` verbatim from c369783f9, the commit
+// The DDL below is `events` and `unread` verbatim from 3005ef339, the commit
 // this branch forked from — not an approximation of it. FleetStore's own
 // _createTables runs the migration when it opens the file.
 

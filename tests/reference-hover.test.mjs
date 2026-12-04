@@ -678,7 +678,7 @@ test('current chat preview resolves full history despite a partially held origin
   }
 })
 
-// Repair B. A person's path in their own message (row 2 on testing d9a8a0437):
+// Repair B. A person's path in their own message (row 2 on testing 8ae608ebb):
 // the eye issued no request. Their message to an agent is drawn again each
 // time that agent starts or stops thinking, since it turns queued; the eye's
 // wait for the absolute path's checkout lookup outlived the chip it was opened
@@ -727,7 +727,7 @@ test("a person's own message drawn again while its eye opens still reads the pat
   }
 })
 
-// Repair A. Before 85dd486 a `file:line` chip previewed a window at that line;
+// Repair A. Before ff39871 a `file:line` chip previewed a window at that line;
 // the Markdown viewer that replaced it opened every `:N` at the top.
 test('a Markdown path:N chip opens the viewer at line N, and path:N-M marks those lines', async () => {
   const { renderMarkdownHover } = await import('../server/lib/markdown-hover-preview.mjs')

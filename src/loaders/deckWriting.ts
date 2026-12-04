@@ -105,7 +105,7 @@ export function deckArrangementPresented(editor: Editor, shape: PageBox): boolea
  * mid-zoom sketch would stay a sketch. Decks clipped within the hour and Skip
  * reported it himself: "SLIDES DO NOT FUCKING CLIP / EVER / FIX IT". This is
  * the second time clipping has been repaired; the first was laying the deck
- * out in one row (`5a3e727c1`, 2026-09-02).
+ * out in one row (`557ef5dc5`, 2026-09-02).
  *
  * DO NOT NARROW THIS AGAIN. If the cost of two live frames has to be
  * addressed, the only acceptable direction is to make the sketch measure its

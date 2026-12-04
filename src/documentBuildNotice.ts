@@ -8,7 +8,7 @@
  * said `Waiting for …` to both, forever, because the poll it starts only ever
  * breaks on pages appearing.
  *
- * Measured on `testing` at `cfcb83bb2`: a project whose Quarto render failed
+ * Measured on `testing` at `9ea4833c9`: a project whose Quarto render failed
  * reported `buildStatus: error` and `pages: 0`, and a reader following a link
  * to it sat on a waiting screen past two minutes with nothing in the console.
  * A reader told the build failed can say so to whoever owns the document; a

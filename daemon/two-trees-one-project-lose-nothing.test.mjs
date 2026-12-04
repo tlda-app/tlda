@@ -145,7 +145,7 @@ async function acceptNewestProposal(remote, daemonId) {
 // The two trees here share no history: each was initialised on its own, so the
 // room's accepted revision and the person's checkout have no common commit.
 // Which lineage the project keeps is an operator decision, not a sync step
-// (a7f53be03; Skip, 2026-11-29: keep refusing unrelated histories). So the
+// (738a2f97a; Skip, 2026-11-29: keep refusing unrelated histories). So the
 // second publish is REFUSED, by name, with the decision it needs, and nothing
 // is lost: the browser edit stays in the document and the person's edit stays
 // in their checkout.

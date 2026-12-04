@@ -133,11 +133,11 @@ export function computeFleetHudDefaultAnchor({
   //
   // This used to except decks: a slide fills the viewport, so above the top
   // edge was off screen and the band went invisible. Measured on pic-dev
-  // b3134a531: deck top at screen 0, panels at bottom -55, 0 of 6 on screen.
+  // ebacba1d3: deck top at screen 0, panels at bottom -55, 0 of 6 on screen.
   // The exception put the band along the top, overlapping the slides — which is
   // what Skip then read as wrong: "above the deck not on top". So the rule
   // stands and the exception is gone, with nothing in its place: at deck top 0
-  // the band is off screen, exactly as b3134a531 measured, and Skip chose that
+  // the band is off screen, exactly as ebacba1d3 measured, and Skip chose that
   // explicitly ("the pure plz", 2026-09-28) over any fallback.
   const acrossFlow = docNearScreen - marginGap - farEdge
 
@@ -153,7 +153,7 @@ export function computeFleetHudDefaultAnchor({
   // A document only leaves a usable margin if it doesn't fill the viewport
   // across its flow. A portrait page doesn't, so a paper's layout sits beside it
   // and this changes nothing. A slide fills the screen, so the margin above it is
-  // off the top — measured on pic-dev b3134a531: deck top at screen 0, panels
+  // off the top — measured on pic-dev ebacba1d3: deck top at screen 0, panels
   // at bottom -55, 0 of 6 on screen. That measurement was once read as a defect
   // and is now the documented behaviour.
   // No clamp in any direction. I added a downward one to stop the layout going

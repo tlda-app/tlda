@@ -8,8 +8,8 @@ import { MintStore } from '../daemon/mint-store.mjs'
 
 // A top-level agent whose tool use is not yet in its transcript tail used to
 // ask the server whether it was a native child; the server asks the daemon,
-// which took 2-5 s on testing, so refusing on a lookup timeout (1c81f85d4)
-// refused ordinary calls and was reverted (4d2141241), leaving a child with no
+// which took 2-5 s on testing, so refusing on a lookup timeout (8eb3052cd)
+// refused ordinary calls and was reverted (3791b8929), leaving a child with no
 // answer to run as its parent. Now only a session that has native children
 // asks, and an unanswered lookup refuses.
 const root = mkdtempSync(join(tmpdir(), 'native-child-identity-'))

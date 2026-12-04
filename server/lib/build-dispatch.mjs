@@ -2253,7 +2253,7 @@ export async function liveRootsDeclaredAt(project, revision) {
     // `tlda.liveRoots`, and concludes the revision declares nothing -- which
     // would have made every real book build refuse for want of a declaration
     // that is one file over. agent-icck measured the same defect in the Part
-    // stamp (`45bfcad9d`); this is the same rule as
+    // stamp (`305067f9c`); this is the same rule as
     // `qmd-doc-closure.findBookConfig`.
     const names = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
     // Missing candidates and symlink pointer blobs are ordinary here. Read

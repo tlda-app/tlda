@@ -270,7 +270,7 @@ const CATEGORY_CASES = [
 
 // ── 1. the boundary has to be loadable at all ───────────────────────────────
 // Two independent link failures have already hidden behind each other: the
-// registry's missing `buildSlidesDocument` (fixed in b4f141ec5) masked
+// registry's missing `buildSlidesDocument` (fixed in fe52599e9) masked
 // build-document's missing `completeBuildSuccess`. An ESM link error is not a
 // latent bug -- the module cannot be imported, so everything downstream of it
 // is unreachable and reports nothing.

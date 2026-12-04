@@ -178,7 +178,7 @@ test('a finalization request must belong to the publication project and source r
 test('snapshot failure reports the accepted-publication stage and exposes no version success', async () => {
   await scenario(async ({ name, lifecycle, older, durable, baseHash, notices, instance, reports }) => {
     const input = instance('input', 'older accepted text')
-    // 75953cd994 (2026-10-24) deliberately skips files that vanish during
+    // 805b6ee278 (2026-10-24) deliberately skips files that vanish during
     // copying. Force an actual Git snapshot failure, preserving that contract.
     writeFileSync(join(durable, '.git', 'index.lock'), '')
     await assert.rejects(publishBuildInstance(name, older, 2, input, reports(older, 2, 1000), ['source'], {}), /index\.lock/)

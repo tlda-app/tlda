@@ -85,7 +85,7 @@ function startServer(dir, dbPath, port, extraEnv = {}) {
       TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
-      // Plain HTTP whatever certificate the host holds (as dd473cdcf): these paths never exist.
+      // Plain HTTP whatever certificate the host holds (as 2154586a0): these paths never exist.
       TLDA_TLS_CERT: join(dir, 'no-tls', 'cert.pem'), TLDA_TLS_KEY: join(dir, 'no-tls', 'key.pem'),
       ...extraEnv,
     },

@@ -117,7 +117,7 @@ test('actual shutdown closes the executor before stopping source watchers and ex
       shutdownStarted: false, _serverReady: true,
       sourceSync: { closeAll: async () => events.push('source-close') },
       log: { info() {}, warn: message => warnings.push(message) }, daemonGitExecutor: { close: reason => { events.push(`executor:${reason}`); return Promise.resolve() } },
-      // Stopping agy polling flushes its last activity (0c3c7d56b).
+      // Stopping agy polling flushes its last activity (215d6b975).
       agySupervisor: { stopActivityPolling: () => { events.push('agy'); return flushed } },
       jsonlIngestor: { shutdown: () => events.push('ingester') }, editOperationStore: { close: () => events.push('store') },
       teardownWatchers: () => events.push('watchers'), unlinkPidfileIfOwnPid: () => events.push('pidfile'), PID_FILE: 'pidfile',

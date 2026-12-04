@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The scratch AUTHORING path (routes, MCP tools) was deleted deliberately --
-// see commit 5e8f968f8. Two build-time sites were left alone on purpose:
+// see commit ff6674937. Two build-time sites were left alone on purpose:
 // convertScratchMarkdown (converts .tlda/scratch/*.md -> *.tex via pandoc)
 // and the \inputscratch macro override in server/lib/build-runner.mjs, so
 // documents that already contain scratch sections keep building.

@@ -17,7 +17,7 @@
  * ours while a gesture is in flight: a momentum glide is driven by the
  * compositor, and writing `scrollTop` mid-glide fights it frame by frame
  * instead of holding a position. Collapsing the two is what deleted the touch
- * guard in `7430200ad` and put a jitter under Skip's finger on his phone.
+ * guard in `2965d1dfd` and put a jitter under Skip's finger on his phone.
  */
 export function shouldPreserveChatViewport({ scrolledUp, hardLocked, hasAnchor }) {
   return scrolledUp === true && hardLocked !== true && hasAnchor === true

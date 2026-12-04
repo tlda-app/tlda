@@ -69,8 +69,8 @@
 
 /* Nav buttons — corner hit targets so the clipped canvas remains interactive.
    These are deliberately faint: the target is 72px so it stays easy to hit, and
-   the glyph is what stays out of the way. `b8b2f3449` set the pair to 0.0375
-   resting / 0.225 on hover ("Tone down nav arrow opacity"), and `e8dd2cc6b`
+   the glyph is what stays out of the way. `90ddb7805` set the pair to 0.0375
+   resting / 0.225 on hover ("Tone down nav arrow opacity"), and `40923f404`
    raised them to 0.55/0.9 while changing camera behaviour — a tone change in a
    commit about navigation, which is what made the go-there arrow and the × read
    as prominent. Resting alpha is the load-bearing one; hover may be findable. */

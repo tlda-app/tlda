@@ -442,7 +442,7 @@ successor.
 **What happened.** At 07:23 EST the iMac's watchdog rebooted it. The memory
 compressor was at its segment limit on a 16 GB machine. Preview integration had
 been making two full copies of the 2.8 GB static site after every build
-(c573762f4 makes them APFS clones). Three things then kept testing down until
+(6c7ceb1bc makes them APFS clones). Three things then kept testing down until
 someone logged in:
 
 - FileVault holds a restart that is not an authenticated restart at the unlock
