@@ -759,6 +759,7 @@ function agyConversationsDir(home = os.homedir()) {
 const INDEX_CHUNK = 200
 const agyFileSigByLastSeen = new WeakMap()
 const agyBindingByLastSeen = new WeakMap()
+const agyPendingByLastSeen = new WeakMap()
 
 function activityBinding(agent, convId) {
   return JSON.stringify([agent.id, agent.tmux_session, agent.session_id, agent.cwd, convId])
@@ -832,6 +833,11 @@ export async function agyActivityTick(agents, deps) {
   if (!bindings) {
     bindings = new Map()
     agyBindingByLastSeen.set(lastSeen, bindings)
+  }
+  let pendingMap = lastSeen && typeof lastSeen === 'object' ? agyPendingByLastSeen.get(lastSeen) : null
+  if (!pendingMap && lastSeen && typeof lastSeen === 'object') {
+    pendingMap = new Map()
+    agyPendingByLastSeen.set(lastSeen, pendingMap)
   }
   // In records of at most INDEX_CHUNK entries and SEARCH_INDEX_RECORD_BYTES of
   // JSON; an entry larger than that goes alone.
@@ -949,6 +955,7 @@ export async function agyActivityTick(agents, deps) {
     if (bindings.has(agent.id) && bindings.get(agent.id) !== binding) {
       lastSeen.delete(agent.id)
       sigMap.delete(agent.id)
+      pendingMap?.delete(agent.id)
     }
     bindings.set(agent.id, binding)
     const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
@@ -1011,27 +1018,53 @@ export async function agyActivityTick(agents, deps) {
             CASE WHEN step_type IN (?, ?)${nativeRows} THEN step_payload END AS step_payload
           FROM steps ORDER BY idx ASC
         `).iterate(AGY_STEP_USER, AGY_STEP_ASSISTANT)
-        let lastIdx = -1, settledAll = true
+        let lastIdx = -1, settledAll = true, blockedByNonTool = false
+        const pending = new Set()
         if (!await indexRows(all, agent, convId, row => {
-          settledAll &&= agyStepIsSettled(row)
-          if (settledAll || !observeChild) lastIdx = row.idx
-          if (observeChild && settledAll && row.step_payload &&
+          if (!agyStepIsSettled(row)) {
+            settledAll = false
+            if (row.step_type === AGY_STEP_TOOL) pending.add(row.idx)
+            else blockedByNonTool = true
+            return
+          }
+          if (!blockedByNonTool || !observeChild) lastIdx = row.idx
+          if (observeChild && !blockedByNonTool && row.step_payload &&
               (row.step_type === AGY_STEP_TOOL || row.step_type === AGY_STEP_NOTICE || (parent && row.step_type === AGY_STEP_ASSISTANT))) {
             return visitNative(row, true)
           }
         })) continue
         checkCurrent()
         lastSeen.set(agent.id, lastIdx)
+        const trackedPending = [...pending].filter(idx => idx <= lastIdx)
+        if (trackedPending.length) pendingMap?.set(agent.id, new Set(trackedPending))
+        else pendingMap?.delete(agent.id)
         if (settledAll && fileSig) sigMap?.set(agent.id, fileSig)
         continue
       }
       const since = lastSeen.get(agent.id)
+      const prevPending = pendingMap?.get(agent.id)
+      const pendingList = prevPending ? [...prevPending].filter(idx => Number.isSafeInteger(idx) && idx <= since) : []
       const rows = []
+      const nextPending = new Set(pendingList)
       let inFlight = false
-      for (const row of db.prepare(
-        'SELECT idx, step_type, status, step_payload FROM steps WHERE idx > ? ORDER BY idx ASC'
-      ).iterate(since)) {
-        if (!agyStepIsSettled(row)) { inFlight = true; break }
+      const selectSql = pendingList.length
+        ? `SELECT idx, step_type, status, step_payload FROM steps WHERE idx > ? OR idx IN (${pendingList.map(() => '?').join(',')}) ORDER BY idx ASC`
+        : 'SELECT idx, step_type, status, step_payload FROM steps WHERE idx > ? ORDER BY idx ASC'
+      for (const row of db.prepare(selectSql).iterate(since, ...pendingList)) {
+        if (!agyStepIsSettled(row)) {
+          inFlight = true
+          // A background command/task tool row stays in-flight (status 2) while
+          // later turns run and settle. Track it in `pendingMap` and keep
+          // reading so it never blocks subsequent activity cards or thinking
+          // edges; an in-flight assistant/user/notice row still stops the scan
+          // so partial prose is never passed or misread as complete.
+          if (row.step_type === AGY_STEP_TOOL) {
+            nextPending.add(row.idx)
+            continue
+          }
+          break
+        }
+        nextPending.delete(row.idx)
         rows.push(row)
         const pause = checkpoint(row.step_payload?.length || 0)
         if (pause) await pause
@@ -1080,7 +1113,11 @@ export async function agyActivityTick(agents, deps) {
         if (evt.tool === 'Bash' && typeof evt.input?.command === 'string') recordCommand(agent.id, evt.input.command, evt.input.workdir ?? agent.cwd)
       }
       for (const envelope of envelopes) submitStatus(envelope)
-      lastSeen.set(agent.id, rows[rows.length - 1].idx)
+      const nextLastSeen = Math.max(since, rows[rows.length - 1].idx)
+      lastSeen.set(agent.id, nextLastSeen)
+      const trackedPending = [...nextPending].filter(idx => idx <= nextLastSeen)
+      if (trackedPending.length) pendingMap?.set(agent.id, new Set(trackedPending))
+      else pendingMap?.delete(agent.id)
       if (!inFlight && fileSig) sigMap?.set(agent.id, fileSig)
     } catch (e) {
       if (e.code === 'AGY_BINDING_CHANGED' || signal?.aborted) throw e

@@ -67,16 +67,20 @@ function lastLines(s, n) {
 // state to thread back next scan.
 //   prevState / now : used only by the goose classifier (freeze tracking)
 // Returns { thinking, compacting, approval, approvalFp, state }.
-// agy turn signals, measured against the live TUI 2026-09-16. The footer
-// carries `esc to cancel` (lowercase) while a turn is live -- working or
-// awaiting approval -- and `? for shortcuts` when idle. Thought/tool lines
-// (`▸ Thought for 2s, 290 tokens`, `● Bash(...)`) persist in the transcript,
-// so they must NOT count as thinking; only the live footer does. Approval
-// dialogs ask `Run this command?` / `Allow access to this file?` with
-// numbered options; the workspace trust dialog asks `Do you trust the
-// contents of this project?` and is NOT an approval (the injector confirms
-// it, the guard below never auto-confirms an approval).
-const AGY_LIVE_FOOTER_RE = /esc to cancel/
+// agy turn signals. While a turn is live the footer carries `esc to cancel`
+// (lowercase), or `Press up to edit queued messages` when another message is
+// queued behind the active turn (measured 2026-12-03 on live agy panes), and
+// `? for shortcuts` when idle. An active turn may also show a Braille spinner
+// (`⣽ Working...`, `⡿ Running command...`) above the composer, and a running
+// background-task bar under the composer can push the footer past 5 lines.
+// Thought/tool lines (`▸ Thought for 2s, 290 tokens`, `● Bash(...)`) persist in
+// the transcript, so they must NOT count as thinking. Approval dialogs ask
+// `Run this command?` / `Allow access to this file?` with numbered options; the
+// workspace trust dialog asks `Do you trust the contents of this project?` and
+// is NOT an approval (the injector confirms it, the guard below never
+// auto-confirms an approval).
+const AGY_LIVE_FOOTER_RE = /esc to cancel|Press up to edit queued messages/
+const AGY_LIVE_SPINNER_RE = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S/
 // agy right-justifies its model and effort onto the same terminal line as the
 // shortcuts hint, so one trimmed line carries both (measured 2026-10-30:
 // `? for shortcuts                       Gemini 4 Argon · medium`). The exact
@@ -102,8 +106,12 @@ export function classifyPane(harnessKind, rawPane, prevState = null, now = 0) {
   if (harnessKind === 'agy') {
     const tail = lastLines(pane, 12)
     const approval = AGY_APPROVAL_RE.test(tail)
+    const nonEmptyTail = tail.split('\n').map(l => l.trim()).filter(Boolean)
+    const footerTail = nonEmptyTail.slice(-4).join('\n')
+    const idleFooter = nonEmptyTail.length > 0 && AGY_IDLE_FOOTER_RE.test(nonEmptyTail.at(-1))
+    const liveSpinner = nonEmptyTail.slice(-10).some(l => AGY_LIVE_SPINNER_RE.test(l))
     return {
-      thinking: !approval && AGY_LIVE_FOOTER_RE.test(lastLines(pane, 5)),
+      thinking: !approval && !idleFooter && (AGY_LIVE_FOOTER_RE.test(footerTail) || liveSpinner),
       compacting: false,
       approval,
       approvalFp: approval ? tail.slice(-100) : null,

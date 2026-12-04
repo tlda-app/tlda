@@ -1528,3 +1528,53 @@ test('terminal CortexStepStatus values (including INVALID=4, CLEARED=5, INTERRUP
   assert.equal(emitted[2].tool, '_text')
   assert.equal(agyIdleEvidence(agent, { lastSeen, home }).held, false)
 })
+
+test('an in-flight background tool step does not block subsequent settled steps or thinking edges', async t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'agy-bg-tool-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const convId = '77a1122b-5511-4e53-b249-cd48ac42a0ff'
+  const convDir = path.join(home, '.gemini/antigravity-cli/conversations')
+  mkdirSync(convDir, { recursive: true })
+  const dbPath = path.join(convDir, `${convId}.db`)
+  const db = new Database(dbPath)
+  db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)')
+  db.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?)').run(
+    0, 14, 3, Buffer.concat([intField(1, 14), lenField(19, lenField(2, 'hi'))]),
+  )
+  db.close()
+
+  const agent = { id: 'fleet:bgtool', tmux_session: 'fleet-bgtool', session_id: convId, cwd: '/example/work', metadata: { kind: 'agy' } }
+  const lastSeen = new Map()
+  const emitted = []
+  const envelopes = []
+  const deps = {
+    home, lastSeen, isNoise: () => false, log: {},
+    bufferActivity: (_id, evts) => emitted.push(...evts),
+    submitStatus: env => envelopes.push(env),
+  }
+  await agyActivityTick([agent], deps)
+  assert.equal(lastSeen.get(agent.id), 0)
+
+  // Step 1 is a long-running background shell command (status 2 = RUNNING).
+  // Steps 2 & 3 are subsequent settled work (Read + assistant step).
+  const bgCmd = toolStepWithOutcome('run_command', { CommandLine: 'sleep 600' }, { idx: 1, status: 2, callId: 'call_bg_1', resultText: '' })
+  const laterRead = toolStepWithOutcome('read_file', { Path: '/example/b.tex' }, { idx: 2, status: 3, callId: 'call_bg_2', outcome: 'Analyzed', resultText: 'ok' })
+  const db2 = new Database(dbPath)
+  db2.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?)').run(1, bgCmd.step_type, bgCmd.status, bgCmd.step_payload)
+  db2.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?)').run(2, laterRead.step_type, laterRead.status, laterRead.step_payload)
+  db2.close()
+
+  await agyActivityTick([agent], deps)
+  assert.equal(lastSeen.get(agent.id), 2, 'cursor advances past the in-flight background tool to later settled work')
+  assert.equal(emitted.length, 1)
+  assert.equal(emitted[0].tool, 'Read')
+
+  // When the background tool later settles (status 3), the next tick picks it up without regressing lastSeen.
+  const db3 = new Database(dbPath)
+  db3.prepare('UPDATE steps SET status = 3 WHERE idx = 1').run()
+  db3.close()
+  await agyActivityTick([agent], deps)
+  assert.equal(lastSeen.get(agent.id), 2, 'lastSeen does not regress when an earlier pending tool settles')
+  assert.equal(emitted.length, 2)
+  assert.equal(emitted[1].tool, 'Bash')
+})
