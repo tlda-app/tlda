@@ -5,10 +5,18 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  analyzeSlideProgression,
   checkSlideGeometry,
+  crossSlideProgressionIssues,
+  extractWordsOnlyStripFromHtml,
+  extractWordsOnlyStripFromQmd,
   formatGeometryCheckReport,
+  formatProgressionTable,
+  formatWordsOnlyStrip,
   parseSlideFilter,
+  revealSequenceIssues,
 } from './slide-geometry-check.mjs'
+import { formatSlideCheckReport, parseSlideCheckArgs, runSlideCheck } from '../../bin/tlda-slide-check.mjs'
 
 describe('slide-geometry-check', () => {
   let tmpDir
@@ -492,5 +500,180 @@ describe('slide-geometry-check fragment reveal rules', () => {
     assert.equal(slide(4).totalFragments, 2)
     assert.equal(slide(4).issues.length, 0,
       `Slide 4 grouped reveals must pass with 0 issues, got: ${JSON.stringify(slide(4).issues)}`)
+  })
+})
+
+describe('words-only strip and per-click progression checks', () => {
+  it('extractWordsOnlyStripFromHtml preserves inline math once, strips display math/figures/tables/notes/hidden, and tracks fragment clicks and cues', async () => {
+    const html = `<!doctype html><html><body><div class="reveal"><div class="slides">
+      <section id="sec-1" class="slide level1"><h1>Part I</h1></section>
+      <section id="story" class="slide level2">
+        <h2>Core Comparison</h2>
+        <div class="hidden"><p>$$ \\newcommand{\\E}{\\operatorname{E}} $$</p></div>
+        <p>We compare <span class="katex"><span class="katex-mathml"><math>Y(1) - Y(0)</math></span><span class="katex-html">Y(1) - Y(0)</span></span> across groups. <span class="step-cue">Draw sample</span></p>
+        <div class="katex-display"><span class="katex-html">E[Y(1) - Y(0)] = 20</span></div>
+        <figure><svg viewBox="0 0 100 100"><text>Axis Label</text></svg><figcaption>Hidden from words-only</figcaption></figure>
+        <table><tr><td>Cell 1</td></tr></table>
+        <div class="fragment" data-fragment-index="0"><img src="frame2.svg" alt="Figure only click"></div>
+        <div class="fragment" data-fragment-index="1"><p>Now the difference settles at +20 points.</p></div>
+        <aside class="notes"><p>SPEAKER NOTE NEVER SHOWN</p></aside>
+      </section>
+    </div></div></body></html>`
+
+    const slides = await extractWordsOnlyStripFromHtml(html)
+    assert.equal(slides.length, 2)
+    const story = slides[1]
+    assert.equal(story.section, 'Part I')
+    assert.equal(story.heading, 'Core Comparison')
+    assert.deepEqual(story.baseLines, ['We compare Y(1) - Y(0) across groups.'])
+    assert.deepEqual(story.baseCues, ['Draw sample'])
+    assert.equal(story.clicks.length, 2)
+    assert.deepEqual(story.clicks[0].lines, [], 'figure-only fragment click has no new words')
+    assert.deepEqual(story.clicks[1].lines, ['Now the difference settles at +20 points.'])
+
+    const formatted = formatWordsOnlyStrip(slides)
+    assert.ok(!formatted.includes('SPEAKER NOTE'), 'notes stripped')
+    assert.ok(!formatted.includes('newcommand'), 'hidden macro block stripped')
+    assert.ok(!formatted.includes('Cell 1'), 'table stripped')
+    assert.ok(!formatted.includes('E[Y(1) - Y(0)] = 20'), 'display math stripped')
+    assert.ok(!formatted.includes('Y(1) - Y(0)Y(1)'), 'inline math not doubled by katex-mathml')
+    assert.match(formatted, /\[frame 1\] \(no new words\)/)
+    assert.match(formatted, /\[frame 2\] \+ Now the difference settles at \+20 points\./)
+  })
+
+  it('extractWordsOnlyStripFromQmd strips YAML, style blocks, code chunks, display math, tables, images, and notes', () => {
+    const qmd = [
+      '---',
+      'title: "Demo Deck"',
+      '---',
+      '',
+      '<style>',
+      '.foo { color: red; }',
+      '</style>',
+      '',
+      '# Section A',
+      '',
+      '## Slide One {#s1}',
+      '',
+      '```{r}',
+      'plot(1:10)',
+      '```',
+      '',
+      'We observe $Y_i = 1$ directly. [Reveal plot]{.step-cue}',
+      '',
+      '$$',
+      '\\bar{Y}_1 - \\bar{Y}_0',
+      '$$',
+      '',
+      '![alt text](plot.png)',
+      '| a | b |',
+      '|---|---|',
+      '| 1 | 2 |',
+      '',
+      '::: {.fragment}',
+      'The observed gap equals the causal effect.',
+      ':::',
+      '',
+      '::: {.notes}',
+      'PRIVATE SPEAKER NOTE',
+      ':::',
+    ].join('\n')
+
+    const slides = extractWordsOnlyStripFromQmd(qmd)
+    assert.equal(slides.length, 3)
+    const s1 = slides[2]
+    assert.equal(s1.section, 'Section A')
+    assert.equal(s1.heading, 'Slide One')
+    assert.deepEqual(s1.baseLines, ['We observe Y_i = 1 directly.'])
+    assert.deepEqual(s1.baseCues, ['Reveal plot'])
+    assert.deepEqual(s1.clicks[0].lines, ['The observed gap equals the causal effect.'])
+    const text = formatWordsOnlyStrip(slides)
+    assert.ok(!text.includes('PRIVATE SPEAKER NOTE'))
+    assert.ok(!text.includes('.foo'))
+    assert.ok(!text.includes('plot(1:10)'))
+    assert.ok(!text.includes('\\bar{Y}_1'))
+  })
+
+  it('flags silent-visual-math-swap when Δpic and Δmath change without prose or cue, and clears when prose or cue activates', () => {
+    const baseFrame = {
+      heading: 'Silent Jump',
+      slideId: 'silent-jump',
+      blocks: [{ domKey: 'p0', tag: 'p', isTitle: false, isAsideOrCaption: false, isMathOnly: false, wordsText: 'Static intro.', text: 'Static intro.', rect: { left: 20, top: 100, width: 400, height: 30 } }],
+      pictures: [{ domKey: 'img0', tag: 'img', label: '<img>', mediaSignature: 'img:a.png', layoutRect: { left: 20, top: 200, width: 600, height: 300 } }],
+      displayMath: [{ domKey: 'm0', text: 'E[Y] = 1' }],
+      stepCues: [],
+    }
+    const silentSwapFrame = {
+      ...baseFrame,
+      pictures: [{ domKey: 'img1', tag: 'img', label: '<img>', mediaSignature: 'img:b.png', layoutRect: { left: 20, top: 200, width: 600, height: 300 } }],
+      displayMath: [{ domKey: 'm1', text: 'E[Y|X] = 2' }],
+    }
+    const cuedSwapFrame = {
+      ...silentSwapFrame,
+      pictures: [{ domKey: 'img2', tag: 'img', label: '<img>', mediaSignature: 'img:c.png', layoutRect: { left: 20, top: 200, width: 600, height: 300 } }],
+      displayMath: [{ domKey: 'm2', text: 'E[Y|X,Z] = 3' }],
+      stepCues: [{ domKey: 'cue1', text: 'Condition on Z', active: true }],
+    }
+
+    const prog = analyzeSlideProgression({ slideIndex: 3, slideId: 'silent-jump' }, [baseFrame, silentSwapFrame, cuedSwapFrame])
+    assert.equal(prog.steps.length, 2)
+    assert.equal(prog.steps[0].silentVisualMathSwap, true)
+    assert.equal(prog.steps[1].silentVisualMathSwap, false)
+
+    const issues = revealSequenceIssues({ slideIndex: 3, slideId: 'silent-jump' }, [baseFrame, silentSwapFrame, cuedSwapFrame])
+    const swaps = issues.filter(i => i.rule === 'silent-visual-math-swap')
+    assert.equal(swaps.length, 1)
+    assert.equal(swaps[0].severity, 'discouraged')
+    assert.equal(swaps[0].frame, 1)
+    assert.match(formatProgressionTable([prog], issues), /silent-visual-math-swap/)
+  })
+
+  it('flags cross-slide-figure-redraw on consecutive same-slot figures and skips across H1 section breaks', () => {
+    const slot = { left: 40, top: 120, width: 900, height: 420 }
+    const mkSlide = (slideIndex, heading, headingTag, sig) => ({
+      slideIndex,
+      slideId: `s${slideIndex}`,
+      heading,
+      headingTag,
+      frames: [{
+        pictures: sig ? [{ tag: 'img', label: '<img>', mediaSignature: sig, layoutRect: slot }] : [],
+      }],
+    })
+    const slides = [
+      mkSlide(1, 'Step A', 'h2', 'img:step-a.png'),
+      mkSlide(2, 'Step B', 'h2', 'img:step-b.png'),
+      mkSlide(3, 'New Section', 'h1', null),
+      mkSlide(4, 'Step C', 'h2', 'img:step-c.png'),
+    ]
+    const issues = crossSlideProgressionIssues(slides)
+    assert.equal(issues.length, 1)
+    assert.equal(issues[0].rule, 'cross-slide-figure-redraw')
+    assert.equal(issues[0].severity, 'discouraged')
+    assert.equal(issues[0].slideIndex, 2)
+  })
+
+  it('CLI parses --words-only / --story-strip / --progression and runs fast words-only strip without browser', async () => {
+    const opts = parseSlideCheckArgs(['deck.html', '--story-strip', '--progression', '--json'])
+    assert.equal(opts.wordsOnly, true)
+    assert.equal(opts.progression, true)
+    assert.equal(opts.json, true)
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-words-only-cli-'))
+    try {
+      const htmlPath = path.join(tmp, 'mini.html')
+      fs.writeFileSync(htmlPath, `<!doctype html><html><body><div class="reveal"><div class="slides">
+        <section id="s1" class="slide level2"><h2>Hello</h2><p>First sentence.</p><p class="fragment">Second sentence.</p></section>
+      </div></div></body></html>`, 'utf8')
+      const res = await runSlideCheck({ target: htmlPath, wordsOnly: true })
+      assert.equal(res.ok, true)
+      assert.equal(res.geometry, null, 'pure --words-only skips headless browser launch')
+      assert.equal(res.wordsOnlySlides.length, 1)
+      const txt = formatSlideCheckReport(res)
+      assert.match(txt, /Slide 1: Hello/)
+      assert.match(txt, /First sentence\./)
+      assert.match(txt, /\[frame 1\] \+ Second sentence\./)
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
   })
 })

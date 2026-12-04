@@ -5,6 +5,10 @@ import { fileURLToPath } from 'node:url'
 import {
   alignHtmlSlidesToQmd,
   checkSlideGeometry,
+  extractWordsOnlyStripFromHtml,
+  extractWordsOnlyStripFromQmd,
+  formatProgressionTable,
+  formatWordsOnlyStrip,
   toRaterMeasurements,
 } from '../cli/lib/slide-geometry-check.mjs'
 import {
@@ -31,6 +35,8 @@ function printUsage(stream = process.stdout) {
       '  --grammar <json>          Path to PCFG grammar.json (default: cli/lib/slide-rater/grammar.json)',
       '  --top <N>                 Number of lowest-scoring slides/sections to rank (default: 5)',
       '  --all-issues              Also list every per-bullet discouraged rule diagnostic',
+      '  --words-only              Print slide-by-slide spoken words-only strip (alias: --story-strip)',
+      '  --progression             Print per-click (Δpic / Δmath / Δwords) table and progression diagnostics',
       '  --retrain                 Retrain grammar.json on the target .qmd deck',
       '  --json                    Emit machine-readable JSON report',
       '  -h, --help                Show this help text',
@@ -49,6 +55,8 @@ export function parseSlideCheckArgs(argv) {
     grammar: DEFAULT_GRAMMAR_PATH,
     top: 5,
     allIssues: false,
+    wordsOnly: false,
+    progression: false,
     retrain: false,
     json: false,
     help: false,
@@ -64,6 +72,10 @@ export function parseSlideCheckArgs(argv) {
       opts.retrain = true
     } else if (arg === '--all-issues') {
       opts.allIssues = true
+    } else if (arg === '--words-only' || arg === '--story-strip') {
+      opts.wordsOnly = true
+    } else if (arg === '--progression') {
+      opts.progression = true
     } else if (arg === '--top') {
       opts.top = Number(argv[++i] ?? 5)
     } else if (arg.startsWith('--top=')) {
@@ -124,6 +136,51 @@ export async function runSlideCheck(rawOptions = {}) {
   const qmdTarget = opts.qmd || (isQmdTarget(opts.target) ? opts.target : null)
   const htmlTarget = opts.html || (!isQmdTarget(opts.target) ? opts.target : null)
 
+  // Fast pure-DOM / pure-QMD path when only --words-only / --story-strip is
+  // requested on a local file (no Chromium launch needed).
+  const fastWordsOnly =
+    Boolean(opts.wordsOnly) &&
+    !opts.progression &&
+    !opts.retrain &&
+    !opts.allIssues &&
+    (!htmlTarget || !isUrl(htmlTarget))
+  if (fastWordsOnly) {
+    let wordsOnlySlides
+    if (htmlTarget) {
+      const absHtml = path.resolve(htmlTarget)
+      const html = fs.readFileSync(absHtml, 'utf8')
+      wordsOnlySlides = await extractWordsOnlyStripFromHtml(html, { slides: opts.slide })
+    } else {
+      const absQmd = path.resolve(qmdTarget)
+      const qmd = fs.readFileSync(absQmd, 'utf8')
+      wordsOnlySlides = extractWordsOnlyStripFromQmd(qmd, { slides: opts.slide })
+    }
+    return {
+      ok: true,
+      observedAt: new Date().toISOString(),
+      target: opts.target || qmdTarget || htmlTarget,
+      qmdTarget: qmdTarget ? path.resolve(qmdTarget) : null,
+      htmlTarget: htmlTarget ? path.resolve(htmlTarget) : null,
+      top: opts.top ?? 5,
+      allIssues: false,
+      wordsOnly: true,
+      progression: false,
+      wordsOnlySlides,
+      progressionSlides: null,
+      summary: {
+        totalIssues: 0,
+        forbiddenCount: 0,
+        discouragedCount: 0,
+        meanLogProbPerBullet: null,
+        nLibrarySkipped: 0,
+      },
+      retrain: null,
+      pcfg: null,
+      geometry: null,
+      issues: [],
+    }
+  }
+
   let retrainResult = null
   if (opts.retrain) {
     if (!qmdTarget) {
@@ -172,10 +229,29 @@ export async function runSlideCheck(rawOptions = {}) {
         htmlToQmdMap && htmlToQmdMap.has(issue.slideIndex)
           ? htmlToQmdMap.get(issue.slideIndex)
           : issue.slideIndex
-      const updatedMessage =
+      let updatedMessage =
         alignedSlideIndex !== issue.slideIndex
           ? issue.message.replace(/^Slide \d+/, `Slide ${alignedSlideIndex}`)
           : issue.message
+      if (
+        htmlToQmdMap &&
+        issue.rule === 'cross-slide-figure-redraw' &&
+        issue.details?.fromSlideIndex != null &&
+        issue.details?.toSlideIndex != null
+      ) {
+        const alignedFrom = htmlToQmdMap.has(issue.details.fromSlideIndex)
+          ? htmlToQmdMap.get(issue.details.fromSlideIndex)
+          : issue.details.fromSlideIndex
+        const alignedTo = htmlToQmdMap.has(issue.details.toSlideIndex)
+          ? htmlToQmdMap.get(issue.details.toSlideIndex)
+          : issue.details.toSlideIndex
+        if (alignedFrom !== issue.details.fromSlideIndex || alignedTo !== issue.details.toSlideIndex) {
+          updatedMessage = updatedMessage.replace(
+            new RegExp(`consecutive slides ${issue.details.fromSlideIndex} (\\([^)]*\\)) → ${issue.details.toSlideIndex} (\\([^)]*\\))`),
+            `consecutive slides ${alignedFrom} $1 → ${alignedTo} $2`,
+          )
+        }
+      }
       geometryRuleKeys.add(`${alignedSlideIndex}::${issue.rule}`)
       combinedIssues.push({
         source: 'geometry',
@@ -209,6 +285,16 @@ export async function runSlideCheck(rawOptions = {}) {
   const forbiddenCount = combinedIssues.filter(i => i.severity === 'forbidden').length
   const discouragedCount = combinedIssues.filter(i => i.severity === 'discouraged').length
 
+  const wordsOnlySlides = opts.wordsOnly
+    ? (geometryResult?.wordsOnly
+        || (htmlTarget && !isUrl(htmlTarget)
+          ? await extractWordsOnlyStripFromHtml(fs.readFileSync(path.resolve(htmlTarget), 'utf8'), { slides: opts.slide })
+          : qmdTarget
+            ? extractWordsOnlyStripFromQmd(fs.readFileSync(path.resolve(qmdTarget), 'utf8'), { slides: opts.slide })
+            : null))
+    : null
+  const progressionSlides = geometryResult?.progression || null
+
   return {
     ok: forbiddenCount === 0,
     observedAt: new Date().toISOString(),
@@ -217,6 +303,10 @@ export async function runSlideCheck(rawOptions = {}) {
     htmlTarget: htmlTarget ? (isUrl(htmlTarget) ? htmlTarget : path.resolve(htmlTarget)) : null,
     top: opts.top ?? 5,
     allIssues: Boolean(opts.allIssues),
+    wordsOnly: Boolean(opts.wordsOnly),
+    progression: Boolean(opts.progression),
+    wordsOnlySlides,
+    progressionSlides,
     summary: {
       totalIssues: combinedIssues.length,
       forbiddenCount,
@@ -264,6 +354,11 @@ export function heavyBodyWrapIssue(geometryResult, issues) {
 export function formatSlideCheckReport(result, options = {}) {
   const topN = Number(options.top ?? result.top) || 5
   const showAllIssues = Boolean(options.allIssues ?? result.allIssues)
+  const showWordsOnly = Boolean(options.wordsOnly ?? result.wordsOnly)
+  const showProgression = Boolean(options.progression ?? result.progression)
+  if (showWordsOnly && !showProgression && !result.geometry && !result.pcfg && Array.isArray(result.wordsOnlySlides)) {
+    return formatWordsOnlyStrip(result.wordsOnlySlides)
+  }
   const lines = [
     `tlda-slide-check: ${result.ok ? 'PASS' : 'FAIL'} (${result.summary.forbiddenCount} forbidden${result.summary.meanLogProbPerBullet != null ? `, mean logprob/unit: ${result.summary.meanLogProbPerBullet}` : ''})`,
     `Observed at: ${result.observedAt}`,
@@ -303,6 +398,22 @@ export function formatSlideCheckReport(result, options = {}) {
           : ''
       lines.push(`- ${issue.message}${inlineWrap}`)
     }
+  }
+
+  const progressionIssues = (result.issues || []).filter(
+    i => i.rule === 'silent-visual-math-swap' || i.rule === 'cross-slide-figure-redraw',
+  )
+  if (showProgression && Array.isArray(result.progressionSlides)) {
+    lines.push('', formatProgressionTable(result.progressionSlides, result.issues))
+  } else if (progressionIssues.length > 0 && !showAllIssues && result.pcfg) {
+    lines.push('', 'Progression diagnostics:')
+    for (const issue of progressionIssues) {
+      lines.push(`- ${issue.message}`)
+    }
+  }
+
+  if (showWordsOnly && Array.isArray(result.wordsOnlySlides)) {
+    lines.push('', formatWordsOnlyStrip(result.wordsOnlySlides))
   }
 
   if (result.pcfg) {
