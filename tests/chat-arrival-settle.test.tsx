@@ -80,6 +80,7 @@ async function mountList({ rowCount = 50 } = {}) {
   // observer watches the scroller, card hooks watch card innards). Delivered
   // with an entry per resized row, as the browser delivers them.
   const rowObserverCbs = new Set()
+  const scrollerObserverCbs = new Set()
   Object.assign(globalThis, {
     window: dom.window,
     document: dom.window.document,
@@ -90,7 +91,10 @@ async function mountList({ rowCount = 50 } = {}) {
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     ResizeObserver: class {
       constructor(cb) { this._cb = cb }
-      observe(el) { if (el?.hasAttribute?.('data-chat-item-key')) rowObserverCbs.add(this._cb) }
+      observe(el) {
+        if (el?.hasAttribute?.('data-chat-item-key')) rowObserverCbs.add(this._cb)
+        else if (el?.classList?.contains?.('fleet-chat-log-anchored')) scrollerObserverCbs.add(this._cb)
+      }
       unobserve() {}
       disconnect() {}
     },
@@ -111,6 +115,15 @@ async function mountList({ rowCount = 50 } = {}) {
     timer.unref?.()
     return timer
   })
+  const RealBroadcastChannel = globalThis.BroadcastChannel
+  if (RealBroadcastChannel) {
+    globalThis.BroadcastChannel = class extends RealBroadcastChannel {
+      constructor(name) {
+        super(name)
+        this.unref?.()
+      }
+    }
+  }
 
   let items = Array.from({ length: rowCount }, (_, i) => ({ key: `m${i}` }))
   const indexOf = (key) => items.findIndex(item => item.key === key)
@@ -125,9 +138,18 @@ async function mountList({ rowCount = 50 } = {}) {
       return { x: 0, y: 0, top: 0, left: 0, bottom: h, right: 400, width: 400, height: h, toJSON: () => ({}) }
     },
   })
+  let viewportH = VIEWPORT_H
   Object.defineProperty(dom.window.HTMLElement.prototype, 'clientHeight', {
     configurable: true,
-    get() { return this.classList?.contains('fleet-chat-log-anchored') ? VIEWPORT_H : 0 },
+    get() { return this.classList?.contains('fleet-chat-log-anchored') ? viewportH : 0 },
+  })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get() {
+      if (!this.classList?.contains('fleet-chat-log-anchored')) return 0
+      const sensor = this.querySelector?.('.fleet-chat-scroll-sensor')
+      return Number.parseFloat(sensor?.style?.height || '0') || 0
+    },
   })
   Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetHeight', {
     configurable: true,
@@ -221,6 +243,31 @@ async function mountList({ rowCount = 50 } = {}) {
       await sleep(10)
     })
   }
+  // Simulate viewport growing taller (e.g. multi-line composer shrinking back to
+  // one line on send): browser synchronously clamps scrollTop to the smaller
+  // `scrollHeight - clientHeight` and fires `scroll` BEFORE ResizeObserver.
+  const growViewport = async (deltaPx) => {
+    viewportH += deltaPx
+    await act(async () => {
+      const el = scroller()
+      const nativeMax = Math.max(0, el.scrollHeight - el.clientHeight)
+      if (el.scrollTop > nativeMax) {
+        el.scrollTop = nativeMax
+        el.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
+      }
+    })
+    await act(async () => {
+      const el = scroller()
+      for (const cb of scrollerObserverCbs) {
+        cb([{
+          target: el,
+          contentRect: { height: viewportH },
+          contentBoxSize: [{ blockSize: viewportH }],
+          borderBoxSize: [{ blockSize: viewportH }],
+        }])
+      }
+    })
+  }
   const quiet = async (ms) => {
     await act(async () => {
       if (ms >= SETTLE_MS) {
@@ -235,7 +282,7 @@ async function mountList({ rowCount = 50 } = {}) {
     await act(async () => root.unmount())
     dom.window.close()
   }
-  return { listRef, transitions, readModelTop, scrollBy, appendRow, setItems, resizeRowAndFlush, quiet, unmount }
+  return { listRef, transitions, readModelTop, scrollBy, appendRow, setItems, resizeRowAndFlush, growViewport, quiet, unmount }
 }
 
 test('an arrival inside the follow-off settle window holds position', async () => {
@@ -407,6 +454,30 @@ test('a shrink-commit while following keeps the bottom on the bottom', async () 
     await list.appendRow('m52-next')
     assert.ok(list.readModelTop() > afterStatus, 'the next arrival advances down the true tail')
     assert.equal(list.listRef.current.isAtTail(), true, 're-pinned at the tail')
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('browser scrollTop clamp when the viewport grows (composer shrink on send) never disengages follow', async () => {
+  // When the sensor ends right at the tail (`sensorTop + viewportHeight`), any
+  // increase in the scroller's clientHeight (e.g. a multi-line composer
+  // shrinking back to 1 line after sending a message) drops `scrollHeight -
+  // clientHeight` before ResizeObserver runs. The browser clamps scrollTop and
+  // fires a scroll event with a negative delta. That clamp is not an upward
+  // user scroll: auto-follow must stay engaged and subsequent arrivals must
+  // still pin to the bottom.
+  const list = await mountList()
+  try {
+    assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
+    await list.growViewport(60)
+    await list.quiet(SETTLE_MS)
+    assert.deepEqual(list.transitions.map(t => t.following), [], 'clamped scrollTop did not arm or commit follow-off')
+    assert.equal(list.listRef.current.isAtTail(), true, 'stays pinned to the tail after viewport growth')
+    const afterGrow = list.readModelTop()
+    await list.appendRow('m50-reply')
+    assert.ok(list.readModelTop() > afterGrow, 'next arrival still auto-scrolls to the bottom')
+    assert.equal(list.listRef.current.isAtTail(), true, 'reply lands at the tail')
   } finally {
     await list.unmount()
   }

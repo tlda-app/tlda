@@ -4170,9 +4170,26 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // away from the tail, because the tail branch below pins to
     // geometry.total - viewportHeight and never reads this delta. That is why
     // it looked correct at the bottom for hours.
-    const delta = nextSensorTop - sensorTopRef.current
+    const prevSensorTop = sensorTopRef.current
+    const delta = nextSensorTop - prevSensorTop
     sensorTopRef.current = nextSensorTop
     if (Math.abs(delta) > 0.5) {
+      // When the scroller grows taller (e.g. composer shrinks back to one line
+      // after sending a multi-line message, or a panel is resized taller) while
+      // the sensor ends at the tail, the browser synchronously clamps scrollTop
+      // to the smaller `scrollHeight - clientHeight` and fires a scroll event
+      // before ResizeObserver runs. That negative delta is layout clamping, not
+      // an upward user gesture: absorb it into the slice transform without
+      // arming departure or moving the model.
+      if (delta < -0.5 && el.scrollHeight > 0) {
+        const nativeMax = Math.max(0, el.scrollHeight - el.clientHeight)
+        if (nativeMax < prevSensorTop - 0.5 && Math.abs(rawSensorTop - nativeMax) <= 1.5) {
+          sensorMaxRef.current = nativeMax
+          syncSlice()
+          if (nextSensorTop < ANCHORED_SENSOR_EDGE || nextSensorTop > ANCHORED_SENSOR_HEIGHT - ANCHORED_SENSOR_EDGE) recenterSensor(el)
+          return
+        }
+      }
       const previousTop = modelTopRef.current
       const nextTop = clampTop(previousTop + delta)
       // Native scroll movement is his hand (wheel, trackpad, touch, and the
