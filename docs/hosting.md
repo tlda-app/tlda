@@ -47,9 +47,9 @@ a usable URL for another machine.
 ### Tailscale boundary
 
 The preferred private setup is a tailnet. Run the application open inside that
-private network with `TLDA_NO_AUTH=1`; the tailnet is the authentication
-boundary. `tailscale serve` can put the local server behind the machine's valid
-`.ts.net` HTTPS name.
+private network with `tokenGating` left off in `server.yaml` (its default); the
+tailnet is the authentication boundary. `tailscale serve` can put the local
+server behind the machine's valid `.ts.net` HTTPS name.
 
 ### Invite a collaborator
 
