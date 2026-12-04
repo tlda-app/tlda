@@ -94,12 +94,32 @@ export function renderPublishedShell(source, config, { destinations = null } = {
 }
 
 /**
- * The staged pages a `page-info.json` in the tree declares as solutions, as
- * staging-relative paths. Those are the only homework pages that may carry a
- * solution block; their serving is gated by the classroom.
+ * The course's own record of handouts it publishes with their solutions in:
+ * `publish-allow-solutions.txt` at the root of the published site. The course
+ * workflow gate reads it with `publish_guard.read_allowlist`, and this keeps
+ * that grammar exactly: one path per line, anything after `#` ignored, blank
+ * lines skipped. Its paths are relative to the gate's site directory,
+ * `static/`, so each names exactly one staged page under `static/`.
+ */
+async function allowlistedSolutionPages(staging) {
+  let text
+  try { text = await readFile(join(staging, 'publish-allow-solutions.txt'), 'utf8') } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
+  }
+  return text.split(/\r\n|\r|\n/)
+    .map(line => line.split('#', 1)[0].trim())
+    .filter(Boolean)
+    .map(entry => `static/${entry}`)
+}
+
+/**
+ * The staged pages that may carry a solution block, as staging-relative paths:
+ * those a `page-info.json` in the tree declares as solutions, whose serving is
+ * gated by the classroom, and those the course's solutions allowlist names.
  */
 export async function declaredSolutionPages(staging) {
-  const declared = new Set()
+  const declared = new Set(await allowlistedSolutionPages(staging))
   async function walk(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name)

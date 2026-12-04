@@ -47,3 +47,44 @@ test('declared solution pages, chapters that show their solutions and the setup 
     await assert.rejects(patch(staging), error => !/solution block/.test(error.message))
   } finally { rmSync(staging, { recursive: true, force: true }) }
 })
+
+// Skip's ruling of 2026-09-19 keeps certain older handouts published with
+// their solutions, recorded in the course's `publish-allow-solutions.txt`.
+// Its paths are relative to `static/`, as the course's own gate reads them.
+const ALLOWLIST = [
+  '# Published chapters allowed to carry worked solutions.',
+  '',
+  'book/homework/homework-markov-chebyshev.html   # older homework',
+  '',
+].join('\n')
+
+test('an allowlisted handout may carry its solutions', async () => {
+  const staging = stage({
+    'publish-allow-solutions.txt': ALLOWLIST,
+    'static/book/homework/homework-markov-chebyshev.html': `<html><body>${SOLUTION}</body></html>`,
+  })
+  try {
+    await assert.rejects(patch(staging), error => !/solution block/.test(error.message))
+  } finally { rmSync(staging, { recursive: true, force: true }) }
+})
+
+test('a handout the allowlist does not name is still refused', async () => {
+  const staging = stage({
+    'publish-allow-solutions.txt': ALLOWLIST,
+    'static/book/homework/homework-markov-chebyshev.html': `<html><body>${SOLUTION}</body></html>`,
+    'static/book/homework/homework-comparing-estimators.html': `<html><body>${SOLUTION}</body></html>`,
+  })
+  try {
+    await assert.rejects(patch(staging), /static\/book\/homework\/homework-comparing-estimators\.html: the homework handout contains a solution block/)
+  } finally { rmSync(staging, { recursive: true, force: true }) }
+})
+
+test('an allowlist entry names the page under static/ and no other', async () => {
+  const staging = stage({
+    'publish-allow-solutions.txt': ALLOWLIST,
+    'book/homework/homework-markov-chebyshev.html': `<html><body>${SOLUTION}</body></html>`,
+  })
+  try {
+    await assert.rejects(patch(staging), /^Error: book\/homework\/homework-markov-chebyshev\.html: the homework handout contains a solution block/)
+  } finally { rmSync(staging, { recursive: true, force: true }) }
+})
