@@ -19,18 +19,24 @@ const failed = channel('http2.client.stream.error')
 function fixture(t, options = {}) {
   const calls = [], logs = [], sessions = []
   let time = 0
-  const recovery = observeDaemonHttp2({ servers: [origin], now: () => time, log: { warn: line => logs.push(line) } })
+  const recovery = observeDaemonHttp2({ servers: [origin], now: () => time, log: { warn: line => logs.push(line) }, ...(options.forceDestroyMs !== undefined ? { forceDestroyMs: options.forceDestroyMs } : {}) })
   t.after(() => recovery.close())
 
   function newSession() {
     const session = new EventEmitter()
-    Object.assign(session, { originSet: [origin], closed: false, destroyed: false, closeCalls: 0 })
+    Object.assign(session, { originSet: [origin], closed: false, destroyed: false, closeCalls: 0, destroyCalls: 0 })
     session.close = callback => {
       session.once('close', callback)
       session.closeCalls++
       session.closed = true
       // Destruction and the session close event are asynchronous in Node.
       setImmediate(() => { session.destroyed = true; session.emit('close') })
+    }
+    session.destroy = () => {
+      session.destroyCalls++
+      session.closed = true
+      session.destroyed = true
+      session.emit('close')
     }
     sessions.push(session)
     return session
@@ -231,4 +237,19 @@ test('an explicit default TLS port and DNS case name the same configured origin'
   const session = f.newSession()
   f.reset(f.stream(session, origin, 'DAEMON.EXAMPLE.INVALID:443'))
   assert.equal(session.closeCalls, 1)
+})
+
+test('a wedged sibling stream that never closes cannot pin a poisoned HTTP/2 session past forceDestroyMs', async t => {
+  const f = fixture(t, { forceDestroyMs: 25 })
+  const stuckSession = f.newSession()
+  // Stream never emits close (simulates a stalled upload or unconsumed body).
+  f.stream(stuckSession)
+  f.reset(f.stream(stuckSession))
+  assert.equal(stuckSession.closeCalls, 0)
+  assert.equal(stuckSession.destroyCalls, 0)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(stuckSession.destroyCalls, 1)
+  assert.equal(stuckSession.destroyed, true)
+  assert.match(f.logs[0], /Destroying wedged HTTP\/2 session/)
+  assert.equal((await loadMetadata(f)).projects.length, 1)
 })

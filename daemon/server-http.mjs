@@ -7,17 +7,55 @@ import { setTimeout as delay } from 'node:timers/promises'
 const created = channel('http2.client.stream.created')
 const failed = channel('http2.client.stream.error')
 const RETIRE_INTERVAL_MS = 30_000
+const FORCE_DESTROY_DELAY_MS = 15_000
 
-export function observeDaemonHttp2({ servers, log, now = () => performance.now() }) {
+export function observeDaemonHttp2({ servers, log, now = () => performance.now(), forceDestroyMs = FORCE_DESTROY_DELAY_MS }) {
   const allowed = new Set(servers.map(server => new URL(server).origin))
   const nextRetirement = new Map()
   const streams = new WeakMap()
   const sessions = new WeakMap()
   const errors = new WeakMap()
+  const activeTimers = new Set()
   let stopped = false
+
+  function clearForceDestroyTimer(state) {
+    if (!state.forceDestroyTimer) return
+    clearTimeout(state.forceDestroyTimer)
+    activeTimers.delete(state.forceDestroyTimer)
+    state.forceDestroyTimer = null
+  }
+
+  function armForceDestroyTimer(state) {
+    if (state.forceDestroyTimer || !state.active || stopped || forceDestroyMs <= 0) return
+    const timer = setTimeout(() => {
+      activeTimers.delete(timer)
+      state.forceDestroyTimer = null
+      if (!state.retiring || state.shared || stopped || state.session.closed || state.session.destroyed) return
+      const peers = state.session.originSet
+      const timestamp = now()
+      if (peers?.length !== 1 || peers[0] !== state.origin || timestamp < (nextRetirement.get(state.origin) ?? 0)) {
+        state.retiring = false
+        return
+      }
+      nextRetirement.set(state.origin, timestamp + RETIRE_INTERVAL_MS)
+      try {
+        const err = new Error('Retiring wedged HTTP/2 session for ' + state.origin + ' after NGHTTP2_ENHANCE_YOUR_CALM')
+        state.session.destroy(err)
+        state.retired = true
+        log.warn(`Destroying wedged HTTP/2 session for ${state.origin} after NGHTTP2_ENHANCE_YOUR_CALM (${state.active} active stream(s) still open after ${forceDestroyMs}ms)`)
+      } catch (error) {
+        state.retiring = false
+        log.warn('Could not destroy wedged HTTP/2 session for ' + state.origin + ': ' + error.message)
+      }
+    }, forceDestroyMs)
+    timer.unref?.()
+    state.forceDestroyTimer = timer
+    activeTimers.add(timer)
+  }
 
   function retireWhenIdle(state) {
     if (!state.retiring || state.shared || state.active || stopped || state.session.closed || state.session.destroyed) return
+    clearForceDestroyTimer(state)
     const peers = state.session.originSet
     const timestamp = now()
     if (peers?.length !== 1 || peers[0] !== state.origin || timestamp < (nextRetirement.get(state.origin) ?? 0)) {
@@ -40,7 +78,7 @@ export function observeDaemonHttp2({ servers, log, now = () => performance.now()
     if (peers?.length !== 1 || !allowed.has(peers[0])) return
     let state = sessions.get(session)
     if (!state) {
-      state = { session, origin: peers[0], active: 0, retiring: false, retired: false, shared: false }
+      state = { session, origin: peers[0], active: 0, retiring: false, retired: false, shared: false, forceDestroyTimer: null }
       sessions.set(session, state)
     }
     // A shared proxy can carry other authorities. Raw headers can also lack
@@ -50,6 +88,7 @@ export function observeDaemonHttp2({ servers, log, now = () => performance.now()
       ? 'https://' + authority.toLowerCase().replace(/:443$/, '') : null
     if (namedOrigin !== state.origin) {
       state.shared = true
+      clearForceDestroyTimer(state)
       return
     }
     streams.set(stream, state)
@@ -69,6 +108,9 @@ export function observeDaemonHttp2({ servers, log, now = () => performance.now()
       state.retiring = true
     }
     retireWhenIdle(state)
+    if (state.retiring && state.active > 0 && !state.session.closed && !state.session.destroyed) {
+      armForceDestroyTimer(state)
+    }
   }
 
   function resetState(error) {
@@ -89,6 +131,8 @@ export function observeDaemonHttp2({ servers, log, now = () => performance.now()
     },
     close() {
       stopped = true
+      for (const timer of activeTimers) clearTimeout(timer)
+      activeTimers.clear()
       created.unsubscribe(onCreated)
       failed.unsubscribe(onFailed)
     },
