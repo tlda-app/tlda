@@ -30,12 +30,18 @@ test('the member that placed each family is found from both pre-grouped and root
   assert.equal(familyPlacementLeads(shown, parents, true).get('fleet:lean')?.id, 'fleet:lean-sub-sub')
 })
 
-test('the placed parent shows the subagent time starred, and says whose it is', () => {
+test('the placed parent shows the subagent time starred outside the aligned text, and says whose it is', async () => {
   const cell = placedActivityCell('27m', minutes(1), 'lean-sub')
-  assert.equal(cell?.text, '1m*')
+  assert.equal(cell?.text, '1m')
+  assert.equal(cell?.starred, true)
   assert.match(cell?.title || '', /^Placed here by lean-sub, active 1m; this agent itself 27m$/)
   // Same displayed time: nothing to mark.
   assert.equal(placedActivityCell('1m', minutes(1), 'lean-sub'), null)
+  const { readFileSync } = await import('node:fs')
+  const row = readFileSync(new URL('../src/shapes/FleetAgentDirectoryRow.tsx', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../src/shapes/fleet-chat.css', import.meta.url), 'utf8')
+  assert.match(row, /\{row\.agoStarred && <span className="fleet-agents-seen-star" aria-hidden="true">\*<\/span>\}/)
+  assert.match(css, /\.fleet-agents-shape \.fleet-agents-seen-star\s*\{[\s\S]*?display:\s*inline-block;[\s\S]*?width:\s*0;[\s\S]*?overflow:\s*visible;/)
 })
 
 // Read from the component's source, as agents-panel-held-order does: the panel's

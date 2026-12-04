@@ -299,7 +299,7 @@ const FleetAgentListItem = memo(function FleetAgentListItem({
   const row = useMemo(() => {
     const base = toFleetAgentDirectoryRow(agent, { spawnModels })
     const placed = placedByTs ? placedActivityCell(base.ago, placedByTs, placedByName || '') : null
-    return placed ? { ...base, ago: placed.text, agoTitle: placed.title } : base
+    return placed ? { ...base, ago: placed.text, agoStarred: placed.starred, agoTitle: placed.title } : base
   }, [agent, capability, spawnModels, clock, placedByTs, placedByName])
   const taskText = tasks[0]?.title || tasks[0]?.description || ''
   const cycle = useCallback(() => onCycle(agent.id, expanded, childCount, childrenFolded), [onCycle, agent.id, expanded, childCount, childrenFolded])

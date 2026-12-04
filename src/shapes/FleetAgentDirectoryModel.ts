@@ -626,6 +626,7 @@ export type FleetAgentDirectoryRowModel = {
   agent: any
   /** Set when the Active cell shows another agent's time (placedActivityCell). */
   agoTitle?: string
+  agoStarred?: boolean
   id: string
   exactName: string
   displayName: string
@@ -894,11 +895,12 @@ export function familyPlacementLeads(
  * starred, with a title saying whose activity it is. Null when the times read
  * the same, so a tie shows nothing extra.
  */
-export function placedActivityCell(ownAgo: string, leadTs: number, leadName: string): { text: string, title: string } | null {
+export function placedActivityCell(ownAgo: string, leadTs: number, leadName: string): { text: string, starred: true, title: string } | null {
   const leadAgo = formatFleetAgentRelativeTime(leadTs)
   if (!leadAgo || leadAgo === ownAgo) return null
   return {
-    text: `${leadAgo}*`,
+    text: leadAgo,
+    starred: true,
     title: `Placed here by ${leadName}, active ${leadAgo}${ownAgo ? `; this agent itself ${ownAgo}` : ''}`,
   }
 }

@@ -3072,6 +3072,18 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   white-space: nowrap;
 }
 
+/* Hang the subagent-placement star out of the right-aligned time box so
+   starred times ("now*") keep their text flush with unstarred rows ("now"). */
+.fleet-agents-shape .fleet-agents-seen-star {
+  display: inline-block;
+  width: 0;
+  overflow: visible;
+  text-align: left;
+  position: relative;
+  left: 1px;
+  pointer-events: none;
+}
+
 .fleet-agents-shape .fleet-agents-col-ctx {
   width: 30px;
   flex-shrink: 0;
