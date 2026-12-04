@@ -42,19 +42,21 @@ Start by explaining the setup in plain language:
 Then ask these three questions (one or two at a time, gently):
 
 1. **Where should the tlda web frontend live?**
-   - **Option A (simplest, recommended):** Served directly from the Fly server
-     over Tailscale (`https://<name>.<tailnet>.ts.net/`). No separate website or
-     hosting account needed; works on any laptop, phone, or iPad signed into
-     their Tailscale account.
-   - **Option B (separate frontend host):** If they already have their own
-     website or static host (for example, their own GitHub Pages, Netlify, or
-     domain — especially if they have a tldraw license key bound to that
-     domain), ask for that frontend URL so you configure the viewer and server
-     for it.
-   - *Note on tldraw license:* If they have a
-     [tldraw license key](https://tldraw.dev/get-a-license/plans) for their
-     chosen hostname, collect it later as `TLDA_TLDRAW_LICENSE_KEY`. (Not
-     required just to get the server up and verify everything.)
+   - **Option A (simplest, no separate website):** Served directly from the Fly
+     server over Tailscale (`https://<name>.<tailnet>.ts.net/`). Works on any
+     device signed into their Tailscale account; without a tldraw license key
+     for their `.ts.net` hostname, tldraw shows its unlicensed banner.
+   - **Option B (separate static relay frontend — e.g. a shared GitHub Pages
+     `/tlda/` host carrying a domain-bound tldraw license key):** Ask for the
+     frontend URL (for example `https://<their-or-shared-host>/tlda/`). You will
+     set `TLDA_FRONTEND_URL` on the Fly box so its CORS and Private Network
+     Access headers accept that origin, and the user will open
+     `<frontend-url>?server=https://<name>.<tailnet>.ts.net` in their browser
+     (clicking **Allow** once on Chrome's *Local Network Access* prompt).
+   - *Note on tldraw license:* Under Option B, the license key belongs to the
+     frontend domain (nothing extra needed on Fly). Under Option A, if they have
+     a [tldraw license key](https://tldraw.dev/get-a-license/plans) for their
+     `.ts.net` hostname, collect it later as `TLDA_TLDRAW_LICENSE_KEY`.
 
 2. **Which paper do they want to connect first?**
    - An **Overleaf** project (you will walk them through getting its Git URL
@@ -119,7 +121,10 @@ Keep zero `[http_service]` / `[[services]]` blocks. Then run:
 fly apps create <your-app-name>
 fly volumes create tlda_data --app <your-app-name> --region <region> --size 10
 fly secrets set --app <your-app-name> TS_AUTHKEY="<their-ts-authkey>"
-# Optional, if they provided a tldraw license key:
+# If using Option B (a separate static relay frontend), allow its origin for
+# cross-origin CORS + Chrome Private Network Access preflight:
+# fly secrets set --app <your-app-name> TLDA_FRONTEND_URL="https://<frontend-host>/tlda/"
+# Or under Option A, if they provided a tldraw license key for their .ts.net host:
 # fly secrets set --app <your-app-name> TLDA_TLDRAW_LICENSE_KEY="<key>"
 fly deploy --config fly.toml
 ```
@@ -136,9 +141,13 @@ Verify Stage 1 before moving on:
 
    Confirm `"ok":true`, `"broker":"up"`, and the Fly machine appears under
    `"machines"`.
-3. Ask the user to open their `.ts.net` URL (or their chosen separate frontend
-   host from Stage 0, built against that `.ts.net` backend URL) in their browser
-   and confirm the tlda index page loads.
+3. Ask the user to open tlda in their browser and confirm the index page loads:
+   - Under **Option A:** open `https://<TS_HOSTNAME>.<tailnet>.ts.net/`.
+   - Under **Option B:** open
+     `<TLDA_FRONTEND_URL>?server=https://<TS_HOSTNAME>.<tailnet>.ts.net` (the
+     relay saves their server URL in browser storage so subsequent links work
+     automatically; in Chrome, click **Allow** on the one-time *Local Network
+     Access* prompt so the static page can reach their Tailscale IP).
 
 ---
 
@@ -211,10 +220,12 @@ fly ssh console --app <your-app-name> -C \
 
 Have the user open the authorization URL it prints, sign in to their Claude
 account, and complete the login. Then restart the Fly machine so `unified-server`
-loads the updated `server.yaml`:
+loads the updated `server.yaml` (list machines first to pick the exact machine
+ID):
 
 ```bash
-fly machine restart --app <your-app-name>
+fly machine list --app <your-app-name>
+fly machine restart <machine-id> --app <your-app-name>
 ```
 
 ### 3c. Configure the Claude.ai cloud environment
@@ -280,5 +291,6 @@ it to check or restart their Fly server:
 fly status --app <your-app-name>
 fly logs --app <your-app-name> --no-tail
 fly ssh console --app <your-app-name> -C "curl -fsS http://127.0.0.1:5176/api/health"
-fly machine restart --app <your-app-name>
+fly machine list --app <your-app-name>
+fly machine restart <machine-id> --app <your-app-name>
 ```

@@ -180,6 +180,10 @@ TLDA_ENV=loopback node "$APP_DIR/bin/fleet-daemon.mjs" >> "$TLDA_CONFIG_DIR/flee
 DAEMON_PID=$!
 
 echo "[selfhost] ready — open $PUBLIC_ORIGIN/ from any device on your tailnet"
+if [ -n "${TLDA_FRONTEND_URL:-}" ]; then
+  FRONTEND_BASE="${TLDA_FRONTEND_URL%/}/"
+  echo "[selfhost] relay frontend URL: ${FRONTEND_BASE}?server=${PUBLIC_ORIGIN}"
+fi
 wait "$SERVER_PID"
 STATUS=$?
 cleanup

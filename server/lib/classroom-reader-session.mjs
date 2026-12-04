@@ -75,7 +75,7 @@ export function classroomReaderCors(bases) {
       }
     }
     res.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS')
-    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tlda-student-token')
+    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tlda-student-token, x-filename')
     const cookieAuth = cookieValue(req, EMBEDDED_CLASSROOM_COOKIE) || cookieValue(req, 'tlda_classroom_token')
     const explicitAuth = req.headers.authorization || req.headers['x-tlda-student-token'] || req.query?.classroomToken
     if (origins.length && cookieAuth && !explicitAuth && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)

@@ -351,10 +351,14 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
   }
 
   // --- CORS ---
+  // Preserve origin-specific CORS / credentials / PNA headers already set by
+  // classroomReaderCors; only fill in a wildcard fallback when absent.
   router.use((req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*')
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, DELETE')
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-filename')
+    if (!res.getHeader('Access-Control-Allow-Origin')) {
+      res.setHeader('Access-Control-Allow-Origin', '*')
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, DELETE')
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-filename')
+    }
     if (req.method === 'OPTIONS') { res.sendStatus(204); return }
     next()
   })
@@ -562,10 +566,10 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
   //
   // It previously said "Called by the daemon when it detects an agent's process
   // is gone." Nothing in the daemon calls this route, and death is never
-  // inferred from an absent process — Skip, 2026-08-19 03:27 EDT: "An agent
-  // should never be marked dead. Unless someone explicitly fucking requests
-  // that." The comment described the one behaviour this endpoint must not have,
-  // so an audit that read comments would report a defect that is not there.
+  // inferred from an absent process — an agent is marked dead only on an
+  // explicit request. The old comment described the one behaviour this endpoint
+  // must not have, so an audit that read comments would report a defect that is
+  // not there.
   router.post('/api/agents/:id/mark-dead', async (req, res) => {
     if (!fleetStore) { res.status(503).json({ error: 'Fleet store not available' }); return }
     try {
@@ -1320,9 +1324,9 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
           return
         }
 
-        const token = rememberShareTargetMarkdown(lines.join('\n'))
+        const shareKey = rememberShareTargetMarkdown(lines.join('\n'))
         settled = true
-        res.redirect(303, `/?shareTarget=${encodeURIComponent(token)}`)
+        res.redirect(303, `/?shareTarget=${encodeURIComponent(shareKey)}`)
       } catch (e) { fail(500, e.message) }
     })
   })

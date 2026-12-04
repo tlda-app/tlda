@@ -224,8 +224,9 @@ for the full protocol):
    If you also want `cloud_launch` from inside tlda, create a Claude.ai launch
    routine using the cloud environment in step 3, set its bearer token as a Fly
    secret (`fly secrets set --app <your-app-name> TLDA_LAUNCH_TOKEN="..."`), and
-   uncomment the `launch:` block above. Then restart the machine
-   (`fly machine restart --app <your-app-name>`).
+   uncomment the `launch:` block above. Then list the machine ID and restart
+   the machine (`fly machine list --app <your-app-name>`, then
+   `fly machine restart <machine-id> --app <your-app-name>`).
 
 3. **Configure a Claude.ai cloud environment** (attached to this repository or
    your paper repository) with:
@@ -262,7 +263,8 @@ restart it directly without needing tlda itself to be up:
 fly status --app <your-app-name>
 fly logs --app <your-app-name> --no-tail
 fly ssh console --app <your-app-name> -C "curl -fsS http://127.0.0.1:5176/api/health"
-fly machine restart --app <your-app-name>
+fly machine list --app <your-app-name>
+fly machine restart <machine-id> --app <your-app-name>
 ```
 
 ## The message broker

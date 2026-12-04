@@ -15,12 +15,23 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseDocument } from 'yaml'
 
+export function normalizeFrontendBaseUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  const url = new URL(raw.trim())
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new Error(`TLDA_FRONTEND_URL must be an HTTPS base URL without credentials, query, or fragment (got ${raw})`)
+  }
+  if (!url.pathname.endsWith('/')) url.pathname += '/'
+  return url.href
+}
+
 export function configureSelfhostDaemonYaml({
   configDir,
   publicOrigin,
   port = 5176,
   machineId = 'tlda-fly',
   licenseKey = null,
+  frontendUrl = null,
   brokerPort = null,
   brokerWsPort = null,
 }) {
@@ -47,12 +58,27 @@ export function configureSelfhostDaemonYaml({
 
   writeFileSync(daemonPath, doc.toString(), 'utf8')
 
-  if (brokerPort && brokerWsPort) {
+  const normalizedFrontend = normalizeFrontendBaseUrl(frontendUrl)
+  if (normalizedFrontend || (brokerPort && brokerWsPort)) {
     const serverPath = join(configDir, 'server.yaml')
     const sdoc = parseDocument(readFileSync(serverPath, 'utf8'))
-    sdoc.setIn(['broker', 'url'], `nats://127.0.0.1:${brokerPort}`)
-    sdoc.setIn(['broker', 'clientWebsocketUrl'], `ws://127.0.0.1:${brokerWsPort}`)
+    if (normalizedFrontend) {
+      const existing = sdoc.get('classroomReaderUrls')
+      const list = Array.isArray(existing?.toJSON?.())
+        ? existing.toJSON()
+        : Array.isArray(existing) ? existing : []
+      if (!list.includes(normalizedFrontend)) {
+        sdoc.set('classroomReaderUrls', [...list, normalizedFrontend])
+      }
+    }
+    if (brokerPort && brokerWsPort) {
+      sdoc.setIn(['broker', 'url'], `nats://127.0.0.1:${brokerPort}`)
+      sdoc.setIn(['broker', 'clientWebsocketUrl'], `ws://127.0.0.1:${brokerWsPort}`)
+    }
     writeFileSync(serverPath, sdoc.toString(), 'utf8')
+  }
+
+  if (brokerPort && brokerWsPort) {
     const confPath = join(configDir, 'broker', 'nats-server.conf')
     let conf = readFileSync(confPath, 'utf8')
     conf = conf.replace(/^(listen:\s*127\.0\.0\.1:)\d+/m, `$1${brokerPort}`)
@@ -64,6 +90,7 @@ export function configureSelfhostDaemonYaml({
     daemonPath,
     publicOrigin: normalizedOrigin,
     loopbackOrigin,
+    frontendUrl: normalizedFrontend,
     machineId: String(machineId),
   }
 }
@@ -82,8 +109,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     licenseKey: Object.prototype.hasOwnProperty.call(process.env, 'TLDA_TLDRAW_LICENSE_KEY')
       ? process.env.TLDA_TLDRAW_LICENSE_KEY
       : null,
+    frontendUrl: process.env.TLDA_FRONTEND_URL || null,
     brokerPort: process.env.TLDA_BROKER_PORT ? Number(process.env.TLDA_BROKER_PORT) : null,
     brokerWsPort: process.env.TLDA_BROKER_WS_PORT ? Number(process.env.TLDA_BROKER_WS_PORT) : null,
   })
-  console.log(`[selfhost] configured ${result.daemonPath} (public=${result.publicOrigin}, loopback=${result.loopbackOrigin})`)
+  const extra = result.frontendUrl ? `, frontend=${result.frontendUrl}` : ''
+  console.log(`[selfhost] configured ${result.daemonPath} (public=${result.publicOrigin}, loopback=${result.loopbackOrigin}${extra})`)
 }

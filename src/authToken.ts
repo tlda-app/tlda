@@ -8,9 +8,10 @@
  * on same-origin requests, so no other viewer code needs changes.
  */
 
-import { DATABASE_HTTP } from './activeConfig.ts'
+import { ACTIVE_CONFIG, DATABASE_HTTP, STORE_HTTP } from './activeConfig.ts'
 import { readClassroomToken } from './classroom/classroomToken'
 import { isPrivateTransportUrl, privateCredentials } from './classroom/privateTransport'
+import { rewriteRelayFetchUrl } from './relayConfig'
 
 let _token: string | null = null
 
@@ -47,9 +48,20 @@ export function initToken() {
   const originalFetch = window.fetch
   window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
     // Inject auth for same-origin AND the active config's database/store servers.
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
+    let targetInput: RequestInfo | URL = input
+    let url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
+    const rewritten = rewriteRelayFetchUrl(url, {
+      allowServerParam: ACTIVE_CONFIG.allowServerParam,
+      pageOrigin: window.location.origin,
+      databaseHttp: DATABASE_HTTP,
+      storeHttp: STORE_HTTP,
+    })
+    if (rewritten) {
+      url = rewritten
+      targetInput = input instanceof Request ? new Request(rewritten, input) : rewritten
+    }
     if (isPrivateTransportUrl(url)) {
-      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+      const headers = new Headers(init?.headers ?? (targetInput instanceof Request ? targetInput.headers : undefined))
       if (_token && !headers.has('Authorization')) {
         headers.set('Authorization', `Bearer ${_token}`)
       }
@@ -57,11 +69,11 @@ export function initToken() {
         const classroomToken = readClassroomToken()
         if (classroomToken) headers.set('x-tlda-student-token', classroomToken)
       }
-      return originalFetch.call(window, input, { ...init,
-        credentials: init?.credentials ?? (input instanceof Request ? input.credentials : privateCredentials(url)), headers })
+      return originalFetch.call(window, targetInput, { ...init,
+        credentials: init?.credentials ?? (targetInput instanceof Request ? targetInput.credentials : privateCredentials(url)), headers })
     }
 
-    return originalFetch.call(window, input, init)
+    return originalFetch.call(window, targetInput, init)
   }
 }
 
