@@ -29,12 +29,75 @@ function flagValue(args, short, long) {
   return null
 }
 
+const API_VALUE_FLAGS = new Set([
+  '-X', '--method', '-H', '--header', '-f', '--raw-field', '-F', '--field',
+  '-q', '--jq', '-t', '--template', '--input', '--cache', '-p', '--preview',
+  '--hostname', '-R', '--repo',
+])
+
+// `gh repo <subcommand>` value-taking flags, scoped per subcommand because
+// flags like `--source` take a path on `create`/`sync` and are boolean on `list`.
+const REPO_SUBCOMMAND_VALUE_FLAGS = {
+  archive: new Set(),
+  clone: new Set(),
+  create: new Set([
+    '-d', '--description', '-g', '--gitignore', '-h', '--homepage',
+    '-l', '--license', '-p', '--template', '-r', '--remote', '-s', '--source', '-t', '--team',
+  ]),
+  delete: new Set(),
+  edit: new Set([
+    '-d', '--description', '-h', '--homepage', '--default-branch',
+    '--add-topic', '--remove-topic', '--visibility',
+  ]),
+  fork: new Set(['--fork-name', '--org', '--remote-name']),
+  list: new Set([
+    '-L', '--limit', '-l', '--language', '--topic', '--visibility',
+    '--json', '-q', '--jq', '-t', '--template',
+  ]),
+  'set-default': new Set(),
+  sync: new Set(['-b', '--branch', '-s', '--source']),
+  unarchive: new Set(),
+  view: new Set(['-b', '--branch', '-q', '--jq', '-t', '--template', '--json']),
+}
+
+function firstPositional(tokens, valueFlags, { afterDoubleDash = true } = {}) {
+  for (let i = 0; i < tokens.length; i++) {
+    const arg = tokens[i]
+    if (arg === '--') return afterDoubleDash ? (tokens[i + 1] ?? null) : null
+    if (arg.startsWith('-')) {
+      if (!arg.includes('=') && valueFlags.has(arg)) i++
+      continue
+    }
+    return arg
+  }
+  return null
+}
+
 function apiOwner(args) {
   const at = args.indexOf('api')
   if (at < 0) return null
-  const endpoint = args.slice(at + 1).find(arg => !arg.startsWith('-'))
+  const endpoint = firstPositional(args.slice(at + 1), API_VALUE_FLAGS)
   const match = String(endpoint || '').match(/^\/?(?:repos|orgs|users)\/([^/{}?]+)/)
   return match ? match[1] : null
+}
+
+function repoSubcommandOwner(args) {
+  const at = args.indexOf('repo')
+  if (at < 0) return null
+  const sub = args[at + 1]
+  if (!sub || !Object.hasOwn(REPO_SUBCOMMAND_VALUE_FLAGS, sub)) return null
+  const rest = args.slice(at + 2)
+  const flags = REPO_SUBCOMMAND_VALUE_FLAGS[sub]
+  if (sub === 'fork') {
+    const org = flagValue(rest, null, '--org')
+    if (org) return githubOwner(org)
+  }
+  const target = firstPositional(rest, flags, { afterDoubleDash: sub !== 'clone' })
+  if (!target) return null
+  if (sub === 'list') return target.includes('/') ? null : githubOwner(target)
+  // Bare repo names (e.g. `gh repo create my-repo`) carry no owner.
+  if (!/[/:]/.test(target)) return null
+  return repoOwner(target)
 }
 
 // The remote gh itself would pick: one marked by `gh repo set-default`, else
@@ -65,7 +128,7 @@ function remoteOwner(cwd, run) {
 export function commandOwner(args, { env = process.env, cwd = process.cwd(), run = spawnSync } = {}) {
   const explicit = flagValue(args, '-R', '--repo') ?? env.GH_REPO
   if (explicit) return repoOwner(explicit)
-  return apiOwner(args) || remoteOwner(cwd, run)
+  return apiOwner(args) || repoSubcommandOwner(args) || remoteOwner(cwd, run)
 }
 
 // The first gh on PATH that is not this shim, by file identity, so a symlink

@@ -198,18 +198,28 @@ test('inside a fence the gh shim hands the real gh an App token for a mapped own
   assert.match(result.stderr, /owner tlda-app has no agent GitHub App/)
 })
 
-test('gh shim resolves the owner from --repo, GH_REPO, an api path, then the remotes gh would pick', () => {
+test('gh shim resolves the owner from --repo, GH_REPO, an api path, repo subcommand args, then the remotes gh would pick', () => {
   const noGit = () => ({ status: 1, stdout: '' })
   assert.equal(commandOwner(['pr', 'list', '-R', 'tlda-sandbox/tlda'], { env: {}, run: noGit }), 'tlda-sandbox')
   assert.equal(commandOwner(['pr', 'list', '--repo=https://github.com/tlda-labs/x'], { env: {}, run: noGit }), 'tlda-labs')
   assert.equal(commandOwner(['issue', 'list'], { env: { GH_REPO: 'github.com/davidahirshberg/x' }, run: noGit }), 'davidahirshberg')
   assert.equal(commandOwner(['api', '/repos/tlda-labs/x/pulls'], { env: {}, run: noGit }), 'tlda-labs')
+  assert.equal(commandOwner(['api', '-X', 'POST', '/orgs/tlda-sandbox/repos', '-f', 'name=lean-library'], { env: {}, run: noGit }), 'tlda-sandbox')
   const remotes = (lines, resolved = '') => (_cmd, args) => ({
     status: 0, stdout: args.includes('^remote\\..*\\.url$') ? lines.join('\n') : resolved,
   })
   const urls = ['remote.fork.url https://github.com/davidahirshberg/tlda.git', 'remote.origin.url git@github.com:tlda-sandbox/tlda.git']
   assert.equal(commandOwner(['pr', 'list'], { env: {}, run: remotes(urls) }), 'tlda-sandbox')
   assert.equal(commandOwner(['pr', 'list'], { env: {}, run: remotes(urls, 'remote.fork.gh-resolved base') }), 'davidahirshberg')
+  // Positional OWNER/REPO on `gh repo <subcommand>` overrides the cwd git remote.
+  const davidCwd = remotes(['remote.origin.url https://github.com/davidahirshberg/other.git'])
+  assert.equal(commandOwner(['repo', 'create', 'tlda-sandbox/lean-library', '--private'], { env: {}, run: davidCwd }), 'tlda-sandbox')
+  assert.equal(commandOwner(['repo', 'create', '--private', '-d', 'a/b', '--source', '../foo', 'tlda-sandbox/lean-library'], { env: {}, run: davidCwd }), 'tlda-sandbox')
+  assert.equal(commandOwner(['repo', 'create', 'lean-library', '--private'], { env: {}, run: davidCwd }), 'davidahirshberg')
+  assert.equal(commandOwner(['repo', 'view', 'tlda-sandbox/lean-library', '--json', 'url'], { env: {}, run: davidCwd }), 'tlda-sandbox')
+  assert.equal(commandOwner(['repo', 'clone', 'tlda-sandbox/lean-library', '--', '--depth', '1'], { env: {}, run: davidCwd }), 'tlda-sandbox')
+  assert.equal(commandOwner(['repo', 'list', '--source', 'tlda-sandbox'], { env: {}, run: davidCwd }), 'tlda-sandbox')
+  assert.equal(commandOwner(['repo', 'fork', 'someone/repo', '--org', 'tlda-sandbox'], { env: {}, run: davidCwd }), 'tlda-sandbox')
   assert.equal(commandOwner(['--version'], { env: {}, run: noGit }), null)
 })
 
