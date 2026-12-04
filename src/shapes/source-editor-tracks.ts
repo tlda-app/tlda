@@ -82,15 +82,10 @@ function pivot(view: EditorView, effect: StateEffect<unknown>, bar?: HTMLElement
     const y = el.getBoundingClientRect().top
     return y >= rect.top && y < rect.bottom
   })
-  const from = visible?.dataset.trackFrom
-  const top = visible?.getBoundingClientRect().top
-  view.dispatch({ effects: [effect, view.scrollSnapshot()], selection, annotations: foldLayoutChange.of(true) })
-  if (from !== undefined && top !== undefined) {
-    view.requestMeasure({
-      read: () => view.contentDOM.querySelector<HTMLElement>(`.cm-track-seam[data-track-from="${from}"]`)?.getBoundingClientRect().top,
-      write: (after) => { if (after !== undefined) view.scrollDOM.scrollTop += after - top },
-    })
-  }
+  const scroll = visible
+    ? EditorView.scrollIntoView(Number(visible.dataset.trackAnchor), { y: 'start', yMargin: visible.getBoundingClientRect().top - rect.top })
+    : view.scrollSnapshot()
+  view.dispatch({ effects: [effect, scroll], selection, annotations: foldLayoutChange.of(true) })
 }
 
 export function chooseTrackFocus(view: EditorView, focus: TrackFocus) {
@@ -109,7 +104,9 @@ class TrackSeam extends WidgetType {
   override toDOM(view: EditorView) {
     const bar = document.createElement('div')
     bar.className = 'cm-track-seam'
-    bar.dataset.trackFrom = String(this.sides[0].block.from)
+    // The inner fence stays inside this divider in every combination of folds.
+    const first = this.sides[0].block
+    bar.dataset.trackAnchor = String(this.sides.length === 2 ? first.to - 1 : first.from + 1)
     for (const { block, open } of this.sides) {
       const button = document.createElement('button')
       button.type = 'button'
