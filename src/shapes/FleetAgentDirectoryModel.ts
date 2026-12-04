@@ -408,26 +408,16 @@ function prepareParentLookup(
   }
 }
 
-function rawParentReferenceForAgent(agent: any, lookup: PreparedParentLookup): string | null {
+function rawParentReferenceForAgent(agent: any, _lookup: PreparedParentLookup): string | null {
   if (!agent?.id || isHumanPrincipalAgent(agent) || isPersistentBotAgent(agent)) return null
   const meta = agent.metadata && typeof agent.metadata === 'object' ? agent.metadata : {}
-  const nativeOrUnroutedParent = agent.parent_agent_id
-    && (agent.route_present !== true || meta.native_subagent === true)
-    ? String(agent.parent_agent_id).trim()
-    : ''
-  // Only real subagent ownership or active task delegation nests a row under a
-  // parent. Independent routed agents minted/spawned by another agent stand on
-  // their own instead of getting folded and hidden inside their minter when
-  // they hibernate.
+  // Folding is strictly for harness subagents (no independent daemon route, or
+  // explicitly marked native_subagent). Independent minted/delegated agents
+  // always stand at the top level on their own.
+  if (agent.route_present === true && meta.native_subagent !== true) return null
   const candidates = [
-    nativeOrUnroutedParent,
+    agent.parent_agent_id,
     meta.parent_agent_id,
-    meta.delegated_by,
-    meta.owner_id,
-    meta.ownerId,
-    meta.retiredNoticeOwner?.id,
-    agent.delegated_by,
-    lookup.delegatedParentByAgentId.get(agent.id),
   ]
   for (const candidate of candidates) {
     const ref = String(candidate || '').trim()

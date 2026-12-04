@@ -63,21 +63,33 @@ const parentAgent = {
   id: 'fleet:parent-1',
   friendly_name: 'chief-alpha',
   human: false,
+  route_present: true,
   runtime_status: { kind: 'ai', status: 'awake' },
 }
 const childAgent = {
   id: 'fleet:child-1',
   friendly_name: 'worker-beta',
   human: false,
+  route_present: true,
+  runtime_status: { kind: 'ai', status: 'awake' },
+}
+const subagent = {
+  id: 'fleet:sub-1',
+  friendly_name: 'chief-alpha:Verifier',
+  parent_agent_id: 'fleet:parent-1',
+  human: false,
+  route_present: false,
+  metadata: { native_subagent: true },
   runtime_status: { kind: 'ai', status: 'awake' },
 }
 const tasks = [{ id: 'task-1', assignee: 'fleet:child-1', delegated_by: 'chief-alpha', status: 'in_progress' }]
-equal(displayParentAgentId(childAgent, [parentAgent, childAgent], { tasks }), 'fleet:parent-1', 'delegated child resolves parent id')
-const ordered = orderFleetAgentsByParent([childAgent, parentAgent], { tasks })
-equal(ordered[0].id, 'fleet:parent-1', 'parent ordered before delegated child')
-equal(ordered[1].id, 'fleet:child-1', 'delegated child ordered immediately after parent')
-const folded = projectFleetAgentDirectoryFolding(ordered, {}, { tasks })
-equal(folded.childCounts.get('fleet:parent-1'), 1, 'parent childCount includes delegated child')
+equal(displayParentAgentId(childAgent, [parentAgent, childAgent], { tasks }), null, 'delegated task does not fold an independent agent under delegator')
+equal(displayParentAgentId(subagent, [parentAgent, subagent]), 'fleet:parent-1', 'harness subagent resolves parent id')
+const ordered = orderFleetAgentsByParent([subagent, parentAgent])
+equal(ordered[0].id, 'fleet:parent-1', 'parent ordered before harness subagent')
+equal(ordered[1].id, 'fleet:sub-1', 'harness subagent ordered immediately after parent')
+const folded = projectFleetAgentDirectoryFolding(ordered, {})
+equal(folded.childCounts.get('fleet:parent-1'), 1, 'parent childCount includes harness subagent')
 
 // 8-hex parent IDs do not truncate to 4-hex prefix
 const live548d = { id: 'fleet:548d9999', friendly_name: 'live-548d', human: false, runtime_status: { kind: 'ai', status: 'awake' } }
@@ -193,7 +205,7 @@ test('catalog model ordering uses configured groups and levels for live and hibe
 
 test('explicit non-time sorts keep children in column order; Active retains family grouping', () => {
   const parent = { ...parentAgent, friendly_name: 'Zulu', _ts: 100, _band: '2m', _bandEnteredAt: 100 }
-  const child = { ...childAgent, friendly_name: 'Alpha', parent_agent_id: parent.id, _ts: 300, _band: 'now', _bandEnteredAt: 300 }
+  const child = { ...subagent, friendly_name: 'Alpha', parent_agent_id: parent.id, _ts: 300, _band: 'now', _bandEnteredAt: 300 }
   const other = { id: 'fleet:other', friendly_name: 'Middle', _ts: 200, _band: '1m', _bandEnteredAt: 200 }
   const input = [parent, child, other]
   const keys: AgentPanelSortKeys = {
