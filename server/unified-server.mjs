@@ -168,7 +168,7 @@ import { createCloudSessionReader, createCloudSessionStateReader } from './lib/c
 import { createCloudLaunchWatch } from './lib/cloud-launch-watch.mjs'
 import { createCloudLaunch } from './lib/cloud-launch.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
-import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-completion-delivery.mjs'
+import { hostedCompletionOwner, needsLocalAttachmentCopy, ownMailboxCompletionOwner } from './lib/hosted-completion-delivery.mjs'
 import { readerFetchRefRecord } from './lib/reader-fetch-ref.mjs'
 import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
@@ -11154,7 +11154,8 @@ async function dispatchFleetWsMessage(ws, msg) {
     const subscriptionDeliveriesAll = []
     // Resolve subscriptions per recipient — tap labels are matched against this `to`.
     const deliveryResolveStartedAtMs = performance.now()
-    const eventSubscriptionMatches = await fleetStore.resolveSubscriptionDeliveries?.(from, recipients.length === 1 ? recipients[0] : recipients, 'chat', filterAst, { selfCompletionOwner: completionOwner }) || []
+    const selfCompletionOwner = completionOwner || ownMailboxCompletionOwner({ from, recipients, metadata })
+    const eventSubscriptionMatches = await fleetStore.resolveSubscriptionDeliveries?.(from, recipients.length === 1 ? recipients[0] : recipients, 'chat', filterAst, { selfCompletionOwner }) || []
     controlPlaneTraces.append({
       trace_id: traceId,
       component: 'server',
