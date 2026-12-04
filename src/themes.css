@@ -826,3 +826,25 @@ body.power-light-mode .fleet-search-autocomplete { color: #eeeeee; }
 body.mono-light-mode .fleet-search-autocomplete { color: #c7c7c7; }
 body.blue-light-mode .fleet-search-autocomplete { color: #b5c6d2; }
 body.lilac-light-mode .fleet-search-autocomplete { color: #a6a1af; }
+
+/* Native PDFs rendered via pdftocairo -svg emit explicit rgb(0%, 0%, 0%) ink
+   and rgb(100%, 100%, 100%) figure/panel fills rather than inheriting fill.
+   Map those exact black/white Cairo values to the dark theme's ink and canvas
+   so equations, rules, and plots stay legible in dark themes while preserving
+   coloured links and data series. */
+html[data-theme="dark"] .svg-page-content svg [fill="rgb(0%, 0%, 0%)"],
+html[data-theme="dark"] .svg-page-content svg [fill="rgb(0%,0%,0%)"] {
+  fill: var(--text-bright);
+}
+html[data-theme="dark"] .svg-page-content svg [stroke="rgb(0%, 0%, 0%)"],
+html[data-theme="dark"] .svg-page-content svg [stroke="rgb(0%,0%,0%)"] {
+  stroke: var(--text-bright);
+}
+html[data-theme="dark"] .svg-page-content svg [fill="rgb(100%, 100%, 100%)"],
+html[data-theme="dark"] .svg-page-content svg [fill="rgb(100%,100%,100%)"] {
+  fill: var(--tlda-canvas-background, #1a2024);
+}
+html[data-theme="dark"] .svg-page-content svg [stroke="rgb(100%, 100%, 100%)"],
+html[data-theme="dark"] .svg-page-content svg [stroke="rgb(100%,100%,100%)"] {
+  stroke: var(--tlda-canvas-background, #1a2024);
+}
