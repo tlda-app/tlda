@@ -767,7 +767,6 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
 }
 .fleet-chat-shape .fleet-filter-choices .fleet-agents-unread-dot,
 .fleet-chat-shape .fleet-filter-choices .fleet-agents-kill-btn,
-.fleet-chat-shape .fleet-filter-choices .fleet-agents-col-ctx,
 .fleet-chat-shape .fleet-filter-choices .fleet-agents-col-model,
 .fleet-chat-shape .fleet-filter-choices .fleet-agents-col-task,
 .fleet-chat-shape .fleet-filter-choices .fleet-agents-col-labels {
@@ -2535,7 +2534,6 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
    he reported. One tone per element. */
 .fleet-agents-shape .fleet-agents-header .fleet-agents-col-name,
 .fleet-agents-shape .fleet-agents-header .fleet-agents-col-seen,
-.fleet-agents-shape .fleet-agents-header .fleet-agents-col-ctx,
 .fleet-agents-shape .fleet-agents-header .fleet-agents-col-task,
 .fleet-agents-shape .fleet-agents-header .fleet-agents-col-model,
 .fleet-agents-shape .fleet-agents-header .fleet-agents-col-labels {
@@ -2545,7 +2543,7 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 /* The column headers are the table's sort controls: buttons that look like
    the header text they replace, so the header reads the same at rest. */
 /* :where() keeps this reset below the column classes, so the right-aligned
-   Model, Active and Ctx headers stay over their right-aligned cells. */
+   Model and Active headers stay over their right-aligned cells. */
 :where(.fleet-agents-shape .fleet-agents-header) .fleet-agents-sort-header {
   background: none;
   border: none;
@@ -2749,7 +2747,6 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
    text, the tone `.chat-ts` is read at. */
 .fleet-agents-shape .fleet-agents-row.dimmed .fleet-agents-col-name,
 .fleet-agents-shape .fleet-agents-row.dimmed .fleet-agents-col-seen,
-.fleet-agents-shape .fleet-agents-row.dimmed .fleet-agents-col-ctx,
 .fleet-agents-shape .fleet-agents-row.dimmed .fleet-agents-col-task,
 .fleet-agents-shape .fleet-agents-row.dimmed .fleet-agents-col-model,
 .fleet-agents-shape .fleet-agents-row.dimmed .fleet-agents-col-labels {
@@ -3084,15 +3081,6 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   pointer-events: none;
 }
 
-.fleet-agents-shape .fleet-agents-col-ctx {
-  width: 30px;
-  flex-shrink: 0;
-  text-align: right;
-  font-size: calc(var(--fleet-base-font, 11px) * 0.818182);
-  opacity: var(--fleet-agents-content-rest);
-  margin-right: 6px;
-}
-
 /* --- Draggable pills in table --- */
 
 .fleet-agents-shape .fleet-agents-pill,
@@ -3134,7 +3122,6 @@ body.phone-mode .fleet-chat-log,
 body.phone-mode .fleet-inbox-list,
 body.phone-mode .fleet-agents-col-name,
 body.phone-mode .fleet-agents-col-task,
-body.phone-mode .fleet-agents-col-ctx,
 body.phone-mode .fleet-agents-col-labels,
 body.phone-mode .fleet-agents-body .fleet-agents-pill,
 body.phone-mode .fleet-agents-body .fleet-agents-label-chip {
@@ -3214,13 +3201,11 @@ body.phone-mode .fleet-agents-shape .fleet-agents-col-name {
   min-width: 132px;
   font-size: var(--fleet-base-font, 16px);
 }
-body.phone-mode .fleet-agents-shape .fleet-agents-col-ctx,
 body.phone-mode .fleet-agents-shape .fleet-agents-col-task {
   display: none;
 }
 body.phone-mode .fleet-agents-shape .fleet-agents-col-task,
-body.phone-mode .fleet-agents-shape .fleet-agents-col-seen,
-body.phone-mode .fleet-agents-shape .fleet-agents-col-ctx {
+body.phone-mode .fleet-agents-shape .fleet-agents-col-seen {
   font-size: calc(var(--fleet-base-font, 16px) - 1px);
 }
 body.phone-mode .fleet-agents-shape .fleet-agents-label-chip {

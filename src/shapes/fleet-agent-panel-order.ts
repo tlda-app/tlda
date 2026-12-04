@@ -1,8 +1,8 @@
 /** A sortable column of the agents table: the header that sorts by it names it. */
-export type AgentPanelSort = 'active' | 'name' | 'model' | 'ctx' | 'task' | 'project'
+export type AgentPanelSort = 'active' | 'name' | 'model' | 'task' | 'project'
 export type AgentPanelView = { sort: AgentPanelSort; asc: boolean }
 
-const SORTS: readonly AgentPanelSort[] = ['active', 'name', 'model', 'ctx', 'task', 'project']
+const SORTS: readonly AgentPanelSort[] = ['active', 'name', 'model', 'task', 'project']
 
 /** The direction a column sorts in on its first click: names read A→Z, quantities biggest first. */
 export function firstClickAscending(sort: AgentPanelSort): boolean {
@@ -35,7 +35,6 @@ export function agentPanelSortDescription(view: Pick<AgentPanelView, 'sort' | 'a
     case 'name': return `Agent · ${view.asc ? 'A–Z' : 'Z–A'}`
     case 'model': return `Model · catalog ${view.asc ? 'first–last' : 'last–first'} (group, then level; unknown last)`
     case 'project': return `Label · ${view.asc ? 'A–Z' : 'Z–A'}`
-    case 'ctx': return `Context · ${view.asc ? 'lowest' : 'highest'} first`
     case 'task': return `Task · ${view.asc ? 'hibernating' : 'awake'} first, then title`
     default: return `Active · ${view.asc ? 'oldest' : 'newest'} first`
   }
@@ -60,7 +59,6 @@ export type AgentPanelSortKeys = {
   model: (agent: any) => string
   /** Configured catalog group and level, not an inferred price or capability tier. */
   modelCatalog?: (agent: any) => { group: string; level: number } | null
-  ctx: (agent: any) => number | null | undefined
   /** 0 an awake agent's task, 1 a hibernating agent's task, null no task. */
   task: (agent: any) => { rank: number; text: string } | null
   project: (agent: any) => string
@@ -91,11 +89,6 @@ export function agentPanelColumnOrder(a: any, b: any, view: Pick<AgentPanelView,
         || text(keys.model)
     }
     case 'project': return text(keys.project)
-    case 'ctx': {
-      const x = keys.ctx(a)
-      const y = keys.ctx(b)
-      return emptyLast(x == null, y == null) || (x != null && y != null ? dir * (x - y) : 0) || byName()
-    }
     case 'task': {
       const x = keys.task(a)
       const y = keys.task(b)

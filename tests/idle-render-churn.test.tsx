@@ -26,7 +26,7 @@ test('an agent row re-renders only when its own inputs change', async () => {
   const task = { id: 't1' }
   const onCycle = () => {}
   const startDrag = () => {}
-  const base = { agent: { id: 'fleet:a' }, capability: null, spawnModels: {}, tasks: [task], contextPct: 40, expanded: false, childCount: 0, childrenFolded: false, knownProjects: [], clock: 1, onCycle, startDrag }
+  const base = { agent: { id: 'fleet:a' }, capability: null, spawnModels: {}, tasks: [task], expanded: false, childCount: 0, childrenFolded: false, knownProjects: [], clock: 1, onCycle, startDrag }
   assert.equal(sameListItemProps(base, { ...base, tasks: [task] }), true, 'a fresh task array of the same tasks is the same')
   assert.equal(sameListItemProps(base, { ...base, agent: { id: 'fleet:a' } }), false, 'a new agent object is a change')
   assert.equal(sameListItemProps(base, { ...base, clock: 2 }), false, 'the row clock ticking is a change')
@@ -53,7 +53,7 @@ test("a daemon going down re-renders its agents' rows at once, showing the outag
   const agent = { id: 'fleet:a', friendly_name: 'a', route_daemon_key: 'mini:testing', last_seen: new Date().toISOString(), metadata: { activityHealth: { state: 'ok', boundary: 'watch-attached', ts: new Date().toISOString() } } }
   // Everything but the daemon entry is the same, as it is across a daemon flip.
   const same = { spawnModels: {}, tasks: [], knownProjects: [] as string[] }
-  const props = (capability: unknown) => ({ agent, capability, ...same, contextPct: undefined, expanded: false, childCount: 0, childrenFolded: false, clock: 1, onCycle: null, startDrag: null })
+  const props = (capability: unknown) => ({ agent, capability, ...same, expanded: false, childCount: 0, childrenFolded: false, clock: 1, onCycle: null, startDrag: null })
   assert.equal(sameListItemProps(props(null), props(null)), true, 'control: with the same entry the row is skipped')
   applyDaemonCapabilities({ snapshot: true, entries: { 'mini:testing': { terminalInputAllowed: true, transport: { state: 'ok', boundary: 'transport-connected', ts: new Date().toISOString() } } } })
   const up = daemonCapabilityFor(agent)

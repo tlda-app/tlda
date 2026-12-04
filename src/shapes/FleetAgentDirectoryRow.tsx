@@ -267,7 +267,6 @@ export function FleetAgentDirectoryRow({
   taskTitle = '',
   tasks = [],
   unreadCount = 0,
-  contextPct,
   expanded = false,
   isChild = false,
   childCount = 0,
@@ -288,7 +287,6 @@ export function FleetAgentDirectoryRow({
   taskTitle?: string
   tasks?: readonly FleetAgentDirectoryTask[]
   unreadCount?: number
-  contextPct?: number
   expanded?: boolean
   isChild?: boolean
   childCount?: number
@@ -478,9 +476,6 @@ export function FleetAgentDirectoryRow({
         <span className="fleet-agents-col-seen fleet-directory-scroll-cell" title={row.agoTitle}>
           {row.ago}
           {row.agoStarred && <span className="fleet-agents-seen-star" aria-hidden="true">*</span>}
-        </span>
-        <span className="fleet-agents-col-ctx">
-          {contextPct != null ? `${contextPct}%` : ''}
         </span>
         <span className="fleet-agents-col-task" title={taskTitle}>
           {row.dimmed && <span className="fleet-agents-health">{row.agent?.dead ? 'dead' : row.human ? 'away' : 'hibernating'} </span>}

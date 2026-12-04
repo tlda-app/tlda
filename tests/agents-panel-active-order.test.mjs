@@ -26,7 +26,7 @@ function panelOrder() {
   const start = source.indexOf('const sortedAgents = useMemo(() => {')
   const end = source.indexOf('\n  }, [directoryContext, view', start)
   assert.ok(start > 0 && end > start, 'the panel computes its sorted rows in one memo')
-  const params = ['directoryContext', 'view', 'orderKeys', 'tasks', 'contextPercent', 'getTasksForAgent',
+  const params = ['directoryContext', 'view', 'orderKeys', 'tasks', 'getTasksForAgent',
     'sortableRef', 'bandStateRef', 'formatFleetAgentRelativeTime', 'sortableAgent', 'orderFleetAgentDirectory', 'fleetAgentCategory']
   // Type-stripped as a whole function, since a bare body's return is not a program.
   const fn = stripTypeScriptTypes(`function sortedAgents(${params.join(', ')}) {${source.slice(source.indexOf('{', start) + 1, end)}\n}`)
@@ -35,7 +35,7 @@ function panelOrder() {
   const sortableRef = { current: new WeakMap() }
   const bandStateRef = { current: new Map() }
   const orderKeys = { names: new Map(), models: new Map(), modelCatalog: new Map(), projects: new Map() }
-  return agents => compute({ agents }, { sort: 'active', asc: false }, orderKeys, [], new Map(), () => [],
+  return agents => compute({ agents }, { sort: 'active', asc: false }, orderKeys, [], () => [],
     sortableRef, bandStateRef, formatFleetAgentRelativeTime, sortableAgent, orderFleetAgentDirectory, fleetAgentCategory).map(a => a.id)
 }
 

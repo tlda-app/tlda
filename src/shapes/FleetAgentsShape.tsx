@@ -29,7 +29,7 @@ const agentId = (agent: any) => String(agent.id)
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
-import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
 import { useFleetChatAgents } from '../fleet-data-adapter'
 import { agentPanelSortDescription, clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
 import { bookPickerRows, currentProjectFirst } from '../../shared/project-picker.mjs'
@@ -74,7 +74,6 @@ const SORT_COLUMNS: ReadonlyArray<readonly [AgentPanelSort, string, string]> = [
   ['name', 'fleet-agents-col-name', 'Agent'],
   ['model', 'fleet-agents-col-model', 'Model'],
   ['active', 'fleet-agents-col-seen', 'Active'],
-  ['ctx', 'fleet-agents-col-ctx', 'Ctx'],
   ['task', 'fleet-agents-col-task', 'Task'],
   ['project', 'fleet-agents-col-labels', 'Label'],
 ]
@@ -271,7 +270,6 @@ type FleetAgentListItemProps = {
   capability: unknown
   spawnModels: any
   tasks: any[]
-  contextPct: number | undefined
   expanded: boolean
   isChild?: boolean
   childCount: number
@@ -288,7 +286,7 @@ type FleetAgentListItemProps = {
 // One agent's row, re-rendered only when its agent, its tasks, its expand state
 // or the row clock changes, not on every agents update.
 const FleetAgentListItem = memo(function FleetAgentListItem({
-  agent, capability, spawnModels, tasks, contextPct, expanded, isChild, childCount, childrenFolded, knownProjects, clock, placedByTs, placedByName, onCycle, startDrag,
+  agent, capability, spawnModels, tasks, expanded, isChild, childCount, childrenFolded, knownProjects, clock, placedByTs, placedByName, onCycle, startDrag,
 }: FleetAgentListItemProps) {
   const editor = useEditor()
   const frame = useFleetInteractionFrame()
@@ -311,7 +309,6 @@ const FleetAgentListItem = memo(function FleetAgentListItem({
       taskDesc={taskText}
       taskTitle={taskText}
       tasks={tasks}
-      contextPct={contextPct}
       expanded={expanded}
       isChild={isChild}
       childCount={childCount}
@@ -1105,8 +1102,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Each agent's sortable copy, kept while its row object and bucket are the same.
   const sortableRef = useRef<WeakMap<object, any>>(new WeakMap())
 
-  const contextPercent = useFleetContext(null, frameId)
-
   const sortedAgents = useMemo(() => {
     const list: any[] = []
     for (const a of directoryContext.agents) {
@@ -1128,11 +1123,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       name: agent => orderKeys.names.get(agent.id) || '',
       model: agent => orderKeys.models.get(agent.id) || '',
       modelCatalog: agent => orderKeys.modelCatalog.get(agent.id) || null,
-      ctx: agent => contextPercent.get(agent.id),
       task: taskOf,
       project: agent => orderKeys.projects.get(agent.id) || '',
     }, { tasks })
-  }, [directoryContext, view, orderKeys, tasks, contextPercent, getTasksForAgent])
+  }, [directoryContext, view, orderKeys, tasks, getTasksForAgent])
 
   const [childFoldOverrides, setChildFoldOverrides] = useState<Record<string, boolean>>({})
   // While the panel is hovered or a name is held, rows keep their places and
@@ -1318,7 +1312,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   capability={daemonCapabilityFor(item.agent)}
                   spawnModels={spawnModelInfo.models}
                   tasks={getTasksForAgent(item.agent.id)}
-                  contextPct={contextPercent.get(item.agent.id)}
                   expanded={expandedId === item.agent.id}
                   isChild={childFolding.parentByChildId.has(item.agent.id)}
                   childCount={childFolding.childCounts.get(item.agent.id) || 0}
@@ -1614,7 +1607,6 @@ function OptimisticAgentRow({
         <span className="fleet-agents-col-model">{modelStr}</span>
         <span className="fleet-directory-scroll-cell fleet-directory-scroll-blank" aria-hidden="true" />
         <span className="fleet-agents-col-seen">now</span>
-        <span className="fleet-agents-col-ctx" />
         <span className="fleet-agents-col-task" style={{ opacity: isError || unconfirmed ? 1 : 0.6 }} title={opt.errorMessage} role={isError ? 'alert' : undefined}>
           {(isError || unconfirmed) && (opt.errorMessage || 'Launch not confirmed')}
           {showActions && isError && (

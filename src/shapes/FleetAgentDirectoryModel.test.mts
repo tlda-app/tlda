@@ -168,7 +168,7 @@ test('model ordering uses exactly the displayed catalog labels, aliases and runt
   const keys: AgentPanelSortKeys = {
     name: a => a.friendly_name,
     model: a => fleetAgentModelLabel(a, options),
-    ctx: () => null, task: () => null, project: () => '',
+    task: () => null, project: () => '',
   }
   assert.deepEqual(orderFleetAgentDirectory(agents, { sort: 'model', asc: true }, keys).map(a => a.id), ['5', '2', '1', '4', '3'])
   assert.deepEqual(orderFleetAgentDirectory(agents, { sort: 'model', asc: false }, keys).map(a => a.id), ['1', '5', '2', '4', '3'])
@@ -193,7 +193,7 @@ test('catalog model ordering uses configured groups and levels for live and hibe
     name: a => a.friendly_name,
     model: a => fleetAgentModelLabel(a, options),
     modelCatalog: a => fleetAgentModelCatalogOrder(a, options),
-    ctx: () => null, task: () => null, project: () => '',
+    task: () => null, project: () => '',
   }
   assert.deepEqual(fleetAgentModelCatalogOrder(rows[2], options), { group: 'beta', level: 1 })
   assert.equal(fleetAgentModelCatalogOrder({ ...rows[0], human: true }, options), null)
@@ -210,14 +210,13 @@ test('explicit non-time sorts keep children in column order; Active retains fami
   const input = [parent, child, other]
   const keys: AgentPanelSortKeys = {
     name: a => a.friendly_name, model: a => a.friendly_name,
-    ctx: a => a._ts, task: a => ({ rank: 0, text: a.friendly_name }), project: a => a.friendly_name,
+    task: a => ({ rank: 0, text: a.friendly_name }), project: a => a.friendly_name,
   }
   for (const sort of ['name', 'model', 'task', 'project'] as const) {
     assert.deepEqual(orderFleetAgentDirectory(input, { sort, asc: true }, keys).map(a => a.id), [child.id, other.id, parent.id], sort)
   }
-  for (const sort of ['name', 'model', 'project', 'ctx'] as const) {
-    const asc = sort === 'ctx'
-    assert.deepEqual(orderFleetAgentDirectory(input, { sort, asc }, keys).map(a => a.id), [parent.id, other.id, child.id], sort)
+  for (const sort of ['name', 'model', 'project'] as const) {
+    assert.deepEqual(orderFleetAgentDirectory(input, { sort, asc: false }, keys).map(a => a.id), [parent.id, other.id, child.id], sort)
   }
   assert.deepEqual(orderFleetAgentDirectory(input, { sort: 'active', asc: false }, keys).map(a => a.id), [parent.id, child.id, other.id])
   assert.deepEqual(orderFleetAgentDirectory(input, { sort: 'active', asc: true }, keys).map(a => a.id), [parent.id, child.id, other.id])
