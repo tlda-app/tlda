@@ -171,36 +171,68 @@ export function filteredFleetRosterPage(roster, {
 }
 
 
-// History predicates are evaluated only for this candidate page. A cursor can
-// pause inside one agent's raw activity history without treating it as inactive.
+function historyCandidateKey(row) {
+  const ms = Date.parse(row?.last_active || '')
+  return { activeMs: Number.isFinite(ms) ? ms : -1, id: String(row?.id || '') }
+}
+
+function compareHistoryCandidateKeys(x, y) {
+  return y.activeMs - x.activeMs || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)
+}
+
+function isValidHistoryAfterKey(value) {
+  return value === null || (
+    typeof value === 'object'
+    && typeof value.activeMs === 'number'
+    && Number.isFinite(value.activeMs)
+    && typeof value.id === 'string'
+  )
+}
+
+// History predicates are evaluated only for this candidate page. Candidates are
+// ordered most-recently-active first (`last_active DESC, id ASC`) so rolling
+// activity and talked-to filters surface recent agents on page 1 without
+// shifting on heartbeats (`last_seen`). A cursor can pause inside one agent's
+// raw activity history without treating it as inactive.
 export async function historyFilteredFleetRosterPage(store, candidates, {
   filterAst, limit, cursor, human, since, until, signal,
 }) {
   const check = () => { if (signal?.aborted) throw Object.assign(new Error('Roster request cancelled'), { name: 'AbortError', status: 499 }) }
   const yieldWorker = async () => { await new Promise(resolve => setImmediate(resolve)); check() }
   check()
-  let after = '', pending = null
+  let afterKey = null, pending = null
   if (cursor) {
     let value
     try { value = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8')) } catch {}
-    if (value?.order !== 'history-id' || typeof value.id !== 'string'
+    if (value?.order !== 'history-active' || !isValidHistoryAfterKey(value.after)
       || (value.pending && (typeof value.pending.id !== 'string' || !value.pending.cursor))) {
       throw Object.assign(new Error('invalid fleet roster cursor'), { code: 'INVALID_CURSOR', status: 400 })
     }
-    after = value.id
+    afterKey = value.after
     pending = value.pending || null
   }
-  const ordered = filteredFleetRosterPage(candidates, {
+  const matchedEntries = filteredFleetRosterPage(candidates, {
     filterAst, labelsForRow: fleetTableLabelsForAgent, order: 'id', limit: candidates.length,
-  }).rows.filter(row => row.id > after)
+  }).rows.map(row => ({ row, key: historyCandidateKey(row) }))
+    .sort((x, y) => compareHistoryCandidateKeys(x.key, y.key))
+  const pendingEntry = pending ? matchedEntries.find(entry => entry.row.id === pending.id) || null : null
+  const ordered = [
+    ...(pendingEntry ? [pendingEntry] : []),
+    ...matchedEntries.filter(entry =>
+      entry !== pendingEntry
+      && (!afterKey || compareHistoryCandidateKeys(afterKey, entry.key) < 0)),
+  ]
   const budget = Math.min(limit, 10)
   const rows = []
   let evaluated = 0, activityPages = 0, activityRawRows = 0, nextPending = null
-  for (const agent of ordered) {
+  for (const entry of ordered) {
     if (evaluated >= budget || activityPages >= 4) break
     check()
+    const agent = entry.row
     evaluated++
-    const completes = () => { after = agent.id }
+    const completes = () => {
+      if (!afterKey || compareHistoryCandidateKeys(afterKey, entry.key) < 0) afterKey = entry.key
+    }
     let matchingAgent = agent
     if (since !== null || until !== null) {
       let activityCursor = pending?.id === agent.id ? pending.cursor : null
@@ -234,8 +266,8 @@ export async function historyFilteredFleetRosterPage(store, candidates, {
     completes()
   }
   check()
-  const hasMore = nextPending || ordered.some(row => row.id > after)
-  const nextCursor = hasMore ? Buffer.from(JSON.stringify({ order: 'history-id', id: after, ...(nextPending ? { pending: nextPending } : {}) })).toString('base64url') : null
+  const hasMore = Boolean(nextPending) || matchedEntries.some(entry => !afterKey || compareHistoryCandidateKeys(afterKey, entry.key) < 0)
+  const nextCursor = hasMore ? Buffer.from(JSON.stringify({ order: 'history-active', after: afterKey, ...(nextPending ? { pending: nextPending } : {}) })).toString('base64url') : null
   return { rows, matched: null, nextCursor, evaluatedCandidates: evaluated, activityPages, activityRawRows }
 }
 

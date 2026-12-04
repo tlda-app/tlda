@@ -53,7 +53,7 @@ test('project filter includes transitive picker descendants and composes with ex
   assert.deepEqual(ids(await readFleetRoster(store, { project: 'cour' }, context)), [])
 })
 
-test('talked-with pages candidates, preserves empty continuation, and requires a human', async () => {
+test('talked-with pages candidates newest-active first, preserves empty continuation, and requires a human', async () => {
   let cursor, pages = [], found = []
   do {
     const page = await readFleetRoster(store, { talkedWith: 'human', limit: 1, ...(cursor ? { cursor } : {}) })
@@ -63,9 +63,13 @@ test('talked-with pages candidates, preserves empty continuation, and requires a
     found.push(...ids(page))
     cursor = page.nextCursor
   } while (cursor)
-  assert.equal(pages[0].agents.length, 0)
-  assert.ok(pages[0].nextCursor)
-  assert.match(pages[0].pagination, /More candidates remain/)
+  // Recent active agents (`other`, `sleeper`) arrive on the earliest pages;
+  // older non-matching candidates still yield empty pages with continuation.
+  assert.deepEqual(ids(pages[0]), ['other'])
+  assert.deepEqual(ids(pages[1]), ['sleeper'])
+  assert.equal(pages[2].agents.length, 0)
+  assert.ok(pages[2].nextCursor)
+  assert.match(pages[2].pagination, /More candidates remain/)
   assert.deepEqual(found.sort(), ['other', 'sleeper'])
   await assert.rejects(readFleetRoster(store, { talkedWith: 'sleeper' }), { status: 400 })
 })
@@ -205,6 +209,26 @@ test('exact activity removes noncandidates before talked-to probes', async () =>
   const page = await readFleetRoster(scoped, { talkedWith: 'human', activeSince: recent, filter: 'older | sleeper' })
   assert.deepEqual(calls, ['sleeper'])
   assert.deepEqual(ids(page), ['sleeper'])
+})
+
+test('history filters surface recently active high-UUID agents on page 1 instead of scanning ancient low UUIDs', async () => {
+  const ancient = Array.from({ length: 120 }, (_, i) => row(`fleet:${String(i).padStart(8, '0')}`, { last_active: old }))
+  const target = row('fleet:cc9157fa', { friendly_name: 'cornfield-options-carbon', last_active: recent, metadata: { model: 'carbon', project: 'validity-dec03' } })
+  const huge = {
+    ...store,
+    getFleetTableSnapshot: async () => ({ roster: [...ancient, target], pendingShells: [], wholeFleet: { total: 121, dead: 0 } }),
+    getChatCounterpartIdsForCandidates: async (_human, candidates) => candidates.filter(id => id === target.id),
+    getAgentActivityPage: async (id, { since }) => ({
+      matched: id === target.id && (!since || recent >= since),
+      matchedAt: id === target.id ? recent : null,
+      nextCursor: null,
+      rawRows: 1,
+    }),
+  }
+  const byTime = await readFleetRoster(huge, { activeSince: recent, limit: 10 })
+  assert.deepEqual(ids(byTime), [target.id], 'recent agent with high hex ID must appear on page 1 of activeSince')
+  const byTalk = await readFleetRoster(huge, { talkedWith: 'human', limit: 10 })
+  assert.deepEqual(ids(byTalk), [target.id], 'recent agent with high hex ID must appear on page 1 of talkedWith')
 })
 
 test('a book item\'s project filter finds the agents who worked on it, not every agent of its book', async () => {
