@@ -315,11 +315,18 @@ export function AnnotationViewer({
         // Closing or replacing a preview must not let an old completion move
         // the reader or replace the new preview's history.
         if (sequence !== openSequenceRef.current) return
-        const shape = mainEditor.getShape(opened.shapeId)
-        const bounds = shape && mainEditor.getShapePageBounds(opened.shapeId)
-        if (!shape || !bounds) throw new Error('The opened document has no visible canvas destination.')
+        if (opened.externalUrl && !opened.shapeId) {
+          dispatchManagedAnnotationViewerHide()
+          setData(null)
+          setState('hovering')
+          return
+        }
+        const shapeId = opened.shapeId
+        const shape = shapeId ? mainEditor.getShape(shapeId) : undefined
+        const bounds = shape && shapeId ? mainEditor.getShapePageBounds(shapeId) : undefined
+        if (!shape || !bounds || !shapeId) throw new Error('The opened document has no visible canvas destination.')
         if (data.frame.reading) {
-          mainEditor.select(opened.shapeId)
+          mainEditor.select(shapeId)
           dispatchManagedAnnotationViewerHide()
           setData(null)
           setState('hovering')
@@ -328,7 +335,7 @@ export function AnnotationViewer({
         const cam = mainEditor.getCamera()
         const documents = spatialWorldDocuments(mainEditor)
         const sourceDocument = currentSpatialDocument(mainEditor, documents)
-        const targetDocument = documents.find(document => document.id === opened.shapeId)
+        const targetDocument = documents.find(document => document.id === shapeId)
         recordPlaceDeparture(mainEditor)
         prevViewStackRef.current = [...prevViewStackRef.current, {
           pageId: mainEditor.getCurrentPageId(),
@@ -347,7 +354,7 @@ export function AnnotationViewer({
         if ((shape.type as string) !== 'fleet-docview' || !getHudEditor()) {
           mainEditor.centerOnPoint(bounds.center, { animation: { duration: 300 } })
         }
-        mainEditor.select(opened.shapeId)
+        mainEditor.select(shapeId)
         forwardViewStackRef.current = []
         syncNavDepth()
         setState('navigated')

@@ -1,8 +1,6 @@
 import type React from 'react'
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { stopEventPropagation } from 'tldraw'
-import type { Editor } from 'tldraw'
-import { createDocCardBeside, docPlaceCard } from './InlineDocShape'
 import { appendToken } from '../authToken'
 import { convertChatEvent } from '../fleet/fleet-data.mjs'
 import { renderChatLine, esc, timeShort } from '../fleet/chat-render.mjs'
@@ -141,12 +139,11 @@ function docResultPlace(r: any) {
   return { ref: `tlda:${ref}`, title }
 }
 
-function placeCardBeside(row: HTMLElement, place: { ref: string; title: string }) {
-  const editor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__
-  const card = editor ? docPlaceCard(place.ref.slice(5), place.title) : null
-  if (!editor || !card) return
-  const panel = (row.closest('.fleet-shape') as HTMLElement | null)?.getBoundingClientRect() ?? row.getBoundingClientRect()
-  createDocCardBeside(editor, panel, row.getBoundingClientRect(), card)
+function placeCardBeside(_row: HTMLElement, place: { ref: string; title: string }) {
+  const url = place.ref.startsWith('tlda:') ? place.ref.slice(5) : place.ref
+  if (!url) return
+  const resolved = new window.URL(url, window.location.href).toString()
+  window.open(appendToken(resolved), '_blank', 'noopener,noreferrer')
 }
 
 export function FleetSearchResultsView({

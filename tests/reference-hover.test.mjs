@@ -618,14 +618,38 @@ test("a skill's preview eye opens its canvas page or the full Markdown from the 
   }
 })
 
-test('a whole-document link previews the document itself, not an availability line', async () => {
+test('a whole-document link in chat shows its availability popover instead of a non-interactive viewer iframe', async () => {
   const opened = []
-  const ui = mountHover(async () => { throw new Error('no availability check') }, [], null, async (...args) => { opened.push(args[0]); return true }, {
+  const requests = []
+  const ui = mountHover(async (url, options) => {
+    requests.push({ url, method: options?.method })
+    return { ok: true, status: 200 }
+  }, [], null, async (...args) => { opened.push(args[0]); return true }, {
     html: '<a class="chat-link" href="/docs/course/decks/d.html" data-doc-url="/docs/course/decks/d.html">deck</a>',
   })
   ui.enter(); await ui.tick()
-  assert.deepEqual(opened, ['/docs/course/decks/d.html'])
-  assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+  assert.deepEqual(opened, [], 'fragmentless /docs/...html links must not open an AnnotationViewer iframe')
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].method, 'HEAD')
+  assert.match(ui.document.querySelector('.chip-hover-popover').textContent, /Document available/)
+  ui.cleanup()
+})
+
+test('build-internal _assets paths under /docs/ are rejected by doc-place and preview targets and stay ordinary browser links', async () => {
+  const assetHref = '/docs/nsw-book-demo/_assets/mx89ylos-1/reader/decks/nsw-identification-nov03.html'
+  const base = 'https://app.example.test/?project=course'
+  assert.equal(preview.documentPreviewTarget(assetHref, base), null)
+  assert.equal(preview.slidePreviewTarget(`${assetHref}#slide-1`, base), null)
+  const opened = []
+  let fetched = 0
+  const ui = mountHover(async () => { fetched++; return { ok: true, status: 200 } }, [], null,
+    async (...args) => { opened.push(args[0]); return true }, {
+      html: `<a class="chat-link" href="${assetHref}" target="_blank">deck</a>`,
+    })
+  ui.enter(); await ui.tick()
+  assert.deepEqual(opened, [])
+  assert.equal(fetched, 0)
+  assert.equal(ui.document.querySelector('.chip-hover-popover').textContent, `https://app.example.test${assetHref}`)
   ui.cleanup()
 })
 

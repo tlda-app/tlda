@@ -23,7 +23,7 @@ import {
 } from '../spatialDocumentWorld'
 import { sendCanvasPageShapesToBack } from './document-pages'
 import { clientPointToPage } from '../wm/viewport-coordinates'
-import { parseDocPlace } from '../../shared/doc-place.mjs'
+import { isAssetDocPath, parseDocPlace } from '../../shared/doc-place.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
 import { log } from '../logger'
 import { SlideIframePreview } from '../overlays/SlideIframePreview'
@@ -279,7 +279,8 @@ function isRenderedPageUrl(url: unknown) {
   // server origin); same-site is what matters, not how it is spelled.
   try {
     const parsed = new URL(url, window.location.origin)
-    return parsed.origin === window.location.origin && parsed.pathname.startsWith('/docs/')
+    if (parsed.origin !== window.location.origin || !parsed.pathname.startsWith('/docs/')) return false
+    return !isAssetDocPath(parsed.pathname.slice('/docs/'.length))
   } catch {
     return false
   }

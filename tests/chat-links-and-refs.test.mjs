@@ -52,6 +52,8 @@ function evaluateFunction(file, name, globals, marker) {
 function setup(html = '', overrides = {}, fetchImpl = null) {
   const dom = new JSDOM(`<main>${html}</main>`, { url: 'https://app.example.test/?project=course' })
   const opened = []
+  const tabs = []
+  dom.window.open = (...args) => { tabs.push(args); return null }
   const markdownPanels = []
   const requests = []
   const agents = [{ id: 'fleet:writer', friendly_name: 'writer' }, { id: 'fleet:reader', friendly_name: 'reader', human: true }]
@@ -121,12 +123,12 @@ function setup(html = '', overrides = {}, fetchImpl = null) {
     return imports[name]
   }
   runInNewContext(compile(read('fleet-chat-markdown-open.ts')), { exports: api, ...globals, require: requireFrom })
-  return { dom, globals, imports, api, opened, markdownPanels, requests, target: dom.window.document.querySelector('main').firstElementChild }
+  return { dom, globals, imports, api, opened, tabs, markdownPanels, requests, target: dom.window.document.querySelector('main').firstElementChild }
 }
 
 const settled = () => new Promise(resolve => setImmediate(resolve))
 
-test('preview Go opens nonlocal, historical slide/frame and section addresses through the existing document action', async () => {
+test('preview Go opens nonlocal, historical slide/frame and section addresses in a browser tab instead of an inline card', async () => {
   const h = setup()
   const resolved = []
   h.imports['../slideFramePlace'].resolveSlideFrame = async (path, place) => {
@@ -134,18 +136,19 @@ test('preview Go opens nonlocal, historical slide/frame and section addresses th
     return path.includes('chapter') ? { deck: false, section: true } : { deck: true, at: { indexh: 2, indexv: 0 } }
   }
   for (const [href, expected] of [
-    ['/docs/other/app/deck.html#argument:frame-3', '/docs/other/deck.html#argument:frame-3'],
-    ['/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2', '/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2'],
-    ['/docs/other/chapter.html#section-one', '/docs/other/chapter.html#section-one'],
-    ['/docs/other/deck.html#L12@shared/lemma.qmd', '/docs/other/deck.html'],
-    ['/docs/other/app/deck.html', '/docs/other/deck.html'],
+    ['/docs/other/app/deck.html#argument:frame-3', 'https://app.example.test/docs/other/deck.html#argument:frame-3'],
+    ['/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2', 'https://app.example.test/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2'],
+    ['/docs/other/chapter.html#section-one', 'https://app.example.test/docs/other/chapter.html#section-one'],
+    ['/docs/other/deck.html#L12@shared/lemma.qmd', 'https://app.example.test/docs/other/deck.html#L12@shared/lemma.qmd'],
+    ['/docs/other/app/deck.html', 'https://app.example.test/docs/other/deck.html'],
   ]) {
     const opened = await h.api.openAnnotationFrame({}, { x: 50, y: 60 }, { href }, 'addressed document')
-    assert.equal(opened.shapeId, 'shape:card')
-    assert.equal(h.opened.at(-1)[3].url, expected)
+    assert.equal(opened.shapeId, undefined, 'must not spawn an InlineDocShape card')
+    assert.equal(opened.externalUrl, expected)
+    assert.equal(h.tabs.at(-1)[0], expected)
   }
   assert.deepEqual({ ...resolved[1].place }, { kind: 'slide', slideId: 'argument', frame: 2 })
-  assert.deepEqual({ ...h.opened[3][3] }, { url: '/docs/other/deck.html', title: 'addressed document', line: 12, file: 'shared/lemma.qmd' })
+  assert.equal(h.opened.length, 0, 'no inline-doc card created')
   assert.equal(h.dom.window.location.search, '?project=course')
   h.dom.window.close()
 })
@@ -493,18 +496,19 @@ test('Search conversation keeps modified and external links native and reports d
   h.dom.window.close()
 })
 
-test('Search conversation document links retain source lines, reveal frames and historical versions', async () => {
-  for (const [href, expected] of [
-    ['/docs/other/deck.html#L12@shared/lemma.qmd', { url: '/docs/other/deck.html', line: 12, file: 'shared/lemma.qmd' }],
-    ['/docs/other/app/deck.html#argument:frame-3', { url: '/docs/other/deck.html#argument:frame-3' }],
-    ['/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2', { url: '/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2' }],
+test('Search conversation document links retain source lines, reveal frames and historical versions without creating inline cards', async () => {
+  for (const [href, expectedUrl] of [
+    ['/docs/other/deck.html#L12@shared/lemma.qmd', 'https://app.example.test/docs/other/deck.html#L12@shared/lemma.qmd'],
+    ['/docs/other/app/deck.html#argument:frame-3', 'https://app.example.test/docs/other/deck.html#argument:frame-3'],
+    ['/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2', 'https://app.example.test/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2'],
   ]) {
     const h = renderedSearchHarness([conversationResult(`[place](${href})`)])
     const link = h.dom.window.document.querySelector('.message-body a')
     assert.equal(h.click({}, link).defaultPrevented, true)
     await settled()
-    assert.equal(h.opened.length, 1)
-    assert.deepEqual({ ...h.opened[0][3] }, { ...expected, title: 'place' })
+    assert.equal(h.opened.length, 0, 'no inline-doc card created')
+    assert.equal(h.tabs.length, 1)
+    assert.equal(h.tabs[0][0], expectedUrl)
     assert.equal(h.dom.window.location.search, '?project=course')
     h.dom.window.close()
   }
@@ -535,11 +539,12 @@ test('Search Open-in-chat and document-content card/project actions remain separ
   assert.deepEqual(h.chats, [message])
   const rows = h.dom.window.document.querySelectorAll('.fleet-search-result-documents')
   h.press(rows[0])
-  assert.equal(h.cards.length, 1)
-  assert.equal(h.cards[0][3].url, '/docs/other/chapter.html#L12')
-  h.press(rows[1])
+  assert.equal(h.cards.length, 0, 'document result opens in a tab instead of spawning an InlineDocShape card')
   assert.equal(h.tabs.length, 1)
-  assert.equal(h.tabs[0][0], 'https://app.example.test/?project=other')
+  assert.equal(h.tabs[0][0], 'https://app.example.test/docs/other/chapter.html#L12')
+  h.press(rows[1])
+  assert.equal(h.tabs.length, 2)
+  assert.equal(h.tabs[1][0], 'https://app.example.test/?project=other')
   const documentLink = rows[1].querySelector('a')
   assert.equal(documentLink.hasAttribute('data-doc-url'), false, 'document-content markup was not changed')
   assert.equal(h.click({}, documentLink).defaultPrevented, false)
@@ -624,11 +629,11 @@ test('rendered message and task references carry their own identity through drag
   }
 })
 
-test('current, historical and included-file place links click and drag to the same card', async () => {
-  for (const href of [
-    '/docs/course/decks/lecture.html#L420',
-    '/docs/course/history/shadow-abcdef1/quarto/chapter.html#L420',
-    '/docs/course/chapter.html#L420-L440@shared/example.qmd',
+test('current, historical and included-file place links open in a browser tab without spawning inline cards', async () => {
+  for (const [href, expectedUrl] of [
+    ['/docs/course/decks/lecture.html#L420', 'https://app.example.test/docs/course/decks/lecture.html#L420'],
+    ['/docs/course/history/shadow-abcdef1/quarto/chapter.html#L420', 'https://app.example.test/docs/course/history/shadow-abcdef1/quarto/chapter.html#L420'],
+    ['/docs/course/chapter.html#L420-L440@shared/example.qmd', 'https://app.example.test/docs/course/chapter.html#L420@shared/example.qmd'],
   ]) {
     const h = pointerHarness(`<a class="chat-link" data-doc-url="${href.split('#')[0]}" data-line="420" href="${href}"><em>this place</em></a>`)
     h.down(0)
@@ -640,12 +645,13 @@ test('current, historical and included-file place links click and drag to the sa
     const editor = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }
     assert.equal(h.api.openChatPlaceLink(editor, h.target), true)
     await settled()
-    assert.deepEqual(h.opened[0][3], place.card)
+    assert.equal(h.opened.length, 0, 'no inline-doc card created')
+    assert.equal(h.tabs[0][0], expectedUrl)
     assert.equal(h.target.getAttribute('href'), href, 'native link destination stays intact')
   }
 })
 
-test('slide and fragment links retain their exact place through click and drag', async () => {
+test('slide and fragment links retain their exact place when opened in a browser tab', async () => {
   for (const href of ['/docs/course/deck.html#their-peers', '/docs/course/deck.html#their-peers:frame-2', '/docs/course/history/shadow-abcdef1/quarto/deck.html#their-peers:frame-2']) {
     const h = pointerHarness(`<a class="chat-link" data-doc-url="${href.split('#')[0]}" data-slide="their-peers" href="${href}">Peers</a>`)
     h.down(0)
@@ -654,33 +660,42 @@ test('slide and fragment links retain their exact place through click and drag',
     assert.equal(place.card.url, href)
     assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target), true)
     await settled()
-    assert.equal(h.opened[0][3].url, href)
+    assert.equal(h.opened.length, 0, 'no inline-doc card created')
+    assert.equal(h.tabs[0][0], `https://app.example.test${href}`)
   }
 })
 
-test('external and project links are not document cards', () => {
+test('external, project, and build-internal _assets links are not document place links', () => {
   for (const html of [
     '<a class="chat-link" data-doc-url="/docs/course/chapter.html" data-line="420" href="https://elsewhere.example/docs/course/chapter.html#L420">link</a>',
     '<a class="chat-link" href="/?project=course">link</a>',
+    '<a class="chat-link" data-doc-url="/docs/nsw-book-demo/_assets/mx89ylos-1/reader/decks/nsw-identification-nov03.html" href="/docs/nsw-book-demo/_assets/mx89ylos-1/reader/decks/nsw-identification-nov03.html">deck</a>',
   ]) {
     const h = setup(html)
     assert.equal(h.api.chatPlaceLink(h.target), null)
   }
+  assert.equal(parseDocPlace('/docs/nsw-book-demo/_assets/mx89ylos-1/reader/decks/nsw-identification-nov03.html'), null)
+  const h = renderedSearchHarness([conversationResult('[deck](/docs/nsw-book-demo/_assets/mx89ylos-1/reader/decks/nsw-identification-nov03.html)')])
+  const assetLink = h.dom.window.document.querySelector('.message-body a')
+  assert.equal(assetLink.hasAttribute('data-doc-url'), false, '_assets link must not be tagged as a doc-place link')
+  assert.equal(h.click({}, assetLink).defaultPrevented, false, '_assets link stays a native browser link')
+  h.dom.window.close()
 })
 
-test('a non-Markdown document link opens its rendered page as a card, at its place or its top', async () => {
-  for (const [route, page, card] of [
-    ['/docs/course/app/chapters/chapter.html', '/docs/course/chapters/chapter.html', { url: '/docs/course/chapters/chapter.html' }],
-    ['/docs/other/app/chapters/chapter.html#L420', '/docs/other/chapters/chapter.html', { url: '/docs/other/chapters/chapter.html', line: 420 }],
-    ['/docs/course/app/chapters/chapter.html#warm-up', '/docs/course/chapters/chapter.html', { url: '/docs/course/chapters/chapter.html#warm-up' }],
-    ['/docs/course/chapters/chapter.html', '/docs/course/chapters/chapter.html', { url: '/docs/course/chapters/chapter.html' }],
+test('a non-Markdown document link opens its rendered page in a browser tab instead of an inline card', async () => {
+  for (const [route, page, expectedUrl] of [
+    ['/docs/course/app/chapters/chapter.html', '/docs/course/chapters/chapter.html', 'https://app.example.test/docs/course/chapters/chapter.html'],
+    ['/docs/other/app/chapters/chapter.html#L420', '/docs/other/chapters/chapter.html', 'https://app.example.test/docs/other/chapters/chapter.html#L420'],
+    ['/docs/course/app/chapters/chapter.html#warm-up', '/docs/course/chapters/chapter.html', 'https://app.example.test/docs/course/chapters/chapter.html#warm-up'],
+    ['/docs/course/chapters/chapter.html', '/docs/course/chapters/chapter.html', 'https://app.example.test/docs/course/chapters/chapter.html'],
   ]) {
     const h = pointerHarness(`<a class="chat-link" target="_blank" data-doc-url="${page}" href="${route}">the chapter</a>`)
     h.down(0)
     assert.equal(h.claimed.length, 1, `${route}: a primary press claims the link`)
     assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target), true)
     await settled()
-    assert.deepEqual({ ...h.opened[0][3] }, { ...card, title: 'the chapter' })
+    assert.equal(h.opened.length, 0, `${route}: no inline-doc card created`)
+    assert.equal(h.tabs[0][0], expectedUrl)
     assert.equal(h.target.getAttribute('href'), route, 'a modified click still opens the workspace')
     h.down(0, { metaKey: true })
     assert.equal(h.claimed.length, 1, 'a modified press stays the browser\'s')
@@ -740,9 +755,11 @@ test('clicked Markdown links and uploaded files fit the screen in the panel view
   await settled()
   assert.deepEqual({ ...h.markdownPanels[3][1] }, { x: 542 / 2 - 100, y: 378 / 2 - 500 }, 'without a HUD, the panel uses the document viewport')
   h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: 'course', file: 'chapter.qmd' })
+  const openedBefore = h.opened.length
   h.api.openChatPlaceLink(editor, h.target)
   await settled()
-  assert.deepEqual({ ...h.opened.at(-1)[1] }, { x: 1043 / 2 - 100, y: 700 / 2 - 500 }, 'ordinary cards retain the document camera and placement')
+  assert.equal(h.opened.length, openedBefore, 'non-Markdown links do not create inline-doc cards')
+  assert.equal(h.tabs.at(-1)[0], 'https://app.example.test/docs/course/proposal.html#whole-proposal')
 })
 
 test('dropping a Markdown chip opens the same native panel, carrying its uploaded source through resolution', async () => {
@@ -908,12 +925,13 @@ test('the native Markdown panel waits for its document load before focusing, eve
   assert.equal(updates[0].props.useFullBounds, false)
 })
 
-test('a shared file that is not Markdown opens as a document card on its uploaded bytes', () => {
-  for (const [path, icon] of [['report.pdf', '📕'], ['decks/deck.qmd', '📎'], ['plot.html', '📎'], ['data.csv', '📎']]) {
+test('a shared file that is not Markdown opens in a browser tab instead of spawning an inline card', () => {
+  for (const [path, icon] of [['report.pdf', '📕'], ['decks/deck.qmd', '📎'], ['plot.html', '📎'], ['data.csv', '📎'], ['proof.lean', '📎']]) {
     const url = `/api/file?path=${encodeURIComponent(`/uploads/${path}`)}`
     const h = setup(`<a class="ref-chip ref-chip-doc" href="${url}" data-path="${path}" data-url="${url}"><span class="ref-chip-doc-icon">${icon}</span>${path.split('/').pop()}</a>`)
     assert.equal(h.api.openChatFileCard({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target), true, path)
-    assert.deepEqual({ ...h.opened[0][3] }, { url, title: `${icon}${path.split('/').pop()}` })
+    assert.equal(h.opened.length, 0, `${path}: no inline-doc card created`)
+    assert.equal(h.tabs[0][0], `https://app.example.test${url}`)
   }
   for (const html of [
     '<a class="ref-chip ref-chip-doc" data-path="notes.md" data-url="/api/file?path=%2Fuploads%2Fnotes.md">notes.md</a>',
@@ -923,6 +941,7 @@ test('a shared file that is not Markdown opens as a document card on its uploade
     const h = setup(html)
     assert.equal(h.api.openChatFileCard({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target), false, html)
     assert.equal(h.opened.length, 0)
+    assert.equal(h.tabs.length, 0)
   }
 })
 
@@ -1347,16 +1366,15 @@ test('a paper link outside tlda documents still opens a browser tab, and the pap
 })
 
 for (const file of ['chapter.qmd', 'paper.tex', 'handout.pdf']) {
-  test(`a paper link to another project's ${file.split('.').pop()} page opens the same card a chat link opens, not a tab, and adds nothing`, async () => {
+  test(`a paper link to another project's ${file.split('.').pop()} page opens in a browser tab without spawning an inline card or adding a part`, async () => {
     const h = transientHarness({ source: { owner: 'notes', file, version: null } })
     const tabs = []
     h.dom.window.open = (...args) => tabs.push(args)
     h.api.openPaperDocumentLink(h.editor, { x: 0, y: 0 }, '/docs/notes/chapter.html#L4')
     await settled(); await settled()
-    assert.equal(tabs.length, 0)
-    assert.equal(h.opened.length, 1, 'the card a chat link to this page opens')
-    assert.equal(h.opened[0][3].url, '/docs/notes/chapter.html')
-    assert.equal(h.opened[0][3].line, 4, 'at the linked place')
+    assert.equal(tabs.length, 1)
+    assert.equal(tabs[0][0], 'https://app.example.test/docs/notes/chapter.html#L4')
+    assert.equal(h.opened.length, 0, 'no inline-doc card created')
     assert.deepEqual(h.calls.filter(call => call.method !== 'HEAD'), [], 'the click path for this type adds nothing to the project')
   })
 }

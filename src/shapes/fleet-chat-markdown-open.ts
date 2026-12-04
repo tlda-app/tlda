@@ -11,7 +11,7 @@ import { appendToken } from '../authToken'
 import { INDEX_EDITOR_PAGE_ID } from '../fleet/index-editor'
 import { sourceChipFallbackTitle } from '../../shared/markdown-title.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
-import { createReadingCard, createDocCard, createDocCardBeside, docPlaceCard } from './InlineDocShape'
+import { createReadingCard, docPlaceCard } from './InlineDocShape'
 import { documentSourceFile } from './document-download.mjs'
 import { createMiniChat } from './MiniChatShape'
 import { parseCanonicalEventReference } from '../../shared/canonical-references.mjs'
@@ -28,7 +28,7 @@ import { PDF_HEIGHT } from '../layoutConstants'
 import { followCommit, writeTransientPart } from './shared-transient-part'
 import { MARKDOWN_CHIP_SELECTOR, markdownChipSource, markdownChipViewerContent, loadMarkdownChipPreview } from './markdown-chip-hover.mjs'
 
-export type OpenedDocument = { shapeId: TLShapeId; focusError?: string }
+export type OpenedDocument = { shapeId?: TLShapeId; externalUrl?: string; focusError?: string }
 
 export function chatRecordReference(target: HTMLElement) {
   const element = target.closest<HTMLElement>('.ref-chip[data-token]')
@@ -100,8 +100,9 @@ export function chatPlaceLink(target: HTMLElement) {
 
 /**
  * A shared file that is not Markdown (a PDF, a page, an image, a source file)
- * opens as the same card a document link opens, on its uploaded bytes. Markdown
- * keeps its live-document open (openMarkdownChipFromTarget).
+ * opens in a browser tab on its uploaded bytes instead of spawning an
+ * InlineDocShape card on the canvas. Markdown keeps its live-document open
+ * (openMarkdownChipFromTarget).
  */
 export function chatFileCard(target: HTMLElement) {
   const element = target.closest<HTMLElement>('.ref-chip-doc[data-url], .md-file-card[data-url]')
@@ -112,24 +113,14 @@ export function chatFileCard(target: HTMLElement) {
   if (address.origin !== window.location.origin) return null
   const name = address.pathname === '/api/file' ? address.searchParams.get('path') || '' : address.pathname
   if (/\.(?:md|markdown)$/i.test(name)) return null
-  // A shared Lean file is source text: the card shows it through the same
-  // Lean page a cited Lean line opens, rather than as bytes the browser
-  // would only download.
-  if (/\.lean$/i.test(name) && address.pathname === '/api/file') address.searchParams.set('render', 'lean')
   const title = element.querySelector('.md-file-chip')?.textContent?.trim() || element.textContent?.trim() || name.split('/').pop() || 'file'
   return { element, card: { url: `${address.pathname}${address.search}`, title } }
 }
 
-export function openChatFileCard(editor: Editor, target: HTMLElement, beside?: HTMLElement | null): boolean {
+export function openChatFileCard(_editor: Editor, target: HTMLElement, _beside?: HTMLElement | null): boolean {
   const file = chatFileCard(target)
   if (!file) return false
-  const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
-  if (mainEditor.getCurrentPageId() === INDEX_EDITOR_PAGE_ID) {
-    window.open(appendToken(new URL(file.card.url, window.location.href).toString()), '_blank', 'noopener,noreferrer')
-    return true
-  }
-  mainEditor.markHistoryStoppingPoint()
-  createDocCardBeside(mainEditor, (beside || file.element).getBoundingClientRect(), file.element.getBoundingClientRect(), file.card)
+  window.open(appendToken(new URL(file.card.url, window.location.href).toString()), '_blank', 'noopener,noreferrer')
   return true
 }
 
@@ -276,7 +267,9 @@ export async function openChatDocument(editor: Editor, clientPoint: { x: number;
       sharedDocPath: file,
     }, `${parsed.url}${address.search}`, parsed.place, 'rendered-url')
   }
-  return { shapeId: createDocCard(editor, clientPointToPage(editor, clientPoint), card) }
+  const externalUrl = appendToken(new URL(href, window.location.href).toString())
+  window.open(externalUrl, '_blank', 'noopener,noreferrer')
+  return { externalUrl }
 }
 
 /** Go uses the same document/card and live Markdown actions as primary clicks. */

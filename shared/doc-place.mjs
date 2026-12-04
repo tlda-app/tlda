@@ -48,15 +48,25 @@ export function parseDocPlaceFragment(fragment) {
 }
 
 /**
+ * Build-internal asset directories under `/docs/<project>/_assets/...` are not
+ * project-relative document addresses.
+ * @param {string} file
+ */
+export function isAssetDocPath(file) {
+  return typeof file === 'string' && /(?:^|\/)_assets(?:\/|$)/.test(file)
+}
+
+/**
  * A document place link: its page route (`url`), project, past build, file
  * and the place its fragment names. Null for anything else, including a
- * fragment that names no place.
+ * fragment that names no place or a build-internal `_assets/` path.
  * @param {string} href
  */
 export function parseDocPlace(href) {
   const m = String(href || '').match(DOC_PLACE_RE)
   if (!m) return null
   const [, url, project, version, file, fragment] = m
+  if (isAssetDocPath(file)) return null
   const place = fragment ? parseDocPlaceFragment(fragment) : null
   if (fragment && !place) return null
   return { url, project, version: version || null, file, fragment: fragment || '', place }

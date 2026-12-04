@@ -222,12 +222,12 @@ export async function showAnySlidePreview(hrefOrTarget: string, near: ClientRect
     ? { kind: 'slide' as const, slideId: place.slideId, ...(place.frame ? { frame: place.frame } : {}) }
     : { kind: 'line' as const, line: place.line, ...(place.file ? { file: place.file } : {}) }
   const resolved = await resolveSlideFrame(target.path, framePlace)
-  // A page that is not a deck shows a heading's section, and nothing else.
-  if ((!resolved.deck && !resolved.section) || !stillWanted()) return false
-  const mode = resolved.deck ? 'slide' as const : 'section' as const
-  const what = mode === 'slide'
-    ? slidePlaceLabel(framePlace)
-    : (place.kind === 'slide' && place.slideId ? `section #${place.slideId}` : slidePlaceLabel(framePlace))
+  // Only slide decks preview off-canvas here. Arbitrary non-deck HTML pages
+  // are not drawable or interactive in AnnotationViewer, so let them fall back
+  // to their lightweight link popover instead of pretending to be a viewer.
+  if (!resolved.deck || !stillWanted()) return false
+  const mode = 'slide' as const
+  const what = slidePlaceLabel(framePlace)
   const label = `${target.project}${target.version ? ` @ ${target.version.slice(0, 7)}` : ''} · ${target.file} · ${what}`
   dispatchManagedAnnotationViewerRequest({
     surfaceKey: `${ownerKey}:slide-frame:${target.href}`,
@@ -238,13 +238,12 @@ export async function showAnySlidePreview(hrefOrTarget: string, near: ClientRect
     owner,
     source: ownerKey,
     viewport: { w: window.innerWidth, h: window.innerHeight },
-    // A slide at its own 16:9; a section at the viewer's usual size.
-    size: mode === 'slide' ? { w: 640, h: 360 } : { w: 650, h: 450 },
+    size: { w: 640, h: 360 },
     frame: {
       mode, path: target.path, href: target.href, place: framePlace,
-      at: resolved.deck ? resolved.at : null,
-      ...(resolved.deck && resolved.library ? { library: true } : {}),
-      ...(resolved.deck && resolved.problem ? { problem: resolved.problem } : {}),
+      at: resolved.at,
+      ...(resolved.library ? { library: true } : {}),
+      ...(resolved.problem ? { problem: resolved.problem } : {}),
     },
   })
   return true

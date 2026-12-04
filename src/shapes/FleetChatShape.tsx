@@ -91,7 +91,7 @@ import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequests } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
 import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventRangeReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
-import { autoDereferenceChatHtml, documentPreviewTarget, findReferencedAgent, loadCommitReferencePreview, loadDocumentLinkPreview, loadFileReferencePreview, loadGuidanceSkillNames, loadProjectLinkPreview, loadRangeReferencePreview, loadReferencePreview, loadTaskReferencePreview, parseFileReference, projectLinkTarget, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
+import { autoDereferenceChatHtml, findReferencedAgent, loadCommitReferencePreview, loadDocumentLinkPreview, loadFileReferencePreview, loadGuidanceSkillNames, loadProjectLinkPreview, loadRangeReferencePreview, loadReferencePreview, loadTaskReferencePreview, parseFileReference, projectLinkTarget, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent, visibleChatEvents } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
 import { FleetUsageLimitNotice } from './FleetUsageLimitNotice'
@@ -6042,7 +6042,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
       // URL and the app route all name the same place.
       const linkHref = chip.getAttribute('href') || ''
       if (chip.tagName === 'A' && !chip.hasAttribute('data-token')
-        && (slidePreviewTarget(linkHref, window.location.href) || documentPreviewTarget(linkHref, window.location.href))) {
+        && slidePreviewTarget(linkHref, window.location.href)) {
         const opened = await showAnySlidePreview(chip.getAttribute('href') || '', chipBox(), `${shape.id}:slide-link`,
           stillHovered)
         if (opened) {

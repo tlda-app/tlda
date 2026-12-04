@@ -1,6 +1,6 @@
 import { esc, renderChatLine, chatMessageVersion } from './chat-render.mjs'
 import { convertChatEvent } from './convert-chat-event.mjs'
-import { parseDocPlace } from '../../shared/doc-place.mjs'
+import { isAssetDocPath, parseDocPlace } from '../../shared/doc-place.mjs'
 import { CANONICAL_RANGE_REFERENCE_SOURCE, CANONICAL_REFERENCE_SOURCE } from '../../shared/canonical-references.mjs'
 import { GUIDANCE_PROJECT, skillNamesFromManifest } from '../../shared/guidance-project.mjs'
 import { isTldaUrl } from './tldaUrl.mjs'
@@ -347,6 +347,7 @@ export function documentPreviewTarget(value, baseUrl) {
   const [, project, version = null, rawFile] = match
   const app = !version && rawFile.startsWith('app/')
   const file = app ? rawFile.slice('app/'.length) : rawFile
+  if (isAssetDocPath(file)) return null
   const path = version ? `/docs/${project}/history/shadow-${version}/quarto/${file}` : `/docs/${project}/${file}`
   return { path, project, version, file, place: { kind: /** @type {const} */ ('slide'), slideId: '' }, href: `${target.origin}${target.pathname}` }
 }
