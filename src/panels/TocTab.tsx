@@ -1,6 +1,6 @@
 import { useWorkshopEffects } from '../workshopEffects'
 import { DownloadIcon } from '../DownloadIcon'
-import { type ReactNode, useState, useEffect, useRef, useCallback, useMemo, useContext, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
+import { type ReactNode, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useContext, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useBook } from '../BookContext'
 import { useEditor, useValue } from 'tldraw'
@@ -106,7 +106,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const [collapsed, setCollapsed] = useState<Set<number> | null>(null)
   const published = !!onOpenPublishedPage
   const bookFiles = published ? pageFilesOverride : undefined
-  const [neighbors, setNeighbors] = useState({ before: 1, after: 1 })
+  const [expanded, setExpanded] = useState({ before: false, after: false })
   const [reloadCount, setReloadCount] = useState(0)
   const [tocLoaded, setTocLoaded] = useState(false)
   const compactControls = useSyncExternalStore(subscribePref, () => getPref('toc-controls-compact'))
@@ -584,13 +584,15 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const publishedPage = (pageFilesOverride?.indexOf(doc?.pages[0]?.file ?? '') ?? -1) + 1
   const currentIndex = publishedPages.indexOf(publishedPage)
   const windowed = currentIndex >= 0 && !normalizedQuery && !foreignShapeId
-  const first = Math.max(0, currentIndex - neighbors.before)
-  const last = Math.min(publishedPages.length - 1, currentIndex + neighbors.after)
+  const first = expanded.before ? 0 : Math.max(0, currentIndex - 1)
+  const last = expanded.after ? publishedPages.length - 1 : Math.min(publishedPages.length - 1, currentIndex + 1)
   const visiblePages = windowed ? new Set(publishedPages.slice(first, last + 1)) : null
   const earlierChapters = useRef<HTMLDivElement>(null)
-  const laterChapters = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (earlierChapters.current) earlierChapters.current.scrollTop = 0 }, [first])
-  useEffect(() => { if (laterChapters.current) laterChapters.current.scrollTop = laterChapters.current.scrollHeight }, [last])
+  // Keep the immediate neighbor beside the current chapter as the earlier list grows upward.
+  useLayoutEffect(() => {
+    const list = earlierChapters.current
+    if (list) list.scrollTop = list.scrollHeight
+  }, [first])
   const pageInView = published ? publishedPage : documentsOnCanvas ? inView.page : 1
   const isOtherDocument = (i: number) => (published || !!documentsOnCanvas) && !foreignShapeId && !normalizedQuery && (items[i]?.canvasPage ?? 1) !== pageInView
   const isDocumentTitleRow = (i: number) => i === 0 || items[i - 1]?.canvasPage !== items[i]?.canvasPage
@@ -1323,14 +1325,14 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       {normalizedQuery && items.length === 0 && <div className="panel-empty">No results</div>}
       {tocLoaded && !normalizedQuery && items.length === 0 && <div className="panel-empty">No headings found</div>}
       {windowed ? <>
-        {first > 0 && <button type="button" className="toc-reveal-chapter" aria-label="Show previous chapter"
-          onClick={() => setNeighbors(n => ({ ...n, before: n.before + 1 }))}>↑</button>}
+        {first > 0 && <button type="button" className="toc-reveal-chapter" aria-label="Show all earlier chapters"
+          onClick={() => setExpanded(sides => ({ ...sides, before: true }))}>↑</button>}
         <div className="toc-window-neighbors" ref={earlierChapters}>{rows.slice(0, currentTitleIndex)}</div>
         {rows[currentTitleIndex]}
         <div className="toc-window-sections">{rows.slice(currentTitleIndex + 1, end)}</div>
-        <div className="toc-window-neighbors" ref={laterChapters}>{rows.slice(end)}</div>
-        {last < publishedPages.length - 1 && <button type="button" className="toc-reveal-chapter" aria-label="Show next chapter"
-          onClick={() => setNeighbors(n => ({ ...n, after: n.after + 1 }))}>↓</button>}
+        <div className="toc-window-neighbors">{rows.slice(end)}</div>
+        {last < publishedPages.length - 1 && <button type="button" className="toc-reveal-chapter" aria-label="Show all later chapters"
+          onClick={() => setExpanded(sides => ({ ...sides, after: true }))}>↓</button>}
       </> : rows}
       {hoveredBipartite && activeBipartite && activeBipartiteItem && typeof document !== 'undefined' && createPortal(
         <div
