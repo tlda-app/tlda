@@ -18,11 +18,10 @@ sign-in link.
 - Never add an `[http_service]` or `[[services]]` block to the Fly
   configuration: the server is reachable only inside the person's tailnet.
 
-The commands below use three values: `TLDA`, the tlda checkout (`tlda/` when
-the setup script cloned it, or the repository root when this environment's
-repository is `tlda-app/tlda`); `APP`, the Fly app name chosen in step 2; and
-`REGION`. Shell variables may not survive from one command to the next, so set
-them at the start of each command, or write the values in.
+The commands below use three values: `TLDA`, the tlda checkout step 1 finds;
+`APP`, the Fly app name chosen in step 2; and `REGION`. Shell variables may not
+survive from one command to the next, so set them at the start of each command,
+or write the values in.
 
 ## 1. Check the environment
 
@@ -39,9 +38,11 @@ environment and start a new session.
 
 ## 2. Create the app and its disk
 
-Ask which city they are near, and pick the closest region from
-`flyctl platform regions`. Choose an app name that is free, for example
-`tlda-` plus a few random characters.
+If `flyctl apps list` already shows a `tlda-…` app, an earlier session started
+this setup: reuse it as `APP`, skip `flyctl apps create`, use the region of its
+`tlda_data` volume, and create the volume only if `flyctl volumes list` lacks
+it. Otherwise ask which city they are near, and pick the closest region from
+`flyctl platform regions`.
 
 ```bash
 APP=tlda-$(head -c3 /dev/urandom | od -An -tx1 | tr -d ' \n'); REGION=<region>
@@ -77,11 +78,8 @@ flyctl deploy --config fly.toml --app "$APP" --ha=false --depot=false
 flyctl machine list --app "$APP"
 ```
 
-`--depot=false` uses Fly's remote builder: the default builder, Depot, speaks
-gRPC, which this session's proxy does not carry. The `cp` gives the build the
-self-host context (full source) whether or not the builder reads the
-Dockerfile's own ignore file; it changes only this session's clone. The image
-is about 5 GB, mostly TeX Live, so the build takes a while.
+`--depot=false` is required: this session's proxy does not carry the default
+builder's gRPC. The image is about 5 GB, so the build takes a while.
 
 A deploy updates a stopped machine but leaves it stopped: if the list shows
 `stopped`, run `flyctl machine start <machine-id> --app "$APP"`.
@@ -91,14 +89,20 @@ Verify: `flyctl logs --app "$APP" --no-tail` shows
 the server's; the name may carry a suffix such as `-2` if the tailnet has
 held earlier servers.
 
-## 4. Join the tailnet and find the server
+## 4. Join the tailnet and pin the server
 
-The session started before the server existed, so its SessionStart hook found
-nothing. Run the hook again:
+Set `TLDA_FLEET_SERVER` to the address from step 3's `ready` line, without its
+trailing `/`, so nothing has to discover the server (another tlda server on the
+tailnet would otherwise be found instead), and run the hook again:
 
 ```bash
+export TLDA_FLEET_SERVER=https://<name>.<tailnet>.ts.net
 bash "$TLDA/scripts/claude-cloud-worker/tailnet-hook.sh"
 ```
+
+Have them add that line, `TLDA_FLEET_SERVER=https://<name>.<tailnet>.ts.net`
+with the real address, to the `tlda` environment's environment variables, so
+every later session uses this server.
 
 Verify: its line reads `tlda tailnet: up as claude-… ; https://….ts.net/api/health …`
 with `"ok":true`. Otherwise the line lists the peers it saw and what each
@@ -116,12 +120,18 @@ otherwise), signed in to the person's Claude account.
 # the file, and prints the result. Carried as base64 so no quoting is nested.
 SCRIPT=$(printf '%s' 'import { readFileSync, writeFileSync } from "node:fs"; import { parseDocument } from "yaml"; const p = "/data/config/server.yaml", d = parseDocument(readFileSync(p, "utf8")); d.setIn(["cloudMachines", "claude-cloud"], { provider: "claude", accountContext: "/data/claude-account" }); writeFileSync(p, d.toString()); console.log(d.toString())' | base64 | tr -d '\n')
 flyctl ssh console --app "$APP" -C "sh -c 'cd /app && echo $SCRIPT | base64 -d | node --input-type=module'"
-flyctl ssh console --app "$APP" --pty -C "sh -c 'mkdir -p /data/claude-account && CLAUDE_CONFIG_DIR=/data/claude-account claude auth login --claudeai'"
+python3 "$TLDA/scripts/claude-cloud-worker/fly-claude-login.py" start "$APP"
 ```
 
-The login prints a sign-in link: give it to the person, and if the command
-then asks for the code the page shows, ask them for that code. Then restart
-so the server reads `server.yaml`:
+It prints a sign-in link. Have them open it, sign in, and tell you the code
+the page shows; then run:
+
+```bash
+python3 "$TLDA/scripts/claude-cloud-worker/fly-claude-login.py" code <code>
+```
+
+It exits 0 when the login succeeded. Then restart so the server reads
+`server.yaml`:
 
 ```bash
 flyctl machine restart "$(flyctl machine list --app "$APP" --json | node -pe 'JSON.parse(require("fs").readFileSync(0))[0].id')" --app "$APP"
@@ -134,7 +144,7 @@ Verify: after the restart, step 4's hook line again shows `"ok":true`.
 The `tlda` MCP server started with the session and failed then, because there
 was no server. If `/mcp` can reconnect it here, do so and call `login()`.
 Otherwise tell the person: start one new session in this same environment and
-type "continue tlda setup"; that session finds the server by itself. Carry on
+type "continue tlda setup"; that session uses `TLDA_FLEET_SERVER`. Carry on
 from step 7 there, with `APP` from `flyctl apps list`.
 
 Verify: `login()` succeeds.
