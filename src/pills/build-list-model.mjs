@@ -35,8 +35,9 @@ function projectState(project) {
 }
 
 // Which declared root an error belongs to: its own path, or the root whose
-// file name it carries. Anything else is the main document's.
-function rootForError(error, roots, mainFile) {
+// file name it carries. Anything else is the paper the build made, else the
+// first declared root's.
+function rootForError(error, roots, paper) {
   const file = String(error?.file || '').replace(/^\.\//, '')
   if (file) {
     const exact = roots.find(root => root === file || file.endsWith(`/${root}`))
@@ -45,12 +46,12 @@ function rootForError(error, roots, mainFile) {
     const byLeaf = roots.find(root => root.split('/').pop() === leaf)
     if (byLeaf) return byLeaf
   }
-  return mainFile && roots.includes(mainFile) ? mainFile : roots[0] || null
+  return paper && roots.includes(paper) ? paper : roots[0] || null
 }
 
 /**
  * @typedef {{ file?: string, line?: number | null, message: string }} ListedError
- * @typedef {{ name: string, title?: string, mainFile?: string, archived?: boolean | null,
+ * @typedef {{ name: string, title?: string, targets?: Array<{ mainFile?: string }>, archived?: boolean | null,
  *   documentRoots?: Array<string | { path: string }>, lastBuild?: string | null,
  *   buildStatus?: string | null }} ListedProject
  * @param {{ projectName: string, projects?: ListedProject[], errors?: ListedError[],
@@ -59,10 +60,10 @@ function rootForError(error, roots, mainFile) {
 export function buildListModel({ projectName, projects = [], errors = [], building = false, now = Date.now() }) {
   const project = projects.find(item => item?.name === projectName) || { name: projectName }
   const declared = (project.documentRoots || []).map(rootPath).filter(Boolean)
-  const roots = declared.length ? declared : [project.mainFile].filter(Boolean)
+  const roots = declared
   const errorsByRoot = new Map(roots.map(root => [root, []]))
   for (const error of errors) {
-    const root = rootForError(error, roots, project.mainFile)
+    const root = rootForError(error, roots, project.targets?.[0]?.mainFile)
     if (root) errorsByRoot.get(root).push(error)
   }
   const { state, at } = projectState(project)

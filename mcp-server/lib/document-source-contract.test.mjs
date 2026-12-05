@@ -16,7 +16,7 @@ function readerFor(sourceRoute, response) {
   const calls = []
   const reader = createDocumentReader({ serverFetch: async (url, options) => {
     calls.push(url)
-    if (url === base) return { mainFile: file }
+    if (url === base) return { mainFile: file, documentRoots: [file] }
     assert.equal(url, sourceRoute, 'selected source namespace must not change')
     return response(options)
   } })

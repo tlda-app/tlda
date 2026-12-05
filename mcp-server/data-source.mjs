@@ -368,7 +368,6 @@ function buildManifestFromProjects() {
         documents[entry.name] = {
           title: proj.title || entry.name,
           pages: proj.pages || 0,
-          mainFile: proj.mainFile,
         }
       } catch { /* skip dirs without valid project.json */ }
     }

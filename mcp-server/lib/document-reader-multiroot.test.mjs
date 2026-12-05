@@ -30,7 +30,7 @@ function readerFor({ targets, mainFile = 'manuscript.tex', files = null, pages =
   }
   const serverFetch = async url => {
     if (url === `/api/projects/${PROJECT}`) {
-      return { mainFile, ...(targets ? { targets } : {}) }
+      return { mainFile, documentRoots: [mainFile], ...(targets ? { targets } : {}) }
     }
     if (url === `/api/projects/${PROJECT}/files`) return { files: files ?? Object.keys(sources) }
     const mapMatch = /^\/docs\/[^/]+\/(.+)$/.exec(url)

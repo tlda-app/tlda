@@ -5047,7 +5047,9 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     let texBase = 'main'
     try {
       const pj = JSON.parse(fs.readFileSync(projJson, 'utf8'))
-      if (pj.mainFile) texBase = pj.mainFile.replace(/\.tex$/, '')
+      // The last build's first target, else the first declared TeX root.
+      const tex = pj.targets?.[0]?.mainFile || (pj.documentRoots || []).map(r => typeof r === 'string' ? r : r?.path).find(p => typeof p === 'string' && /\.tex$/i.test(p))
+      if (tex) texBase = tex.replace(/\.tex$/, '').split('/').pop()
     } catch { /* project.json missing — use default texBase */ }
 
     let labels = []

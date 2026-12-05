@@ -3311,8 +3311,10 @@ const handleToolWithOutput = withToolOutput(async (request) => {
         targets = projectTargets(pj);
         if (targets) {
           bases = targets.map(t => t.texBase);
-        } else if (pj.mainFile) {
-          bases = [pj.mainFile.replace(/\.tex$/, '')];
+        } else {
+          // The first declared TeX root: a project has no main file.
+          const tex = (pj.documentRoots || []).map(r => typeof r === 'string' ? r : r?.path).find(p => typeof p === 'string' && /\.tex$/i.test(p))
+          if (tex) bases = [tex.replace(/\.tex$/, '').split('/').pop()]
         }
       } catch {}
 

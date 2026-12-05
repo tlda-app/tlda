@@ -504,7 +504,7 @@ function OutlineSourceDrawer({
     return () => abort.abort()
   }, [])
 
-  const file = project === projectName ? sourceFile : (decks.find(d => d.name === project)?.mainFile || '')
+  const file = project === projectName ? sourceFile : (decks.find(d => d.name === project)?.deckFile || '')
 
   useEffect(() => {
     let alive = true

@@ -74,7 +74,7 @@ after(() => { globalThis.fetch = originalFetch })
 // listener or contacting a live fleet. Only server/storage boundaries are supplied.
 const source = readFileSync(new URL('./index.mjs', import.meta.url), 'utf8')
 let dispatch
-const reader = createDocumentReader({ serverFetch: async url => url.includes('/source/') ? event.text : { mainFile: 'paper.md' } })
+const reader = createDocumentReader({ serverFetch: async url => url.includes('/source/') ? event.text : { mainFile: 'paper.md', documentRoots: ['paper.md'] } })
 const states = [1, 2].map(frame => ({ slideIndex: 1, frame, totalFrames: 2, title: 'Accepted text', slideId: 'accepted', text: event.text }))
 const context = vm.createContext({
   withOutputOption, withToolOutput, SOURCE_TOOL, TEX_OUTLINE_TOOL, VIEW_TOOL, REHEARSE_TOOL, ATTEND_TOOL, getFleetTools,

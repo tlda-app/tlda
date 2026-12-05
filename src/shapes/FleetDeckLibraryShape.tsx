@@ -349,8 +349,8 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
           targetFile = hostDeckFile
         } else {
           const summary = deckProjects.find(p => p.name === effectiveProject)
-          if (summary?.mainFile) {
-            targetFile = summary.mainFile
+          if (summary?.deckFile) {
+            targetFile = summary.deckFile
           } else if (hostDeckFile) {
             targetFile = hostDeckFile
           }

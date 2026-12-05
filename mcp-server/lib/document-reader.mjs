@@ -413,9 +413,12 @@ function viewUploadCache(recordPath, artifactId) {
     let cfg;
     try { cfg = await serverFetch(`/api/projects/${encodeURIComponent(doc)}`); }
     catch (e) { return { content: [{ type: 'text', text: projectMetadataFailure('ref', doc, e) }], isError: true }; }
-    const mainFile = cfg.mainFile || cfg.main;
+    // The paper the last build made, else the first declared root, as stored:
+    // a project has no main file.
+    const declaredRoots = (Array.isArray(cfg.documentRoots) ? cfg.documentRoots.map(r => typeof r === 'string' ? r : r?.path).filter(Boolean) : []);
+    const mainFile = cfg.targets?.[0]?.mainFile || declaredRoots[0] || null;
     const file = args.file || mainFile;
-    if (!file) return { content: [{ type: 'text', text: `read_project: no file given and project "${doc}" has no mainFile.` }], isError: true };
+    if (!file) return { content: [{ type: 'text', text: `read_project: no file given and project "${doc}" declares no document root.` }], isError: true };
     let relFile = String(file).replaceAll('\\', '/').replace(/^\.\/+/, '');
     if (path.posix.isAbsolute(relFile) || path.win32.isAbsolute(relFile) || relFile.includes('\0') || relFile.split('/').includes('..')) {
       return { content: [{ type: 'text', text: `read_project: file must be project-relative: ${file}` }], isError: true };
@@ -460,7 +463,8 @@ function viewUploadCache(recordPath, artifactId) {
       // root that defines it. Without recorded targets this is the one
       // legacy main-file map read.
       const targets = projectTargets(cfg);
-      const bases = targets ? targets.map(t => t.texBase) : [String(mainFile || 'main').replace(/\.tex$/, '')];
+      const firstTex = declaredRoots.find(root => /\.tex$/i.test(root));
+      const bases = targets ? targets.map(t => t.texBase) : [String(firstTex || 'main').replace(/\.tex$/, '').split('/').pop()];
       const sourceMaps = [];
       let fetchError = null;
       for (const texBase of bases) {
@@ -473,7 +477,7 @@ function viewUploadCache(recordPath, artifactId) {
         return { content: [{ type: 'text', text: `read_project: ref lookup unavailable for ${doc} (${fetchError?.message || 'not found'} — build the project first).` }], isError: true };
       }
       const q = String(args.ref).trim();
-      const rootOf = base => targets?.find(t => t.texBase === base)?.mainFile ?? (!targets ? mainFile : null);
+      const rootOf = base => targets?.find(t => t.texBase === base)?.mainFile ?? (!targets ? firstTex : null);
       const filesOf = ({ texBase, map }) => [rootOf(texBase), ...Object.values(map?.pages || {}).flat().map(row => row?.file)];
       const scoped = args.target !== undefined || Boolean(args.file);
       if (args.target !== undefined && !bases.includes(args.target)) {
@@ -1356,7 +1360,9 @@ function viewUploadCache(recordPath, artifactId) {
       return { content: [{ type: 'text', text: e.message }], isError: true };
     }
 
-    const sourceFile = entry?.source?.file || info?.mainFile || info?.main || null;
+    const sourceFile = entry?.source?.file
+      || (Array.isArray(info?.documentRoots) ? info.documentRoots.map(r => typeof r === 'string' ? r : r?.path).find(p => typeof p === 'string' && /\.qmd$/i.test(p)) : null)
+      || null;
     if (!sourceFile) {
       return { content: [{ type: 'text', text: `view: deck "${entry.file}" in project "${project}" has no associated source file.` }], isError: true };
     }

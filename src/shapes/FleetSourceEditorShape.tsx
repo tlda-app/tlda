@@ -6,6 +6,7 @@
  * Edits bind to the server-side source room. The room is the browser
  * participant and pushes checkpoints through the normal project authority path.
  */
+import { firstDeclaredRootPath } from '../projectRoots'
 import {
   stopEventPropagation,
   useEditor,
@@ -1549,7 +1550,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         if (!res.ok) throw new Error(`project ${res.status}`)
         const info = await res.json()
         projectInfoRef.current = info
-        const nextFile = normalizeFile(info?.mainFile || 'main.tex')
+        // The paper the last build made, else the project's first declared root.
+        const nextFile = normalizeFile(info?.targets?.[0]?.mainFile || firstDeclaredRootPath(info) || 'main.tex')
         if (cancelled) return
         setFile(nextFile)
         setTrackedAnchor(prev => ({ ...prev, file: nextFile }))

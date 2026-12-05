@@ -133,7 +133,11 @@ export async function documentSourceFile({ url = '', source = '', project = '', 
         file = listing.documents?.find(document => document.outputFile === (linked || rendered))?.sourceFile || ''
       }
     }
-    if (!file && allowMainFile && !place?.version && (info.targets || []).length <= 1 && (info.format === 'pdf' || !rendered)) file = info.mainFile || ''
+    if (!file && allowMainFile && !place?.version && (info.targets || []).length <= 1 && (info.format === 'pdf' || !rendered)) {
+      // The paper the last build made, else the project's first declared root.
+      const roots = Array.isArray(info.documentRoots) ? info.documentRoots.map(root => typeof root === 'string' ? root : root?.path).filter(Boolean) : []
+      file = info.targets?.[0]?.mainFile || roots[0] || ''
+    }
   }
   return { owner, file, version: place?.version || null }
 }

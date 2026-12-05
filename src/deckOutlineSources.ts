@@ -2,6 +2,7 @@
 // versions, or another deck, as the outline's `from=` / `rev=` lines name them.
 import { STORE_HTTP } from './activeConfig'
 import { appendToken } from './authToken'
+import { firstDeclaredRootPath } from './projectRoots'
 
 const apiPath = (project: string, path: string) =>
   `${STORE_HTTP.replace(/\/$/, '')}/api/projects/${encodeURIComponent(project)}${path}`
@@ -42,7 +43,8 @@ export async function fetchDeckSource(
 export interface DeckProjectSummary {
   name: string
   title: string
-  mainFile: string
+  /** The deck's own root: its first declared .qmd. */
+  deckFile: string
 }
 
 /** The projects whose main document is a Quarto deck. */
@@ -52,22 +54,22 @@ export async function listDeckProjects(signal?: AbortSignal): Promise<DeckProjec
   const data = await res.json()
   const projects: Array<Record<string, unknown>> = Array.isArray(data?.projects) ? data.projects : []
   return projects
-    .filter(p => {
-      const main = String(p.mainFile || '')
-      if (!/\.qmd$/i.test(main) || p.archived === true) return false
-      return p.documentFormat === 'slides' || p.renderedFormat === 'slides' || /(^|\/)decks\//.test(main)
+    .map(p => ({ p, deck: firstDeclaredRootPath(p, path => /\.qmd$/i.test(path)) }))
+    .filter(({ p, deck }) => {
+      if (!deck || p.archived === true) return false
+      return p.documentFormat === 'slides' || p.renderedFormat === 'slides' || /(^|\/)decks\//.test(deck)
     })
-    .map(p => ({ name: String(p.name), title: String(p.title || p.name), mainFile: String(p.mainFile) }))
+    .map(({ p, deck }) => ({ name: String(p.name), title: String(p.title || p.name), deckFile: deck as string }))
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-async function fetchProjectMainFile(project: string, signal?: AbortSignal): Promise<string> {
+async function fetchProjectDeckFile(project: string, signal?: AbortSignal): Promise<string> {
   const res = await fetch(appendToken(apiPath(project, '')), { signal })
   if (!res.ok) throw new Error(`${project}: HTTP ${res.status}`)
   const data = await res.json()
-  const main = data?.mainFile || data?.documentRoots?.[0]?.path || data?.documentRoots?.[0]
-  if (!main) throw new Error(`${project} names no main deck file`)
-  return String(main)
+  const deck = firstDeclaredRootPath(data, path => /\.qmd$/i.test(path)) || firstDeclaredRootPath(data)
+  if (!deck) throw new Error(`${project} declares no document root (documentRoots ${JSON.stringify(data?.documentRoots ?? null)})`)
+  return deck
 }
 
 /** Where an outline provenance key (`proj@rev`, `proj`, `@rev`) points. */
@@ -85,7 +87,7 @@ export async function fetchOutlineSourceKey(
   signal?: AbortSignal,
 ): Promise<string> {
   const { project, revision } = parseOutlineSourceKey(key, here)
-  const file = project === here.project ? here.sourceFile : await fetchProjectMainFile(project, signal)
+  const file = project === here.project ? here.sourceFile : await fetchProjectDeckFile(project, signal)
   return (await fetchDeckSource(project, file, revision, signal)).source
 }
 
