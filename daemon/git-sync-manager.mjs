@@ -914,7 +914,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       mode: item.mirrorMode === 'tlda-project' ? 'tlda-project' : 'branch',
       project: item.project,
       daemonId,
-      onRemoteSettled: () => cluster.note(path.join(item.sourceDir, item.mainFile || '.')),
+      onRemoteSettled: () => cluster.note(path.join(item.sourceDir, rootPaths(item.documentRoots)[0] || '.')),
       onPublishFailed: onRemotePublishFailed,
       log,
       // The bridge fetches outside the checkout's serialized chain and merges
@@ -1054,10 +1054,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
     if (runtimes.has(item.project)) {
       const runtime = runtimes.get(item.project)
-      if (Object.hasOwn(item, 'mainFile') && (item.mainFile ?? null) !== (runtime.item.mainFile ?? null)) {
-        // The default document changed; the roots do not depend on it.
-        runtime.item.mainFile = item.mainFile
-      }
       return Promise.resolve(runtime)
     }
     let reservation = starts.get(item.project)
@@ -1433,8 +1429,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         const project = byName.get(item.project)
         // The burst path (headChanged) already starts from the bindings file with
         // no server-membership check; sync() does the same now. Server metadata
-        // only enriches: a binding without it starts from its local record, with
-        // the record's own mainFile (if any) standing in for the server's.
+        // only enriches: a binding without it starts from its local record.
         if (!project) {
           log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
         }
@@ -1453,8 +1448,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           current = { ...item, documentRoots: project.documentRoots }
         }
         try {
-          const mainFile = project && Object.hasOwn(project, 'mainFile') ? project.mainFile : current.mainFile || null
-          prepared.push(await start({ ...current, mainFile }, { prepareOnly: true, deferRemotePoll: !prepareOnly }))
+          prepared.push(await start(current, { prepareOnly: true, deferRemotePoll: !prepareOnly }))
         } catch (error) {
           if (error.code === 'ERR_SOURCE_START_CANCELLED') continue
           await reportSourceStartupWarning(item, `watcher initialization failed: ${error.message}`)
@@ -1517,7 +1511,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // the in-app editor re-submits after a head change and as a WrongHead
     // push already does -- not on the person's next edit, which left it
     // unpublished and unannounced (docs/what-sync-owes.md B1, B3).
-    const member = item.mainFile || item.documentRoots?.[0]
+    // The first declared root: a project has no main file.
+    const member = rootPaths(item.documentRoots)[0]
     if (result?.ok && result.status === 'merged' && member) runtime.cluster.note(path.join(item.sourceDir, member), 'head-merged')
     if (result?.ok && runtime.remoteBridge && revision) await runtime.remoteBridge.publish(revision)
     return result

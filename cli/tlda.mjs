@@ -573,10 +573,11 @@ async function createProjectApi(body) {
 }
 
 // What `tlda project link` prints when the project already existed and the server
-// rewrote its main file and document roots to the ones just linked.
+// rewrote its document roots to the ones just linked.
 function relinkedMessage(name, project) {
   const removed = project.removedRoots || []
-  return `Project "${name}" exists; its main file is now ${project.mainFile}${removed.length ? `; removed roots: ${removed.join(', ')}` : ''}.`
+  const roots = (project.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path).filter(Boolean)
+  return `Project "${name}" exists; its documents are now ${roots.join(', ') || 'none'}${removed.length ? `; removed roots: ${removed.join(', ')}` : ''}.`
 }
 
 const SOURCE_PUSH_MAX_RAW_BYTES = 20 * 1024 * 1024
@@ -1146,7 +1147,9 @@ async function cmdBookPath() {
   }
   const name = resolveBookProject(query, bindings)
   const project = await api('GET', `/api/projects/${encodeURIComponent(name)}`)
-  console.log(bookMainDirectory(name, project.mainFile, bindings))
+  // The item's QMD: its first declared .qmd root.
+  const qmd = (project.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path).find(path => /\.qmd$/i.test(path || ''))
+  console.log(bookMainDirectory(name, qmd, bindings))
 }
 
 async function cmdBookComplete() {
@@ -8451,7 +8454,7 @@ async function cmdDoctor() {
     }
   }
 
-  // 7. Project state — durable build errors and dangling mainFile.
+  // 7. Project state — durable build errors and declared roots missing on disk.
   if (serverRunning) {
     try {
       const data = await api('GET', '/api/projects', null, { timeoutMs: 5000 })
@@ -8462,22 +8465,23 @@ async function cmdDoctor() {
           projectIssues.push({ p, kind: 'build-broken', detail: p.buildStatus })
           continue
         }
-        if (p.sourceDir && p.mainFile) {
-          const mainPath = join(p.sourceDir, p.mainFile)
-          if (!existsSync(mainPath)) {
-            projectIssues.push({ p, kind: 'main-missing', detail: p.mainFile })
+        if (p.sourceDir) {
+          const missing = (p.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path)
+            .filter(path => path && !existsSync(join(p.sourceDir, path)))
+          if (missing.length) {
+            projectIssues.push({ p, kind: 'root-missing', detail: missing.join(', ') })
             continue
           }
         }
       }
       if (projectIssues.length === 0) {
-        ok('All projects healthy (builds, mainFile, freshness)')
+        ok('All projects healthy (builds, document roots, freshness)')
       } else {
         for (const { p, kind, detail } of projectIssues) {
           if (kind === 'build-broken') {
             fail(`Project "${p.name}" build ${detail}`, `tlda project errors ${p.name}`)
-          } else if (kind === 'main-missing') {
-            fail(`Project "${p.name}" mainFile missing: ${detail}`, `edit ${p.sourceDir.replace(homedir(), '~')}/project.json or recreate project`)
+          } else if (kind === 'root-missing') {
+            fail(`Project "${p.name}" declares document roots that are not in ${p.sourceDir.replace(homedir(), '~')}: ${detail}`, `tlda project link ${p.name} <the roots that exist> (run in ${p.sourceDir.replace(homedir(), '~')})`)
           } else if (kind === 'stale') {
             fail(`Project "${p.name}" stale: ${detail}`, `tlda project push ${p.name} --dir ${p.sourceDir} && tlda build ${p.name}`)
           }
