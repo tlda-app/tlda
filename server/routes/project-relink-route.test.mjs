@@ -82,3 +82,45 @@ test('a relink rewrites the stored main file, format and roots; a plain create o
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// A project is its document roots. A create or relink that sends only roots
+// records the format their build is owned by; a body format is the named
+// root's own format, not the record's.
+test('roots alone create and relink a project; a body format is the named root\'s', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-project-roots-route-'))
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => { req.authLevel = 'rw'; next() })
+  app.use('/api/projects', projectRoutes)
+  const server = createServer(app)
+  try {
+    await initProjectStore(join(root, 'projects'))
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${server.address().port}/api/projects`
+    const post = body => fetch(base, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const read = async () => (await fetch(`${base}/notes`)).json()
+
+    const created = await post({ name: 'notes', documentRoots: [{ path: 'a.md', format: 'markdown' }, { path: 'b.md', format: 'markdown' }] })
+    assert.equal(created.status, 201)
+    assert.equal((await read()).format, 'markdown', 'not the svg default')
+    assert.equal((await read()).mainFile, undefined, 'no main file is invented')
+
+    // A relink to a deck beside the notes: the deck owns the build.
+    const before = (await read()).documentRoots
+    const relinked = await post({ name: 'notes', relink: true, expectedDocumentRoots: before,
+      documentRoots: [{ path: 'a.md', format: 'markdown' }, { path: 'b.md', format: 'markdown' }, { path: 'talk.qmd', format: 'qmd' }] })
+    assert.equal(relinked.status, 200)
+    assert.equal((await read()).format, 'qmd')
+
+    // `--format qmd` on a .md names that root's format: a note rendered by Quarto.
+    const formatted = await post({ name: 'notes', relink: true, expectedDocumentRoots: (await read()).documentRoots,
+      mainFile: 'a.md', format: 'qmd', documentRoots: ['a.md', 'b.md', 'talk.qmd'] })
+    assert.equal(formatted.status, 200)
+    const roots = (await read()).documentRoots
+    assert.deepEqual(roots.map(r => [r.path, r.format]), [['a.md', 'qmd'], ['b.md', 'markdown'], ['talk.qmd', 'qmd']])
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

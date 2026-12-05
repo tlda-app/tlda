@@ -570,11 +570,15 @@ router.post('/', requireOperatorWrite, async (req, res) => {
       const { project, removedRoots } = await serializeProjectStoreOperation(name, async () => {
         const current = await readProject(name)
         if (!current) throw new Error(`Project ${name} disappeared while relinking`)
-        const relinkedFormat = format || formatForDocumentPath(mainFile) || undefined
+        // A body format is the named root's own format, as at creation; the
+        // record's format is the one its roots' build is owned by.
         const nextRoots = normalizeDocumentRoots(documentRoots, {
-          mainFile: Array.isArray(documentRoots) ? null : mainFile,
+          mainFile: Array.isArray(documentRoots) && documentRoots.length === 0 ? null : mainFile,
+          mainFormat: format || null,
           existing: current.documentRoots,
         })
+        const ownerFormat = buildFormatOf({ documentRoots: nextRoots })
+        const relinkedFormat = ownerFormat && ownerFormat !== current.format ? ownerFormat : undefined
         const kept = new Set(nextRoots.map(root => root.path))
         const removedRoots = (current.documentRoots || [])
           .map(root => typeof root === 'string' ? root : root?.path)

@@ -25,7 +25,7 @@ import { createSourceLifecycleStore } from './source-lifecycle.mjs'
 import { createSourceGitStore } from './source-git-store.mjs'
 import { ProjectFilesStoreClient } from './project-files-store-client.mjs'
 import { resolveFromProjects } from './project-former-names.mjs'
-import { defaultTexTarget, formatForDocumentPath } from '../../shared/document-roots.mjs'
+import { buildFormatOf, defaultTexTarget, formatForDocumentPath } from '../../shared/document-roots.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
@@ -294,7 +294,8 @@ export function createProject({ name, title, mainFile, format = null, documentRo
   mkdirSync(join(dir, 'source'), { recursive: true })
   mkdirSync(join(dir, 'output'), { recursive: true })
 
-  format = formatForNewProject(mainFile, format)
+  // The record's format is the one its declared roots' build is owned by.
+  format = buildFormatOf({ documentRoots: declaredRoots }) || formatForNewProject(mainFile, format)
   const project = {
     name,
     title: title || name,
