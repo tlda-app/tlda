@@ -2674,6 +2674,10 @@ async function compileLatexTargets({ name, ctx, status, mainFiles, srcDir, outDi
     // collisions are avoided via texBase-prefixed filenames.
     const tBuildDir = join(tmpdir(), `tlda-build-${name}-${tBase}-${Date.now()}`)
     mkdirSync(tBuildDir, { recursive: true })
+    // The scratch dir goes however this target ends: a failed compile, a
+    // superseded build, or any throw below. On the executor TMPDIR is its
+    // rsync-instances module, and failed TeX builds left these there.
+    try {
 
     const tCtx = {
       ...ctx,
@@ -2754,8 +2758,10 @@ async function compileLatexTargets({ name, ctx, status, mainFiles, srcDir, outDi
     }
     saveBuildCache(tCtx)
 
-    // Clean up this target's scratch build dir before the next iteration.
-    try { rmSync(tBuildDir, { recursive: true, force: true }) } catch { /* scratch cleanup is best-effort; the temp dir is outside every published tree */ }
+    } finally {
+      // Clean up this target's scratch build dir before the next iteration.
+      try { rmSync(tBuildDir, { recursive: true, force: true }) } catch { /* scratch cleanup is best-effort; the temp dir is outside every published tree */ }
+    }
   }
   } // end pass loop
 
