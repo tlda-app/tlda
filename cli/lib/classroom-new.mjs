@@ -170,7 +170,12 @@ export function withBookChapter(configText, path) {
   if (lines.some(line => listed.test(line))) return configText
   let anchor = lines.findIndex(line => /^    -\s+(?:chapters\/chapter-programming-reference\.qmd|references\.qmd)\s*$/.test(line))
   if (anchor >= 0) {
-    const indent = lines.slice(0, anchor).some(line => /^    -\s+part:\s+/.test(line)) ? '        ' : '    '
+    // The new entry joins the list of the entry directly above the anchor: the
+    // last part's chapters when a part ends there, the top-level list when a
+    // top-level entry (a homework, say) does. A deeper indent under a
+    // top-level entry is a YAML continuation of that entry, not an item.
+    const above = lines.slice(0, anchor).reverse().find(line => /^\s*-\s/.test(line))
+    const indent = (above || lines[anchor]).match(/^\s*/)[0]
     lines.splice(anchor, 0, `${indent}- ${path}\n`)
     return lines.join('')
   }
