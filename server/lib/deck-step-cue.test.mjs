@@ -76,7 +76,7 @@ test('explicit-only .step-cue renders subtle › when empty and › Label when e
   assert.equal(cues[1].textContent, '› Simulation')
 })
 
-test('[words]{.step-cue data-label} shows its words as slide text before the cue; empty words show the label; no label is a bare cue', () => {
+test('[words]{.step-cue data-label} shows only its words on the slide; empty words show the label; no label is a bare cue', () => {
   const dom = new JSDOM(`<!doctype html><html><head></head><body>
     <div class="reveal"><div class="slides">
       <section>
@@ -102,12 +102,15 @@ test('[words]{.step-cue data-label} shows its words as slide text before the cue
   const cues = slide.querySelectorAll('.step-cue')
   assert.equal(cues.length, 5)
 
-  // 1. The words read as ordinary text, then the faint zero-width `› label`.
-  assert.equal(paragraphs[0].innerHTML, 'Now we make the <em>calls.</em><span class="step-cue" data-label="Make the calls" data-step-cue-ready="1" data-step-cue-explicit="Make the calls" data-cue-indexv="0" data-cue-step="1" data-cue-fragment="0" data-step-cue-bound="1"><span class="step-cue-label">› Make the calls</span></span>')
-  assert.equal(paragraphs[0].textContent, 'Now we make the calls.› Make the calls')
-  assert.equal(cues[1].textContent, '› Make the calls')
+  // 1. The words read as ordinary text, and nothing else is drawn: the cue is
+  // not displayed, so no marker or label reaches the slide.
+  assert.equal(paragraphs[0].firstChild.textContent + paragraphs[0].children[0].outerHTML, 'Now we make the <em>calls.</em>')
+  assert.equal(cues[1].getAttribute('data-step-cue-words'), '1')
+  assert.equal(dom.window.getComputedStyle(cues[1]).display, 'none')
+  assert.equal(dom.window.getComputedStyle(cues[0]).display, 'none', 'a heading cue with words draws nothing either')
   // 2. No words: `› label`, as the old `[Label]{.step-cue}` looks.
   assert.equal(cues[2].textContent, '› Draw again')
+  for (const shown of [cues[2], cues[3], cues[4]]) assert.notEqual(dom.window.getComputedStyle(shown).display, 'none')
   // 3. No words and no label: a bare `›`.
   assert.equal(cues[3].textContent, '›')
   // The older form is unchanged: its words are the label.
@@ -124,7 +127,7 @@ test('[words]{.step-cue data-label} shows its words as slide text before the cue
   // After it runs the outline title is unchanged, and running again moves nothing.
   assert.equal(extractDeckSlideOutline(slide, 0).title, 'Then we decide.')
   initStepCues(document, reveal)
-  assert.equal(paragraphs[0].textContent, 'Now we make the calls.› Make the calls')
+  assert.equal(paragraphs[0].textContent, 'Now we make the calls.')
 })
 
 test('zero-layout-width CSS anchors .step-cue at width: 0 with overflowing nowrap label and print hiding', () => {

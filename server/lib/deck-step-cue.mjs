@@ -5,9 +5,11 @@
  * Product rules (Skip, 2026-11-12):
  * 1. Explicit-only `.step-cue`:
  *    - `[words]{.step-cue data-label="label"}`, the one syntax slides and
- *      chapters share: the words are ordinary slide text, followed by the cue's `› label`; empty words give
- *      `› label`, and an empty label a bare `›`. Without `data-label` the
- *      older forms below still hold.
+ *      chapters share: on a slide the words are ordinary text and nothing
+ *      else is drawn; the label belongs to the chapter's margin. With no
+ *      words, `[]{.step-cue data-label="label"}` renders `› label`, and an
+ *      empty label a bare `›`. Without `data-label` the older forms below
+ *      still hold.
  *    - Empty `[]{.step-cue}` renders a subtle muted `›`.
  *    - Explicit `[Simulation]{.step-cue}` renders `› Simulation`.
  *    - Zero layout width (`display: inline-block; width: 0; overflow: visible;
@@ -71,6 +73,7 @@ export const STEP_CUE_CSS = [
   '.reveal .step-cue > .step-cue-label:hover, .step-cue > .step-cue-label:hover {',
   '  opacity: 0.65;',
   '}',
+  '.reveal .step-cue[data-step-cue-words], .step-cue[data-step-cue-words] { display: none !important; }',
   '.step-cue-position { padding-left: 0.3em; font-size: 0.75em; font-variant-numeric: tabular-nums; opacity: 0.8; }',
   '.reveal .step-cue[data-cue-satisfied="true"], .step-cue[data-cue-satisfied="true"],',
   '.reveal .step-cue[data-cue-satisfied="true"] > .step-cue-label, .step-cue[data-cue-satisfied="true"] > .step-cue-label {',
@@ -383,10 +386,11 @@ export function initStepCues(root, reveal) {
         var raw
         if (cue.hasAttribute('data-label')) {
           // `[words]{.step-cue data-label="label"}`, the syntax slides share
-          // with chapters: the words are slide text, so they move out in
-          // front of the cue and read as ordinary text; the cue keeps only
-          // its marker, `› label`.
+          // with chapters: the words move out in front of the cue and read as
+          // ordinary text, and a cue that had words draws nothing on the slide.
+          // Without words it is its marker, `› label`.
           raw = String(cue.getAttribute('data-label') || '').replace(/\s+/g, ' ').trim()
+          if (/\S/.test(cue.textContent || '')) cue.setAttribute('data-step-cue-words', '1')
           while (cue.firstChild && cue.parentNode) cue.parentNode.insertBefore(cue.firstChild, cue)
         } else {
           // `[Label]{.step-cue}`: the words are the label.
@@ -396,7 +400,9 @@ export function initStepCues(root, reveal) {
         cue.setAttribute('data-step-cue-ready', '1')
         cue.setAttribute('data-step-cue-explicit', raw)
         var labelText = raw ? '› ' + raw : '›'
-        if (doc && typeof doc.createElement === 'function') {
+        if (cue.getAttribute('data-step-cue-words') === '1') {
+          cue.textContent = ''
+        } else if (doc && typeof doc.createElement === 'function') {
           cue.textContent = ''
           var label = doc.createElement('span')
           label.className = 'step-cue-label'
