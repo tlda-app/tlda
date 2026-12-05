@@ -8,17 +8,17 @@ A tlda document has three independent axes:
 | renderer | `latex`, `quarto`, `markdown`, `identity` | build routing |
 | document format | `paged`, `html`, `slides` | viewer and interaction model |
 
-These are stored as `sourceFormat`, `renderer`, and `documentFormat`, and they
-are authoritative for source and build identity.
+A project has no format and no main file of its own: it is a set of document
+roots, `documentRoots: [{ path, format }]`, and each root carries its format.
+The source format and renderer are derived from the roots and never stored;
+`documentFormat` (and `renderedFormat`, a Quarto build's deck or page) are the
+last build's facts, kept on the record until the per-root manifests carry them
+(see [Not yet per root](#not-yet-per-root)).
 
-**A record carrying only the older `format` field is derived from, not
-rejected.** `documentAxes()` maps the legacy value to the three axes; a project
-written as `format: 'svg'` reads back as `tex`/`latex`/`paged`. An earlier
-version of this layer did reject such records at startup, and that sentence
-stood here describing it — but the rejection meant the server would not start
-against any store that predated the change, which is every existing store. The
-derivation replaced it. There is still no migration step, because none is
-needed: nothing has to be rewritten for a legacy record to resolve.
+The store drops `format`, `mainFile` and any stored `sourceFormat`/`renderer`
+from a record it reads, and deletes them on the record's next write; there is
+no migration. Project create and relink take only `documentRoots`, and refuse a
+request that still names `mainFile` or `format`, saying what it sent.
 
 Every builder returns a document manifest and `buildDocument()` writes it to
 `output/document-manifest.json`. It identifies the source root and renderer, the
@@ -47,8 +47,9 @@ Beside the project's `document-manifest.json`, every build also writes one
 manifest per declared root, `output/documents/<root>.json`, in the same
 `tlda-document` shape, and an index, `output/documents.json`, listing every
 declared root with whether it was built and, if not, why
-(`server/lib/root-manifests.mjs`). Readers still use the project manifest;
-they move to the per-root files in the next step.
+(`server/lib/root-manifests.mjs`). Server readers that go through
+`readProjectDocuments` use the index; the other readers still use the project
+manifest (see [Not yet per root](#not-yet-per-root)).
 Each returns one `BuildResult`, and `buildDocument()` is the completion
 boundary for every adapter, LaTeX included: it records the version disposition,
 publishes the manifest and project state, signals reload, and reports success,
@@ -196,3 +197,37 @@ node scripts/chosen-depth-built-page.mjs --server http://localhost:5176 --token 
 - the source-map lookup;
 - the verdict, on pages built from the synthetic paper with `latex` and `dvisvgm` using the server's flags; this test is skipped where those tools are missing;
 - the run's flow, against a recorded server.
+
+## Not yet per root
+
+A project is its roots, but some outputs and viewer features are still one per
+project. Each is a known limit, to be made per root; none is a missing
+document.
+
+**The project manifest, `page-info.json`, and the last build's
+`renderedFormat`/`documentFormat` become per root together.** The owner
+format's adapter writes the project's single `output/page-info.json` (above),
+and `output/document-manifest.json` is the same kind of slot. Removing the
+manifest alone would only move the owner's manifest to another path, so the
+two go together, with the record's two build facts moving into the per-root
+manifests. The owner mark in `documents.json` then goes too. The readers that
+still name the project manifest:
+
+- the document loader (`src/loaders/documentFormatLoader.ts`), the Classroom
+  paper source and solution entry (`src/classroom/`);
+- app-link access (`server/lib/app-link-access.mjs`);
+- the Classroom gates: the private-docs gate
+  (`server/lib/private-classroom-docs.mjs`, which builds its manifest from
+  `page-info.json`), the doc-asset gate (`server/lib/classroom-doc-assets.mjs`)
+  and the served-metadata check in `server/unified-server.mjs`;
+- `tlda project copy` (`cli/tlda.mjs`) and the paper-snapshot publisher
+  (`cli/lib/publish-paper-snapshot.mjs`).
+
+A published static site (course publish, preview integration, the app-shell
+and course-manifest scripts) writes its own `document-manifest.json`: that is
+the published artifact's format, one site per document, not a project file.
+
+**Viewer features wired to the document at the origin.** The table of
+contents, search, SyncTeX click-to-source, the history overlay and
+presentation follow the document placed at (0,0). Every other root opens as a
+column and gets what columns get: its column outline, without SyncTeX.
