@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { streamChildOutput, childFailureDetail } from './child-output.mjs'
-import { quartoRootProfile } from '../../shared/qmd-deck-roots.mjs'
+import { READER_PROFILE, READER_PROFILE_FILES, quartoRootProfile } from '../../shared/qmd-deck-roots.mjs'
 import { prepareWalkthroughRender, finishDeckWorkflowOutput } from './deck-workflow-output.mjs'
 import { prepareRenvEnvironment } from './build-renv.mjs'
 
@@ -146,10 +146,10 @@ export async function compileQuartoRoot({
   // easier.
   const args = ['render', root]
   if (reader) {
-    if (!['_quarto-reader.yml', '_quarto-reader.yaml'].some(file => existsSync(join(projectDir, file)))) {
+    if (!READER_PROFILE_FILES.some(file => existsSync(join(projectDir, file)))) {
       throw new Error(`[quarto] ${root}: reader companion requires the reader profile in this build tree`)
     }
-    args.push('--profile', 'reader', '--to', 'live-html')
+    args.push('--profile', READER_PROFILE, '--to', 'live-html')
   } else {
     const profile = quartoRootProfile(projectDir, root, log)
     if (profile) args.push('--profile', profile)

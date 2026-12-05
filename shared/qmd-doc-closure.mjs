@@ -78,7 +78,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { scanMarkdownDeps } from './markdown-deps.mjs'
-import { quartoRootProfile } from './qmd-deck-roots.mjs'
+import { READER_PROFILE_FILES, quartoRootProfile, wantsReaderCompanion } from './qmd-deck-roots.mjs'
 import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, bookRootsFrom, executesFromProjectRoot, findQuartoProjectConfig, findQuartoProjectConfigSync, isAnyProjectConfig, metadataChainFor } from './quarto-project-config.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from './source-manifest.mjs'
 
@@ -1042,6 +1042,12 @@ export function scanQuartoConfigInputs(projectDir, root, deps) {
     if (parsed?.project?.render?.includes(root) || (profile.startsWith('_quarto-slides.') && deps.qmdDeckRenderRoots(projectDir).includes(root))) {
       configs.add(profile)
     }
+  }
+  // A deck with a reader companion is also rendered with the reader profile,
+  // so that profile and what it names (a filter's extension) are its inputs.
+  if (wantsReaderCompanion(projectDir, root)) {
+    const reader = READER_PROFILE_FILES.find(file => existsSync(join(projectDir, file)))
+    if (reader) configs.add(reader)
   }
   for (const file of configs) {
     const resolved = closure.resolve(root, `/${file}`)

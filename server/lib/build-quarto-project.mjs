@@ -17,7 +17,7 @@ import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 import { quartoDocumentRootPaths } from '../../shared/document-roots.mjs'
-import { qmdDeckRenderRoots, qmdSupplementalRenderRoots } from '../../shared/qmd-deck-roots.mjs'
+import { qmdDeckRenderRoots, qmdSupplementalRenderRoots, wantsReaderCompanion } from '../../shared/qmd-deck-roots.mjs'
 import { withBookRenderMetadata } from './book-render-metadata.mjs'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { isMap, isScalar, isSeq, parse as parseYaml, parseDocument } from 'yaml'
@@ -791,20 +791,6 @@ export async function buildQuartoProject(name, log = console.log, {
     // build leaves any stored value untouched, and every other adapter omits it.
     ...(renderedFormat ? { renderedFormat } : {}),
   }
-}
-
-// The opt-in belongs to the authored root, so edits, undo and historical
-// builds carry it with the same immutable source as the deck itself.
-function wantsReaderCompanion(projectDir, root) {
-  if (!MARKABLE_QUARTO_ROOT_RE.test(root) || !existsSync(join(projectDir, root))) return false
-  const text = readFileSync(join(projectDir, root), 'utf8')
-  const front = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
-  if (!front) return false
-  const value = parseYaml(front[1])?.tlda?.reader
-  if (value !== undefined && typeof value !== 'boolean') {
-    throw new Error(`[qmd] ${root}: tlda.reader must be true or false`)
-  }
-  return value === true
 }
 
 export function readQuartoRootRole(projectDir, root) {

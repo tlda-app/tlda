@@ -25,6 +25,25 @@ import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '
  */
 export const DECK_PROFILE = 'slides'
 export const SUPPLEMENTAL_PROFILE = 'supplemental'
+export const READER_PROFILE = 'reader'
+export const READER_PROFILE_FILES = [`_quarto-${READER_PROFILE}.yml`, `_quarto-${READER_PROFILE}.yaml`]
+
+// Whether a deck root asks for a reader companion (`tlda.reader: true` in its
+// front matter). The opt-in belongs to the authored root, so edits, undo and
+// historical builds carry it with the same immutable source as the deck itself.
+// The build renders the companion with the reader profile, and the daemon
+// captures and watches that profile's inputs, so both ask this one question.
+export function wantsReaderCompanion(projectDir, root) {
+  if (!/\.(qmd|md)$/i.test(root) || !existsSync(join(projectDir, root))) return false
+  const text = readFileSync(join(projectDir, root), 'utf8')
+  const front = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  if (!front) return false
+  const value = parseYaml(front[1])?.tlda?.reader
+  if (value !== undefined && typeof value !== 'boolean') {
+    throw new Error(`[qmd] ${root}: tlda.reader must be true or false`)
+  }
+  return value === true
+}
 
 // The profile the build renders `root` with (compileQuartoRoot), or null for
 // none. A reader companion render passes `reader` itself; that render is not

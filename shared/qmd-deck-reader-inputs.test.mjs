@@ -1,0 +1,61 @@
+// A deck that sets `tlda.reader: true` is also rendered with the reader profile
+// (`quarto render <deck> --profile reader --to live-html`), so that profile and the
+// extensions it names are inputs of the deck. The daemon captures and watches what
+// `scanQuartoConfigInputs` returns; before this, a commit confined to the reader
+// profile or a filter it names was not watched and settled nothing until some other
+// source file changed.
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { deriveCourseBookSpec } from './course-book-spec.mjs'
+import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
+import { scanQuartoConfigInputs } from './qmd-doc-closure.mjs'
+
+const deps = { deriveCourseBookSpec, qmdDeckRenderRoots, qmdChunkSourcedFiles }
+
+function project(t, files) {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-reader-inputs-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const [rel, body] of Object.entries(files)) {
+    mkdirSync(join(root, rel, '..'), { recursive: true })
+    writeFileSync(join(root, rel), body)
+  }
+  return root
+}
+
+const deck = reader => [
+  '---',
+  'title: Deck',
+  ...(reader === undefined ? [] : ['tlda:', `  reader: ${reader}`]),
+  '---',
+  '',
+  '## Slide',
+  '',
+].join('\n')
+
+const files = reader => ({
+  '_quarto.yml': 'project:\n  type: default\n',
+  '_quarto-reader.yml': 'project:\n  output-dir: _reader\nformat:\n  live-html:\n    filters:\n      - sequence\n',
+  '_extensions/sequence/_extension.yml': 'title: sequence\ncontributes:\n  filters:\n    - sequence.lua\n',
+  '_extensions/sequence/sequence.lua': 'return {}\n',
+  'decks/deck.qmd': deck(reader),
+})
+
+test('a deck with a reader companion carries the reader profile and the filters it names', t => {
+  const root = project(t, files('true'))
+  const { files: inputs } = scanQuartoConfigInputs(root, 'decks/deck.qmd', deps)
+  assert.ok(inputs.includes('_quarto-reader.yml'), `the reader profile is an input; got ${inputs.join(', ')}`)
+  assert.ok(inputs.includes('_extensions/sequence/sequence.lua'), `the profile's filter is an input; got ${inputs.join(', ')}`)
+})
+
+for (const [label, reader] of [['without tlda.reader', undefined], ['with tlda.reader: false', 'false']]) {
+  test(`a deck ${label} does not take the reader profile as an input`, t => {
+    const root = project(t, files(reader))
+    const { files: inputs } = scanQuartoConfigInputs(root, 'decks/deck.qmd', deps)
+    assert.ok(!inputs.includes('_quarto-reader.yml'), `no reader render, no reader input; got ${inputs.join(', ')}`)
+    assert.ok(!inputs.includes('_extensions/sequence/sequence.lua'))
+  })
+}
