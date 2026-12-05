@@ -300,11 +300,17 @@ free disk per session):
   `setup.sh`, runs only when the environment's cache is rebuilt: when its setup
   script or allowed hosts change, or after about seven days
   ([environment caching](https://code.claude.com/docs/en/cloud-environments#environment-caching)).
-  The repository is cloned fresh for every session, so the SessionStart hook
-  runs the repository's copy; a change to `setup.sh` itself needs the
-  environment's setup script edited in claude.ai to take effect. The same holds
-  for `toolchain.sh`: a new package or a new Quarto pin reaches sessions only
-  after the environment's setup script is touched or the cache expires.
+  The tlda checkout the setup script cloned is part of that cache, so the
+  SessionStart hook first brings it to origin's main
+  (`scripts/claude-cloud-worker/update-checkout.sh`, which also reinstalls the
+  npm dependencies when `package-lock.json` changed) and then runs the updated
+  hook. Its status line says what it ran; a failed fetch keeps the cached
+  revision and says so. The tlda MCP server may start before that update
+  finishes, so in the session where an update lands it can run the previous
+  revision until the next session. What `setup.sh` itself installs, the hook
+  wrapper included, and `toolchain.sh`'s packages change only when the cache
+  is rebuilt: edit the environment's setup script in claude.ai, or wait for
+  the cache to expire.
 
 ## Configuration
 

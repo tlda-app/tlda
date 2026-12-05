@@ -18,32 +18,23 @@ PROXY=http://localhost:1055
 bash "$REPO/scripts/claude-cloud-worker/toolchain.sh"
 
 # join.mjs and the MCP server it starts import the repo's npm dependencies.
-# Lifecycle scripts are skipped because the root prepare script builds the web
-# client, which the MCP server does not use and which aborts in the cloud
-# container. What the MCP server does need from them is run explicitly: the
-# root postinstall's patches, and better-sqlite3's native addon.
-#
-# @tldraw/editor is a git dependency on the tldraw fork, a commit that already
-# ships its built dist-cjs/dist-esm. npm still "prepares" a git dependency
-# with a build or prepack script by running a nested install of its
-# devDependencies, and that install crashes in the cloud container.
-# _PACOTE_NO_PREPARE_ (npm's fetcher reads it: resolved specs, one per line)
-# names the fork's spec, read from the lockfile so it follows the pin.
-FORK=$(cd "$REPO" && node -p 'require("./package-lock.json").packages["node_modules/@tldraw/editor"].resolved')
-(cd "$REPO" && _PACOTE_NO_PREPARE_="$FORK" npm ci --ignore-scripts --no-audit --no-fund && npx patch-package --error-on-fail && npm rebuild better-sqlite3)
+bash "$REPO/scripts/claude-cloud-worker/install-deps.sh" "$REPO"
 
 # The image's headless shell under the revision Playwright expects; the
 # SessionStart hook repeats this for each fresh clone. See headless-shell-link.mjs.
 node "$REPO/scripts/claude-cloud-worker/headless-shell-link.mjs" "$REPO" || true
 
-# The installed hook runs the repository's copy, which is cloned fresh for
-# every session: this script's output is cached with the environment and
-# rebuilt only when the environment's setup script changes or after about seven
-# days, so a copy of the hook installed here would keep running an old version.
+# This script's output, the checkout included, is cached with the environment
+# and rebuilt only when the environment's setup script changes or after about
+# seven days. The installed hook therefore first brings the checkout to
+# origin's main (update-checkout.sh), in a cloud session only, then runs the
+# updated hook.
 mkdir -p "$(dirname "$HOOK")"
 cat > "$HOOK" <<HOOK_EOF
 #!/bin/bash
-HOOK_SOURCE="$REPO/scripts/claude-cloud-worker/tailnet-hook.sh"
+REPO="$REPO"
+[ "\${CLAUDE_CODE_REMOTE:-}" = true ] && [ -f "\$REPO/scripts/claude-cloud-worker/update-checkout.sh" ] && bash "\$REPO/scripts/claude-cloud-worker/update-checkout.sh" "\$REPO"
+HOOK_SOURCE="\$REPO/scripts/claude-cloud-worker/tailnet-hook.sh"
 [ -f "\$HOOK_SOURCE" ] || exit 0
 exec bash "\$HOOK_SOURCE"
 HOOK_EOF
