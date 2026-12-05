@@ -29,9 +29,19 @@ capabilities are the sole runtime viewer behavior contract.
 Renderer adapters are registered in `server/lib/build-adapter-registry.mjs`.
 The adapter is chosen from the project's document roots, never from a project
 format: `buildFormatOf()` (`shared/document-roots.mjs`) names the one root
-format that owns the build and its manifest, TeX roots beside another owner
-build as peers, and a root of a second built format is named in the build log
-as not built.
+format that owns the build and its manifest. TeX roots beside another owner
+build as peers (`server/lib/other-documents.mjs`); Markdown and Lean roots are
+served from source, and a PDF root beside another owner has its pages extracted
+on first view. A root of any other second format is named in the build log as
+not built.
+
+**One root format writes `page-info.json`.** The owner's adapter writes the
+project's single `output/page-info.json`, and the identity HTML and slides
+adapters copy the whole source into output. So an HTML, slides or Quarto root
+beside a different owner format is not built: two such adapters in one build
+would overwrite each other's page listing. Building it needs a page listing per
+root first. The document index lists such a root as not built, with the
+reason.
 
 Beside the project's `document-manifest.json`, every build also writes one
 manifest per declared root, `output/documents/<root>.json`, in the same
@@ -40,22 +50,15 @@ declared root with whether it was built and, if not, why
 (`server/lib/root-manifests.mjs`). Readers still use the project manifest;
 they move to the per-root files in the next step.
 Each returns one `BuildResult`, and `buildDocument()` is the completion
-boundary. For an adapter that does not set `ownsCompletion` it owns the build
-log — those run inside `withBuildLog`, so a build that throws still leaves its
-reason on disk — and it records the version disposition, publishes the manifest
-and project state, signals reload, and reports success. The LaTeX adapters do
-set `ownsCompletion`, and their logging, project-state and version-disposition
-updates, reload signaling and completion reporting all stay inside `runBuild`;
-for them the boundary writes the manifest and nothing else. The worker and build
-decision code ask the registry and contain no format switch.
-
-**Two adapters complete themselves, and the boundary defers to them.** The
-`latex` and `latex-slides` adapters are `runBuild`, which has always written its
-own project update, reload signal, `build.log`, version and build-complete
-webhook. Running the common tail over that would version twice, complete twice
-and reload the viewer twice, so those adapters declare `ownsCompletion: true`
-and the boundary does the one thing `runBuild` does not — put the manifest on
-disk. Every other adapter gets the full tail.
+boundary for every adapter, LaTeX included: it records the version disposition,
+publishes the manifest and project state, signals reload, and reports success,
+exactly once per build. It also owns the build log, through `withBuildLog`, so a
+build that throws still leaves its reason on disk -- except for the LaTeX
+adapters (`ownsLog`), which write `build.log` from the log `runBuild` keeps.
+What is LaTeX's own stays in `runBuild`: compiling the targets, the
+relevant-files union, the synctex cache, `build.stamp`, the changelog and its
+failure tail. The worker and build decision code ask the registry and contain
+no format switch.
 
 The manifest's `view.kind` and capabilities are the client contract. Direct
 open and foreign auto-open both route through
