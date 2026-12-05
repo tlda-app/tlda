@@ -15,8 +15,8 @@
  * skills and blocks until each one is read, loaded, or explicitly dismissed.
  */
 
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'fs'
-import { isAbsolute, join, resolve as resolvePath } from 'path'
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'fs'
+import { basename, dirname, isAbsolute, join, resolve as resolvePath } from 'path'
 import { homedir } from 'os'
 import http from 'http'
 import https from 'https'
@@ -189,19 +189,102 @@ function resolveTranscriptPath(hookInput, harnessKind, env = process.env, home =
   return null
 }
 
-// Recover skill reads already completed in the agent's local transcript when
-// the edit-only PreToolUse hook fires ahead of the daemon's async transcript
-// tail. Runs ONLY on the rare about-to-block edit path so unblocked edits pay
-// zero I/O and ordinary shell/read calls need no hook.
+// A Claude session keeps each native subagent's transcript beside its own, in
+// <session>/subagents/agent-<id>.jsonl. A subagent works under its agent's
+// identity (the same FLEET_ID; its edits meet this gate as the agent's), so a
+// skill it loads counts for the agent. The daemon credits a subagent
+// transcript to the subagent's own child record, which this gate never asks
+// about; these are the transcripts the about-to-block flush reads instead.
+// `transcriptPath` may be the session's own transcript or one of its
+// subagents'. Recently written subagent transcripts only, newest first.
+const SUBAGENT_TRANSCRIPT_WINDOW_MS = 12 * 60 * 60 * 1000
+const SUBAGENT_TRANSCRIPT_LIMIT = 32
+export function sessionTranscriptPaths(transcriptPath, nowMs = Date.now()) {
+  if (!transcriptPath) return []
+  const parent = dirname(transcriptPath)
+  const sessionDir = basename(parent) === 'subagents' ? dirname(parent) : transcriptPath.replace(/\.jsonl$/, '')
+  const paths = [transcriptPath]
+  const sessionTranscript = `${sessionDir}.jsonl`
+  if (sessionTranscript !== transcriptPath) {
+    try { if (statSync(sessionTranscript).isFile()) paths.push(sessionTranscript) } catch { /* no session transcript */ }
+  }
+  let names = []
+  try { names = readdirSync(join(sessionDir, 'subagents')) } catch { return paths }
+  const subagents = []
+  for (const name of names) {
+    if (!name.endsWith('.jsonl')) continue
+    const path = join(sessionDir, 'subagents', name)
+    if (path === transcriptPath) continue
+    let mtimeMs = 0
+    try { mtimeMs = statSync(path).mtimeMs } catch { continue }
+    if (nowMs - mtimeMs <= SUBAGENT_TRANSCRIPT_WINDOW_MS) subagents.push({ path, mtimeMs })
+  }
+  subagents.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  return paths.concat(subagents.slice(0, SUBAGENT_TRANSCRIPT_LIMIT).map(s => s.path))
+}
+
+// Owed skills loaded whole with the native Skill tool anywhere in a Claude
+// transcript. A load comes early in a long subagent run and is soon out of the
+// tail the other reads use, so the whole file is searched; only the few Skill
+// lines, and the result line that answers each, are parsed.
+const SKILL_LOAD_SCAN_MAX_BYTES = 64 * 1024 * 1024
+function completedSkillLoads(transcriptPath, matchesOwed) {
+  let text
+  try {
+    if (statSync(transcriptPath).size > SKILL_LOAD_SCAN_MAX_BYTES) return []
+    text = readFileSync(transcriptPath, 'utf8')
+  } catch { return [] }
+  if (!text.includes('"name":"Skill"')) return []
+  const lineAt = (index) => {
+    const start = text.lastIndexOf('\n', index) + 1
+    const end = text.indexOf('\n', index)
+    return text.slice(start, end < 0 ? text.length : end)
+  }
+  const wanted = new Map()
+  for (let at = text.indexOf('"name":"Skill"'); at >= 0; at = text.indexOf('"name":"Skill"', at + 1)) {
+    let obj
+    try { obj = JSON.parse(lineAt(at)) } catch { continue }
+    for (const block of obj?.message?.content || []) {
+      const skill = block?.type === 'tool_use' && block.name === 'Skill' ? String(block.input?.skill || '') : ''
+      if (skill && block.id && matchesOwed(skill)) wanted.set(block.id, skill)
+    }
+  }
+  const loaded = []
+  for (const [id, skill] of wanted) {
+    const at = text.indexOf(`"tool_use_id":"${id}"`)
+    if (at < 0) continue
+    let obj
+    try { obj = JSON.parse(lineAt(at)) } catch { continue }
+    const result = (obj?.message?.content || []).find(block => block?.type === 'tool_result' && block.tool_use_id === id)
+    if (result && !result.is_error && !loaded.includes(skill)) loaded.push(skill)
+  }
+  return loaded
+}
+
+// Recover skill reads and Skill loads already completed in the agent's local
+// transcripts when the edit-only PreToolUse hook fires ahead of the daemon's
+// async transcript tail, or when they were made by a subagent. Runs ONLY on the
+// rare about-to-block edit path so unblocked edits pay zero I/O and ordinary
+// shell/read calls need no hook. Returns `{ reads, skills }`: observed SKILL.md
+// ranges, and owed skills loaded whole with the native Skill tool.
 export async function collectCompletedTranscriptSkillReads({
   transcriptPath,
+  transcriptPaths = transcriptPath ? [transcriptPath] : [],
   owedSet,
   cwd = '',
   harnessKind = '',
 }) {
-  if (!transcriptPath || !owedSet || owedSet.size === 0) return []
-  const lines = readTailLines(transcriptPath)
-  if (!lines.length) return []
+  const none = { reads: [], skills: [] }
+  if (!transcriptPaths.length || !owedSet || owedSet.size === 0) return none
+  const lines = transcriptPaths.flatMap(path => readTailLines(path))
+  const skills = []
+  if (harnessKind !== 'codex') {
+    const owed = skill => owedSet.has(skill) || owedSet.has(`skill:${skill}`)
+    for (const path of transcriptPaths) {
+      for (const skill of completedSkillLoads(path, owed)) if (!skills.includes(skill)) skills.push(skill)
+    }
+  }
+  if (!lines.length) return { reads: [], skills }
   const [{ skillReadRanges }, codexMod] = await Promise.all([
     loadReadTracking(),
     harnessKind === 'codex' ? loadCodexActivity() : Promise.resolve(null),
@@ -224,6 +307,16 @@ export async function collectCompletedTranscriptSkillReads({
       continue
     }
     if (!codexMod) {
+      // Only a call that names a SKILL.md can read a skill, and only results
+      // are needed besides; every other line is skipped unparsed.
+      const namesSkill = line.includes('SKILL.md')
+      if (!namesSkill) {
+        if (!line.includes('"tool_use_id"')) continue
+        if (!line.includes('"is_error":true')) {
+          for (const m of line.matchAll(/"tool_use_id":"([^"]+)"/g)) okResults.add(m[1])
+          continue
+        }
+      }
       let obj
       try { obj = JSON.parse(line) } catch { continue }
       const content = obj?.message?.content
@@ -257,7 +350,7 @@ export async function collectCompletedTranscriptSkillReads({
       deduped.push(r)
     }
   }
-  return deduped
+  return { reads: deduped, skills }
 }
 
 function httpGet(url, { timeoutMs = 1000 } = {}) {
@@ -399,16 +492,18 @@ export async function evaluate(hookInput = {}, qualificationTool = null) {
     // local transcript and re-check with the server before blocking.
     if (owedSkills.length > 0) {
       const transcriptPath = resolveTranscriptPath(hookInput, harnessKind, process.env)
-      const transcriptReads = await collectCompletedTranscriptSkillReads({
-        transcriptPath,
+      const { reads, skills } = await collectCompletedTranscriptSkillReads({
+        transcriptPaths: harnessKind === 'codex' ? (transcriptPath ? [transcriptPath] : []) : sessionTranscriptPaths(transcriptPath),
         owedSet,
         cwd,
         harnessKind,
       })
-      if (transcriptReads.length > 0) {
-        await httpGet(buildUrl({ tool: 'Bash', skill_reads: JSON.stringify(transcriptReads) }), { timeoutMs: 5000 })
-        await queryEditedTargets()
+      if (reads.length > 0) {
+        await httpGet(buildUrl({ tool: 'Bash', skill_reads: JSON.stringify(reads) }), { timeoutMs: 5000 })
       }
+      // A Skill load records the whole skill, as the tracking path below does.
+      for (const skill of skills) await httpGet(buildUrl({ tool: 'Skill', skill }), { timeoutMs: 5000 })
+      if (reads.length > 0 || skills.length > 0) await queryEditedTargets()
     }
   } else {
     const filePath = toolInput.file_path || toolInput.path || ''

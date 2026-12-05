@@ -156,3 +156,80 @@ test('Codex apply_patch flushes a completed SKILL.md shell read from the local r
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('an edit counts a skill its subagent loaded with the Skill tool, from the subagent transcript beside the session', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'education-hook-subagent-'))
+  const agentCfg = join(root, 'lane-cfg')
+  for (const skill of ['revising-a-passage', 'writing-exposition']) {
+    mkdirSync(join(agentCfg, 'skills', skill), { recursive: true })
+    writeFileSync(join(agentCfg, 'skills', skill, 'SKILL.md'), `---\nname: ${skill}\ndescription: ${skill}\n---\nBody.\n`)
+  }
+  // A Claude session as it lies on disk: the session transcript, and each
+  // native subagent's transcript in <session>/subagents/. The subagent loaded
+  // both skills with the Skill tool; the session itself loaded neither.
+  const session = 'c0ffee00-0000-4000-8000-000000000001'
+  const sessionTranscript = join(root, 'projects', `${session}.jsonl`)
+  const subagentTranscript = join(root, 'projects', session, 'subagents', 'agent-a9a70e9d666c9768d.jsonl')
+  mkdirSync(join(subagentTranscript, '..'), { recursive: true })
+  writeFileSync(sessionTranscript, JSON.stringify({ type: 'user', sessionId: session, message: { role: 'user', content: 'Revise the paper.' } }) + '\n')
+  const sidechain = { isSidechain: true, agentId: 'a9a70e9d666c9768d', sessionId: session }
+  writeFileSync(subagentTranscript, ['revising-a-passage', 'writing-exposition'].flatMap((skill, i) => [
+    JSON.stringify({ ...sidechain, type: 'assistant', message: { role: 'assistant', content: [
+      { type: 'tool_use', id: `toolu_skill_${i}`, name: 'Skill', input: { skill }, caller: { type: 'direct' } },
+    ] } }),
+    JSON.stringify({ ...sidechain, type: 'user', message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: `toolu_skill_${i}`, content: `Launching skill: ${skill}` },
+    ] } }),
+  ]).join('\n') + '\n')
+
+  const loaded = new Set()
+  const requests = []
+  const server = http.createServer((req, res) => {
+    const params = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams)
+    requests.push(params)
+    if (params.tool === 'Skill' && params.skill) loaded.add(params.skill)
+    const owed = ['revising-a-passage', 'writing-exposition'].filter(skill => !loaded.has(skill))
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify(owed.length ? { skill: owed[0], skills: owed } : {}))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const edit = transcriptPath => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, '../bin/education-hook.mjs')], {
+      cwd: root,
+      env: { ...process.env, FLEET_ID: 'fleet:writer-parent', FLEET_HARNESS: 'claude', TLDA_FLEET_API: base, TLDA_AGENT_CONFIG_DIR: agentCfg },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let stdout = '', stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', reject)
+    child.on('exit', code => resolve({ code, stdout, stderr }))
+    child.stdin.end(JSON.stringify({
+      tool_name: 'Edit',
+      tool_input: { file_path: join(root, 'paper.tex'), old_string: 'a', new_string: 'b' },
+      cwd: root,
+      transcript_path: transcriptPath,
+    }))
+  })
+
+  try {
+    // Control: with no transcript at all the edit is still blocked.
+    const blocked = await edit(undefined)
+    assert.equal(blocked.code, 0, blocked.stderr)
+    assert.equal(JSON.parse(blocked.stdout).decision, 'block')
+    // The hook may name the session's transcript or the subagent's own; both
+    // reach the subagent's Skill loads, which clear the edit.
+    for (const transcriptPath of [sessionTranscript, subagentTranscript]) {
+      loaded.clear()
+      const allowed = await edit(transcriptPath)
+      assert.equal(allowed.code, 0, allowed.stderr)
+      assert.equal(allowed.stdout, '', `skills loaded by the subagent should clear the edit (transcript ${transcriptPath})`)
+      assert.deepEqual([...loaded].sort(), ['revising-a-passage', 'writing-exposition'])
+    }
+    assert.ok(requests.every(r => !r.skill || r.tool === 'Skill'))
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    rmSync(root, { recursive: true, force: true })
+  }
+})
