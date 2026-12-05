@@ -1124,6 +1124,61 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
   }
 })
 
+// A `.qmd` or `.tex` named in chat is a place in the open project when the
+// project already carries it: its checkout tracks the file and the accepted
+// revision -- which is the document closure -- holds it. Then the click opens
+// the project at that file. Nothing is declared or submitted: a chapter or an
+// \input fragment filed as its own root would build alone and fail.
+router.get('/:name/source-place', requireRead, async (req, res) => {
+  try {
+    const name = req.params.name
+    const project = await readProject(name)
+    if (!project) return res.status(404).json({ error: `No project "${name}"` })
+    const requested = String(req.query.path || '').trim()
+    if (!/\.(qmd|tex)$/i.test(requested)) return res.status(400).json({ error: `${JSON.stringify(requested)} is not a .qmd or .tex path` })
+    // A relative path means what it meant to its sender, so it is resolved
+    // where the message was written, as the Markdown click path does.
+    const absolute = requested.startsWith('/')
+      ? requested
+      : (await readMessageDocument(req, { event: req.query.event, sourcePath: requested }))?.resolvedPath || null
+    if (!absolute) {
+      return res.json({ reached: false, reason: `${requested} is relative and ${req.query.event ? `message #${req.query.event}'s sender did not report where it found it` : 'no message was given to resolve it against'}` })
+    }
+    const lookup = req.app?.locals?.clickedSourceOwner
+    if (!lookup) throw new Error(`${name}: checkout ownership lookup is unavailable`)
+    const owner = await lookup(name, absolute)
+    const projectPath = owner?.answer?.tracked ? owner.answer.path : null
+    if (!projectPath) {
+      return res.json({ reached: false, reason: owner ? `${absolute} is in ${name}'s checkout on ${owner.key} but not tracked` : `${absolute} is not in a checkout bound to ${name}` })
+    }
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    const revision = (await git.head(name)) || null
+    const manifest = revision ? await git.readManifest(revision) : []
+    if (!manifest.some(entry => entry.path === projectPath)) {
+      return res.json({ reached: false, projectPath, reason: `${projectPath} is not in ${name}'s accepted source${revision ? ` at ${revision.slice(0, 7)}` : ''}` })
+    }
+    // A TeX file is a place in the paper SyncTeX maps. A Quarto file opens at
+    // the page the build made from it, read from the document manifest; an
+    // included fragment opens at the one page there is, and with several pages
+    // has none of its own.
+    let page = null
+    if (/\.tex$/i.test(projectPath)) {
+      page = `${String(project.mainFile || projectPath).replace(/\.tex$/i, '')}.html`
+    } else {
+      const manifest = await readFile(join(getOutputDir(name), 'document-manifest.json'), 'utf8').then(JSON.parse, () => null)
+      const pages = Array.isArray(manifest?.pages) ? manifest.pages.filter(entry => typeof entry?.file === 'string') : []
+      page = (pages.find(entry => entry.source?.file === projectPath) || (pages.length === 1 ? pages[0] : null))?.file || null
+      if (!page) {
+        return res.json({ reached: true, projectPath, page: null, revision,
+          reason: pages.length ? `${projectPath} is included by one of ${name}'s ${pages.length} pages and has no page of its own` : `${name} has no built page yet` })
+      }
+    }
+    res.json({ reached: true, projectPath, page, revision })
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error?.message || String(error) })
+  }
+})
+
 // The transient part of a shared document. Revived from the July project-parts
 // path (65abe76e6, 5376f7e6e; its byte-writing half was removed in 6e81ddf31):
 // `parts/<id>.md` and its parts-manifest row under the project directory,

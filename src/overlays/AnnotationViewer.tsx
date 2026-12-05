@@ -562,6 +562,8 @@ export function AnnotationViewer({
   }
 
   const isPinnedOrNav = state === 'pinned' || state === 'navigated'
+  // A frame naming no document (a file shown as text) has nowhere for Go to go.
+  const hasDestination = !data?.frame || Boolean(data.frame.reading || data.frame.markdownSource || data.frame.href)
   const shouldLetCanvasOwnEvent = (event: { target: EventTarget | null }) =>
     annotationViewerCanvasOwnsEvent(data.managedHitPolicy, event.target)
   const shouldLetPreviewCanvasPan = (event: React.PointerEvent<HTMLDivElement>) =>
@@ -748,7 +750,7 @@ export function AnnotationViewer({
       {/* Nav buttons — positioned on top of the canvas */}
       {isPinnedOrNav && (
         <>
-          <button
+          {(state !== 'pinned' || hasDestination) && <button
             className="annotation-viewer-nav-btn annotation-viewer-nav-left"
             aria-label={state === 'pinned' ? 'Open document' : 'Back'}
             disabled={opening}
@@ -764,7 +766,7 @@ export function AnnotationViewer({
                 backArrowPath
               )}
             </svg>
-          </button>
+          </button>}
 
           <button
             className="annotation-viewer-nav-btn annotation-viewer-nav-right"

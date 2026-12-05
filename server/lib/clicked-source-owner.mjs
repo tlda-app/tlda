@@ -9,7 +9,10 @@
 export const OWNERSHIP_LOOKUP_TIMEOUT_MS = 120_000
 export const ADOPTION_TIMEOUT_MS = 600_000
 
-export async function adoptClickedSourceDocument({ project, path, bindings, isConnected, send }) {
+// The checkout of `project` that holds `path`, asked of every daemon bound to
+// it: `{ key, answer }` with the daemon's `repo-path` answer, or null after a
+// completed negative lookup. Ambiguous or unverifiable ownership throws.
+export async function clickedSourceOwner({ project, path, bindings, isConnected, send }) {
   const keys = [...new Set(bindings.map(binding => binding.daemonKey))]
   if (!keys.length) return null
   const answers = await Promise.all(keys.map(async key => {
@@ -24,11 +27,15 @@ export async function adoptClickedSourceDocument({ project, path, bindings, isCo
   if (owners.length > 1) throw Object.assign(new Error(`${project}: live file ${path} has ambiguous checkout ownership: ${owners.map(item => item.key).join(', ')}; nothing adopted`), { status: 409 })
   const failures = answers.filter(item => item.error)
   if (failures.length) throw Object.assign(new Error(`${project}: cannot verify ownership of live file ${path}: ${failures.map(item => `${item.key}: ${item.error}`).join('; ')}; uploaded bytes were not substituted`), { status: 503 })
+  return owners[0] || null
+}
+
+export async function adoptClickedSourceDocument({ project, path, bindings, isConnected, send }) {
   // A sender's absolute attachment path need not belong to any checkout.
   // Only a completed negative lookup permits the caller to file the upload;
-  // an unavailable or ambiguous owner above still refuses the operation.
-  if (!owners.length) return null
-  const owner = owners[0]
+  // an unavailable or ambiguous owner still refuses the operation.
+  const owner = await clickedSourceOwner({ project, path, bindings, isConnected, send })
+  if (!owner) return null
   try {
     if (!isConnected(owner.key)) throw new Error('daemon disconnected after ownership lookup')
     // Deliberately use the verified key, not the generic first-answer router.

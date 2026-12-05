@@ -44,7 +44,7 @@ import { fleetSearchLimit } from '../shared/fleet-search-limits.mjs'
 import { GUIDANCE_PROJECT } from '../shared/guidance-project.mjs'
 import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
-import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
+import { adoptClickedSourceDocument, clickedSourceOwner } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
 import { spaFallbackRefusal } from '../shared/spa-fallback-refusal.mjs'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
@@ -7730,6 +7730,12 @@ app.locals.projectPickerParents = () => {
   return parents
 }
 app.locals.adoptClickedSourceDocument = (project, path) => adoptClickedSourceDocument({
+  project, path, bindings: sourceBindingsForProject(project),
+  isConnected: key => daemonConnections.has(key),
+  send: (key, params, { timeoutMs }) => sendDaemonEphemeral(key, 'project-git-remote', params, { timeoutMs }),
+})
+// The same lookup without adopting: where `path` sits in the project's checkout.
+app.locals.clickedSourceOwner = (project, path) => clickedSourceOwner({
   project, path, bindings: sourceBindingsForProject(project),
   isConnected: key => daemonConnections.has(key),
   send: (key, params, { timeoutMs }) => sendDaemonEphemeral(key, 'project-git-remote', params, { timeoutMs }),

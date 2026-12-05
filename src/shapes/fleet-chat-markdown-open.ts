@@ -21,12 +21,12 @@ import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface
 import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { documentPreviewTarget, loadDocumentLinkPreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
-import { resolveSourcePlace } from '../sourceMap'
+import { firstTypesetLine, resolveSourcePlace } from '../sourceMap'
 import { updateReferenceDocviews } from '../docviewReference'
 import { pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from '../synctexAnchor'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { followCommit, writeTransientPart } from './shared-transient-part'
-import { MARKDOWN_CHIP_SELECTOR, markdownChipSource, markdownChipViewerContent, loadMarkdownChipPreview } from './markdown-chip-hover.mjs'
+import { MARKDOWN_CHIP_SELECTOR, markdownChipSource, markdownChipViewerContent, loadMarkdownChipPreview, sourcePlaceChipSource } from './markdown-chip-hover.mjs'
 
 export type OpenedDocument = { shapeId?: TLShapeId; externalUrl?: string; focusError?: string }
 
@@ -323,6 +323,23 @@ export function openPaperDocumentLink(editor: Editor, clientPoint: { x: number; 
     })
 }
 
+/**
+ * A line of this canvas's own TeX source: its place in the paper, through
+ * SyncTeX. False when the address is not one.
+ */
+function focusSourcePlace(mainEditor: Editor, placeHref: string, title: string): boolean {
+  const sourcePlace = resolveSourcePlace(placeHref)
+  if (!sourcePlace) return false
+  const center = sourcePlace.y + SYNCTEX_VIEWBOX_OFFSET
+  const reference = { label: '', page: sourcePlace.page,
+    yTop: Math.max(0, center - 40), yBottom: Math.min(PDF_HEIGHT, center + 160), title }
+  if (updateReferenceDocviews(mainEditor, reference) === 0) {
+    const point = pdfToEditorCanvas(mainEditor, sourcePlace.page, 0, sourcePlace.y)
+    if (point) mainEditor.centerOnPoint({ x: point.canvasX, y: point.canvasY }, { animation: { duration: 300 } })
+  }
+  return true
+}
+
 export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: HTMLElement | null, showError?: (message: string) => void): boolean {
   const place = chatPlaceLink(target)
   if (!place) return false
@@ -331,17 +348,7 @@ export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: 
     window.open(appendToken(new URL(place.href, window.location.href).toString()), '_blank', 'noopener,noreferrer')
     return true
   }
-  const sourcePlace = resolveSourcePlace(place.placeHref)
-  if (sourcePlace) {
-    const center = sourcePlace.y + SYNCTEX_VIEWBOX_OFFSET
-    const reference = { label: '', page: sourcePlace.page,
-      yTop: Math.max(0, center - 40), yBottom: Math.min(PDF_HEIGHT, center + 160), title: place.card.title }
-    if (updateReferenceDocviews(mainEditor, reference) === 0) {
-      const point = pdfToEditorCanvas(mainEditor, sourcePlace.page, 0, sourcePlace.y)
-      if (point) mainEditor.centerOnPoint({ x: point.canvasX, y: point.canvasY }, { animation: { duration: 300 } })
-    }
-    return true
-  }
+  if (focusSourcePlace(mainEditor, place.placeHref, place.card.title)) return true
   mainEditor.markHistoryStoppingPoint()
   const rect = (beside || place.element).getBoundingClientRect()
   const point = { x: rect.right + 16, y: place.element.getBoundingClientRect().top }
@@ -356,6 +363,95 @@ export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: 
       showError?.(message)
     })
     .finally(() => endChipOpen(place.element, key))
+  return true
+}
+
+type SourcePlace = { reached: true; projectPath: string; page: string | null; reason?: string } | { reached: false; reason?: string }
+
+async function readSourcePlace(project: string, path: string, eventId: string | null): Promise<SourcePlace> {
+  const params = new URLSearchParams({ path })
+  if (eventId) params.set('event', eventId)
+  const response = await fetch(`/api/projects/${encodeURIComponent(project)}/source-place?${params}`)
+  const body = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`)
+  return body
+}
+
+const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/** The file's own text as a page: its upload, or the sender's copy read through the message. */
+async function sourceTextPage(path: string, url: string | undefined, eventId: string | null, line: number | undefined, note: string) {
+  let heading = path
+  let text: string
+  if (url) {
+    const response = await fetch(url)
+    if (!response.ok) throw new Error(`${path}: the upload answered HTTP ${response.status}`)
+    text = await response.text()
+  } else {
+    if (!eventId) throw new Error(`${path} has no upload and is not in a recorded message`)
+    const params = new URLSearchParams({ event: eventId, path })
+    if (line) params.set('line', String(line))
+    const response = await fetch(`/api/file-preview?${params}`)
+    const body = await response.json().catch(() => null)
+    if (!response.ok) throw new Error(body?.error || `${path}: HTTP ${response.status}`)
+    text = String(body.content || '')
+    heading = `${path} · lines ${body.startLine}–${body.endLineShown} of ${body.totalLines}`
+  }
+  return `<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:12px 16px;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#222;background:#fff}`
+    + `header{font:12px system-ui,sans-serif;color:#666;margin-bottom:8px}pre{margin:0;white-space:pre-wrap;word-break:break-word}</style>`
+    + `<header>${escapeHtml(heading)}<br>${escapeHtml(note)}</header><pre>${escapeHtml(text)}</pre>`
+}
+
+/**
+ * A `.qmd` or `.tex` named in chat. When the open project already carries it,
+ * the click opens the project at that file, the way a place link to it would.
+ * Otherwise the annotation viewer shows its text. Nothing is filed: a chapter
+ * or an `\input` fragment declared as its own root would build alone and fail.
+ */
+export function openSourcePlaceChip(editor: Editor, target: HTMLElement, beside?: HTMLElement | null, showError?: (message: string) => void): boolean {
+  const element = target.closest<HTMLElement>(MARKDOWN_CHIP_SELECTOR)
+  const source = element && sourcePlaceChipSource(element)
+  if (!element || !source) return false
+  const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+  const key = chipOpenKey(source.url || '', source.path)
+  if (!beginChipOpen(element, key)) return true
+  const title = element.querySelector('.md-file-chip')?.textContent?.trim() || element.textContent?.trim() || source.path.split('/').pop() || source.path
+  const eventId = element.closest('[data-msg-id]')?.getAttribute('data-msg-id') || null
+  const project = openProjectName()
+  void (async () => {
+    const place = project ? await readSourcePlace(project, source.path, eventId) : { reached: false as const, reason: 'no project is open' }
+    let note = project ? `Not in ${project}: ${place.reason || 'its checkout does not carry it'}. Shown as text; nothing was added.` : 'No project is open. Shown as text; nothing was added.'
+    if (place.reached && /\.tex$/i.test(place.projectPath)) {
+      // A TeX file is a place in the paper: the named line, or the file's first
+      // typeset line. A file that typesets nothing (macros) has no place there.
+      const line = source.line || firstTypesetLine(place.projectPath)
+      if (line && focusSourcePlace(mainEditor, `/docs/${project}/${place.page}#L${line}@${place.projectPath}`, title)) return
+      note = `${place.projectPath} is part of ${project}, but ${source.line ? `line ${source.line}` : 'nothing in it'} has a place in the rendered paper. Shown as text; nothing was added.`
+    } else if (place.reached && !place.page) {
+      note = `${place.projectPath} is part of ${project}: ${place.reason}. Shown as text; nothing was added.`
+    } else if (place.reached) {
+      const rect = (beside || element).getBoundingClientRect()
+      mainEditor.markHistoryStoppingPoint()
+      await openChatDocument(mainEditor, { x: rect.right + 16, y: element.getBoundingClientRect().top }, `/docs/${project}/${place.page}`, title, undefined, 'click')
+      return
+    }
+    const html = await sourceTextPage(source.path, source.url, eventId, source.line, note)
+    await whenDeviceReady()
+    const rect = element.getBoundingClientRect()
+    dispatchManagedAnnotationViewerRequest({
+      surfaceKey: `source-text:${eventId || ''}:${source.url || source.path}`,
+      bounds: { x: 0, y: 0, w: 1, h: 1 }, label: title, chipRect: rect, pinned: true, centerOnAnchor: true,
+      owner: { userId: getHumanId(), deviceId: getDeviceId() }, viewport: { w: window.innerWidth, h: window.innerHeight },
+      frame: { mode: 'section', path: '', href: '', at: null, srcDoc: html,
+        place: source.line ? { kind: 'line', line: source.line } : { kind: 'slide', slideId: '' } },
+    })
+  })()
+    .catch(error => {
+      const message = `Could not open ${title}: ${error instanceof Error ? error.message : String(error)}`
+      log.error('chat-source-file', message, { path: source.path, project })
+      showError?.(message)
+    })
+    .finally(() => endChipOpen(element, key))
   return true
 }
 

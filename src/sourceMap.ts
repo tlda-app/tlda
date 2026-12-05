@@ -163,6 +163,17 @@ export function sourceToPage(file: string, line: number): { page: number; y: num
   return null
 }
 
+/** The first line of `file` that typesets anything, or null when none does (a macros file). */
+export function firstTypesetLine(file: string): number | null {
+  let first: number | null = null
+  for (const entries of Object.values(_pages)) {
+    for (const e of entries) {
+      if ((e.file === file || e.file.endsWith(`/${file}`)) && (first === null || e.line < first)) first = e.line
+    }
+  }
+  return first
+}
+
 /** A source-line link into the open TeX document names a rendered PDF place,
  * not a standalone HTML file. Resolve it only from this document's source map. */
 export function resolveSourcePlace(href: string): { page: number; y: number; file: string; line: number } | null {

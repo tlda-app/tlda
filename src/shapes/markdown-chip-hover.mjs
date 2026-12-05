@@ -19,6 +19,20 @@ export function markdownChipSource(chip) {
 }
 
 /**
+ * The `.qmd` or `.tex` file a chat chip names, written any of the ways
+ * `markdownChipSource` reads, with its upload and the line it names, if any.
+ */
+export function sourcePlaceChipSource(chip) {
+  if (!chip?.matches?.(MARKDOWN_CHIP_SELECTOR) || chip.dataset.skillRef) return null
+  const data = chip.dataset
+  const written = data.fileRef ? /^(.*?)(?::(\d+)(?:-\d+)?)?$/.exec(String(data.fileRef).trim()) : null
+  const path = data.path || written?.[1] || data.file || ''
+  if (!/\.(qmd|tex)$/i.test(path)) return null
+  const line = Number(written?.[2] || (data.file ? data.line : NaN))
+  return { path, url: data.path ? data.url : undefined, ...(line >= 1 ? { line } : {}) }
+}
+
+/**
  * The lines a Markdown chip names: `path:N` or `path:N-M` written as a bare
  * path (`data-file-ref`) or as a `file:line` reference. Null for a chip with
  * no line, so it opens at the top.
