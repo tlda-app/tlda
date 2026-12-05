@@ -1187,3 +1187,22 @@ test('a hosted-adapter recipient reads a chatted file through its attachment too
     error.message += '\nDisposable unified-server log:\n' + d.log(); throw error
   } finally { await d.cleanup() }
 })
+
+test('the SessionStart hook\'s join check is the server\'s cloud-identity answer, and changes nothing', { timeout: 120000 }, async () => {
+  const d = await deployment()
+  const { cloudSessionFleetId } = await import('../../shared/cloud-session-identity.mjs')
+  const SESSION_ID = 'session_joincheck'
+  // The real check, as tailnet-hook.sh runs it.
+  const check = machine => execFileSync(process.execPath, [join(repo, 'scripts/claude-cloud-worker/join.mjs'), '--check'], { cwd: repo, encoding: 'utf8', timeout: 30000,
+    env: { PATH: process.env.PATH, HOME: join(d.state, 'home'), CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: SESSION_ID, TLDA_FLEET_SERVER: d.base, TLDA_CLOUD_MACHINE: machine } })
+  try {
+    d.configure(undefined, { tokenGating: false, cloudMachines: { 'claude-cloud': { provider: 'claude', accountContext: d.account } } })
+    await d.start()
+    assert.equal(check('claude-cloud'), `tlda join: ${d.base} accepts cloud machine claude-cloud; this session will join as ${cloudSessionFleetId(SESSION_ID)}\n`)
+    assert.match(check('not-configured'), new RegExp(`^tlda join: cannot join ${d.base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} as cloud machine not-configured: .*"not-configured" is not a configured cloud machine \\(server\\.yaml cloudMachines: claude-cloud\\)`))
+    const row = await d.seed(store => store.getAgent(cloudSessionFleetId(SESSION_ID)))
+    assert.equal(row, null, 'checking joined nobody')
+  } finally {
+    await d.cleanup()
+  }
+})

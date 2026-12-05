@@ -136,7 +136,33 @@ export async function joinFleet(settings, { register } = {}) {
   return { fleetId, joined }
 }
 
+// One status line for the SessionStart hook: whether this session can join,
+// checked before the tlda MCP server tries. When the MCP server fails to start
+// Claude Code shows only "Connection closed", and its stderr reaches nobody, so
+// the reasons it would fail are stated here: settings join.mjs refuses, a
+// server it cannot find, or a cloud machine name the server does not accept.
+// Asks the server who this session is (cloud-identity), which changes nothing.
+export async function checkJoin({ env = process.env, resolve = resolveFleetServer, register } = {}) {
+  let settings
+  try { settings = cloudJoinSettings(env) } catch (error) { return `tlda join: ${error.message}` }
+  let server = settings.server
+  if (!server) {
+    try { server = (await resolve({ env })).server } catch (error) { return `tlda join: cannot join: ${error.message}` }
+  }
+  const { wsCloudIdentity } = register || await import('../../agent-launch/register.mjs')
+  try {
+    const { fleetId, joined } = await wsCloudIdentity(settings.sessionId, settings.machine, { api: server })
+    return `tlda join: ${server} accepts cloud machine ${settings.machine}; this session ${joined ? 'joined as' : 'will join as'} ${fleetId}`
+  } catch (error) {
+    return `tlda join: cannot join ${server} as cloud machine ${settings.machine}: ${error.message}`
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv[2] === '--check') {
+    console.log(await checkJoin())
+    process.exit(0)
+  }
   try {
     const settings = cloudJoinSettings()
     settings.server ??= await findServer()

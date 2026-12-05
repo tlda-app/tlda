@@ -50,5 +50,10 @@ fi
 HEALTH=$(curl -sS -m 15 --noproxy '' --proxy "http://$PROXY" "$SERVER/api/health" 2>&1)
 echo "tlda tailnet: up as $NODE_NAME ($ADDRESS) via $PROXY; $SERVER/api/health at $(date -u +%H:%M:%SZ): $HEALTH"
 
+# Whether the tlda MCP server can join, said here: when it cannot, Claude Code
+# shows only "Connection closed". See checkJoin in join.mjs.
+TLDA_FLEET_SERVER="$SERVER" NODE_USE_ENV_PROXY=1 HTTPS_PROXY="http://$PROXY" https_proxy="http://$PROXY" HTTP_PROXY="http://$PROXY" http_proxy="http://$PROXY" NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 \
+  node "$(dirname "$0")/join.mjs" --check 2>&1 | tail -1
+
 # The app lane's guidance surface: see install-app-surface.sh.
 TLDA_FLEET_SERVER="$SERVER" PROXY="$PROXY" bash "$(dirname "$0")/install-app-surface.sh"
