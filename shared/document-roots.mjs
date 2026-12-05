@@ -50,10 +50,11 @@ export function normalizeDocumentRoots(documentRoots, { mainFile = null, mainFor
  * owns it: the first of BUILD_OWNER_ORDER present. TeX roots beside another
  * owner build as peer documents in the same build (other-documents.mjs).
  * Markdown and Lean roots are served from source and own the build only when
- * nothing else does. Null when the project declares no document.
+ * no compiled format does; Markdown owns it over a PDF. A PDF owns the build
+ * only when no other built format is declared: beside Markdown or TeX it is a
+ * page of its own (pdf-root-page.mjs). Null when the project declares no
+ * document.
  */
-// A PDF owns the build only when no other built format is declared: beside
-// Markdown it is a page of its own (pdf-root-page.mjs), as it is beside TeX.
 const BUILD_OWNER_ORDER = ['qmd', 'html', 'slides', 'svg', 'markdown', 'pdf']
 
 export function buildFormatOf(project) {
