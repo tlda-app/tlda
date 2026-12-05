@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ensureFleetAgentsHeld, getAgents, getFleetHttpBase, subscribe } from '../fleet/fleet-data.mjs'
-import { subscribeChat } from '../fleet/chat-subscription.mjs'
+import { subscribeChatArrivals } from '../fleet/chat-subscription.mjs'
 import { hasAgentPanelFilter, type AgentPanelFilter } from './agent-panel-filter'
 import { agentFilterChatCounterparts, createAgentPanelFilterReader } from './agent-panel-filter-reader'
 
@@ -41,8 +41,8 @@ export function useAgentPanelFilter(filter: AgentPanelFilter, userId: string, sh
     const projects = selected.project ? subscribe('projects', null, () => reader.refresh()) : () => {}
     // A new recipient need not emit an agent delta. The existing chat stream
     // supplies this human's actual incoming and outgoing counterpart IDs.
-    const chats = selected.talkedToMe && userId ? subscribeChat(
-      [[['from', userId]], [['to', userId]]], 1,
+    const chats = selected.talkedToMe && userId ? subscribeChatArrivals(
+      [[['from', userId]], [['to', userId]]],
       (events: readonly any[], meta: any) => {
         if (meta?.reason === 'history') return
         reader.counterparts(agentFilterChatCounterparts(events, userId))

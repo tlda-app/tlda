@@ -153,6 +153,19 @@ export function subscribeChat(filter, window, onEvents, { humanId = null, humanN
 }
 
 /**
+ * A subscription for arrivals only. Its window is 0, so the server reads no
+ * history for it -- on subscribe or on any reconnect. For a consumer that acts
+ * on new messages and would discard a history page anyway.
+ *
+ * @param {unknown} filter
+ * @param {(events: readonly object[], meta: {subId: string, reason: string, browserReceivedAtMs?: number, hasMore?: boolean, nextCursor?: string|null, truncated?: boolean, error?: string|null}) => void} onEvents
+ * @param {{humanId?: string|null, humanName?: string|null, correlationKey?: string|null}} [options]
+ */
+export function subscribeChatArrivals(filter, onEvents, options) {
+  return subscribeChat(filter, 0, onEvents, options)
+}
+
+/**
  * Dispatch a server push to the subscription that asked for it.
  * Called from the fleet socket's message handler.
  *

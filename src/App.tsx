@@ -21,7 +21,7 @@ import { DocumentWithLayers } from './classroom/DocumentWithLayers'
 import { IdentityPicker } from './IdentityPicker'
 import { getHeldFleetAgents, searchFleet, sendMessage, useFleetAgents, useFleetIdentity, useFleetProjectChoices } from './fleet-data-adapter'
 import { projectPickerRows, duplicateProjectTitles } from '../shared/project-picker.mjs'
-import { subscribeChat } from './fleet/chat-subscription.mjs'
+import { subscribeChatArrivals } from './fleet/chat-subscription.mjs'
 import { convertChatEvent } from './fleet/convert-chat-event.mjs'
 import { sendViewingContext, subscribe as subscribeFleet } from './fleet/fleet-data.mjs'
 import { currentProjectName, urlWithRenamedProject } from './projectRename'
@@ -798,9 +798,8 @@ function DocumentRadio() {
   useEffect(() => {
     const target = identity.name || identity.id
     if (!target || !identity.id) return
-    return subscribeChat(
+    return subscribeChatArrivals(
       [[['to', target]]],
-      1,
       (events, meta) => {
         if (meta.reason !== 'live') return
         for (const raw of events) {

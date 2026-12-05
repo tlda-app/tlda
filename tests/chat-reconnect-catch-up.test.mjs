@@ -13,6 +13,7 @@ import {
   resubscribeAll,
   setChatSubscriptionTransport,
   subscribeChat,
+  subscribeChatArrivals,
 } from '../src/fleet/chat-subscription.mjs'
 
 function transport() {
@@ -61,5 +62,16 @@ test('a catch-up reply resets the paging continuation as the full newest page di
   // always delivered rows, and that cleared the cursor.
   dispatchFilterEvents({ subId, reason: 'history', events: [], requestBefore: null, requestBeforeId: null, hasMore: false, nextCursor: null, catchUp: true, bootId: 2 })
   assert.equal(chatHistoryBoundary('chat:catch-up', held), held)
+  dispose()
+})
+
+test('an arrivals-only subscription asks for no history, on subscribe or on reconnect', async () => {
+  const sent = transport()
+  const dispose = subscribeChatArrivals([[['to', 'fleet:radio']]], () => {}, { humanId: 'fleet:viewer', correlationKey: 'radio:test' })
+  assert.equal(sent[0].payload.window, 0)
+  await resubscribeAll({ newestHeld: () => '2026-12-05T06:20:00.000Z' })
+  const resent = sent.filter(s => s.operation === 'subscribe-filter').at(-1).payload
+  assert.equal(resent.subId, sent[0].payload.subId)
+  assert.equal(resent.window, 0)
   dispose()
 })

@@ -49,7 +49,7 @@ async function waitForServer(child) {
 }
 
 /** Subscribe over the real socket and return the whole history reply. */
-async function pageOverWebSocket(port, filter, fields, subId = 'sub-wire') {
+async function pageOverWebSocket(port, filter, fields, subId = 'sub-wire', { preface = [], seen = [], settleMs = 0 } = {}) {
   const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/fleet`, { rejectUnauthorized: false })
   await new Promise((resolve, reject) => {
     ws.once('open', resolve)
@@ -65,11 +65,14 @@ async function pageOverWebSocket(port, filter, fields, subId = 'sub-wire') {
       ws.on('message', raw => {
         let msg
         try { msg = JSON.parse(raw.toString()) } catch { return }
+        if (msg.event === 'filter-events') seen.push(msg.data?.subId)
         if (msg.event === 'filter-events' && msg.data?.subId === subId) {
           clearTimeout(timer)
-          resolve(msg.data)
+          // Keep listening a moment so a late reply to a preface subscription is seen.
+          setTimeout(() => resolve(msg.data), settleMs)
         }
       })
+      for (const message of preface) ws.send(JSON.stringify(message))
       ws.send(JSON.stringify({ type: 'subscribe-filter', subId, filter, ...fields }))
     })
   } finally {
@@ -192,6 +195,13 @@ test('a reconnect after a restart reads only rows after the held one; otherwise 
     const overflow = await pageOverWebSocket(port, filter, { window: 2, after: held, afterBootId: first.bootId - 1 })
     assert.equal(plain.hasMore, true)
     assert.deepEqual(contract(overflow), contract(plain))
+
+    // Window 0 (an arrivals-only subscription): no history is read or sent,
+    // while a windowed subscription on the same socket still gets its page.
+    const seen = []
+    await pageOverWebSocket(port, filter, { window: 1 }, 'sub-windowed', {
+      preface: [{ type: 'subscribe-filter', subId: 'sub-arrivals', filter, window: 0 }], seen, settleMs: 500 })
+    assert.deepEqual(seen, ['sub-windowed'])
   } finally {
     child.kill('SIGKILL')
     rmSync(dir, { recursive: true, force: true })
