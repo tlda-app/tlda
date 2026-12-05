@@ -3,6 +3,16 @@ import { GUIDANCE_PROJECT, guidanceSkillPath } from '../../shared/guidance-proje
 export const MARKDOWN_CHIP_SELECTOR = '.ref-chip-doc[data-path], .md-file-card[data-path], .ref-chip[data-file-ref], .file-line-ref[data-file], .ref-chip[data-skill-ref]'
 
 /**
+ * A document opened from a chip is titled by its file's name: never the chip's
+ * text, which is the whole path for a path written in a message and carries the
+ * chip's icon for an upload. Drops a `:line` or `:start-end` suffix.
+ */
+export function chipFileTitle(path) {
+  const clean = String(path || '').replace(/[?#].*$/, '').replace(/:\d+(?:-\d+)?$/, '').replace(/\/+$/, '')
+  return clean.split('/').pop() || ''
+}
+
+/**
  * The Markdown file a chat chip names, whichever way the message wrote it: a
  * file card, a shared-document chip, a bare path (`data-file-ref`, possibly
  * with `:line`), a `file:line` reference, or a skill in the guidance project.

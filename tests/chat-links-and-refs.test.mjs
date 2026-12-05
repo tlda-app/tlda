@@ -95,7 +95,9 @@ function setup(html = '', overrides = {}, fetchImpl = null) {
     '../slideFramePlace': { resolveSlideFrame: async () => ({ deck: true, at: { indexh: 2, indexv: 0 } }) },
     // TeX source places are exercised in source-map-references.test.ts; these
     // addresses are not source places.
-    '../sourceMap': { resolveSourcePlace: () => null },
+    '../sourceMap': { resolveSourcePlace: () => null, firstTypesetLine: () => null },
+    // A .qmd page in the open workspace; these tests open no such page.
+    '../panels/helpers': { navigateToSourcePage: () => false },
     '../docviewReference': { updateReferenceDocviews: () => 0 },
     '../synctexAnchor': { pdfToEditorCanvas: () => null, SYNCTEX_VIEWBOX_OFFSET: 0 },
     '../layoutConstants': { PDF_HEIGHT: 792 },
@@ -1201,7 +1203,7 @@ test('a recorded absolute Markdown path stays readable when checkout filing is r
   assert.equal(claimed, true)
   await settled(); await settled()
   assert.equal(h.markdownPanels.length, 1, 'the original click shows the owner preview while filing is held')
-  assert.deepEqual(h.calls.find(c => c.url.endsWith('/parts/transient')).body, { sourcePath, event: '35', title: 'notes', clicked: true })
+  assert.deepEqual(h.calls.find(c => c.url.endsWith('/parts/transient')).body, { sourcePath, event: '35', title: 'notes.markdown', clicked: true })
   const meta = h.markdownPanels[0][4]
   assert.equal(meta.materializedSourcePath, sourcePath)
   assert.ok(!meta.materializedFile && !meta.materializedProjectPath, 'the sender path is not a destination')
@@ -1253,7 +1255,7 @@ test('a relative path in its original message previews before filing and retains
   await settled(); await settled()
   assert.equal(h.markdownPanels.length, 1, 'preview visible with commit held')
   assert.equal(h.markdownPanels[0][4].markdownPartState, 'filing')
-  assert.deepEqual(h.calls.find(c => c.url.endsWith('/parts/transient')).body, { sourcePath: 'notes/outline.markdown', event: '35', title: 'outline', clicked: true })
+  assert.deepEqual(h.calls.find(c => c.url.endsWith('/parts/transient')).body, { sourcePath: 'notes/outline.markdown', event: '35', title: 'outline.markdown', clicked: true })
   assert.deepEqual(h.calls.find(c => c.url.endsWith('/parts')).body, { sourcePath: 'notes/outline.markdown', sourceUrl: '', event: '35' })
   h.refused('source revision changed')
   await settled(); await settled()

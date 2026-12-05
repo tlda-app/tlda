@@ -345,7 +345,13 @@ export function placeSpatialDocument(
   size = { w: DOCUMENT_W, h: DOCUMENT_H },
   anchor?: { x: number; y: number },
 ) {
-  const occupied = spatialWorldDocuments(editor).map(node => node.bounds)
+  // Every document on the canvas takes space, including one the map does not
+  // list yet: a preview whose filing has not been confirmed has no page file,
+  // and leaving it out put the next document exactly on top of it.
+  const occupied = [
+    ...spatialWorldDocuments(editor).map(node => node.bounds),
+    ...editor.getCurrentPageShapes().filter(rawDocumentPage).filter(shape => shape.meta?.spatialWorldDocument).map(shapeBounds),
+  ]
   const viewport = editor.getViewportPageBounds()
   const sourceAnchor = source && anchor
     ? {

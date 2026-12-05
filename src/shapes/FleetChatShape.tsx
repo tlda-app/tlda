@@ -157,7 +157,7 @@ import {
 } from '../wm/annotation-viewer-surface'
 import { hideSlideUnlessIntoViewer, resolveCanvasPlaceHref, showAnySlidePreview } from '../sourceSlideHover'
 import { bindPreviewEyes, eyeOpenDelayMs, insertPreviewEyes } from '../previewEye'
-import { markdownChipSource, markdownChipViewerContent } from './markdown-chip-hover.mjs'
+import { chipFileTitle, markdownChipSource, markdownChipViewerContent } from './markdown-chip-hover.mjs'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -8601,7 +8601,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
         if (mdCard) {
           const filePath = mdCard.dataset.path || ''
           const fileUrl = mdCard.dataset.url || ''
-          const name = mdCard.querySelector('.md-file-chip')?.textContent || mdCard.textContent?.trim() || filePath.split('/').pop() || 'file'
+          const name = chipFileTitle(filePath) || 'file'
           const wrap = mdCard.closest('.code-block-wrap')
           const source = wrap?.querySelector('template.code-block-copy-source') as HTMLTemplateElement | null
           const markdown = source?.content.textContent || filePath

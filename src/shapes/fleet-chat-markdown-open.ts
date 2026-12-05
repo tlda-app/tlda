@@ -27,7 +27,7 @@ import { updateReferenceDocviews } from '../docviewReference'
 import { pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from '../synctexAnchor'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { followCommit, writeTransientPart } from './shared-transient-part'
-import { MARKDOWN_CHIP_SELECTOR, markdownChipSource, markdownChipViewerContent, loadMarkdownChipPreview, sourcePlaceChipSource } from './markdown-chip-hover.mjs'
+import { MARKDOWN_CHIP_SELECTOR, chipFileTitle, markdownChipSource, markdownChipViewerContent, loadMarkdownChipPreview, sourcePlaceChipSource } from './markdown-chip-hover.mjs'
 
 export type OpenedDocument = { shapeId?: TLShapeId; externalUrl?: string; focusError?: string }
 
@@ -416,7 +416,7 @@ export function openSourcePlaceChip(editor: Editor, target: HTMLElement, beside?
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
   const key = chipOpenKey(source.url || '', source.path)
   if (!beginChipOpen(element, key)) return true
-  const title = element.querySelector('.md-file-chip')?.textContent?.trim() || element.textContent?.trim() || source.path.split('/').pop() || source.path
+  const title = chipFileTitle(source.path) || source.path
   const eventId = element.closest('[data-msg-id]')?.getAttribute('data-msg-id') || null
   const project = openProjectName()
   void (async () => {
@@ -776,7 +776,7 @@ export function openMarkdownChipFromTarget(options: OpenMarkdownChipOptions): bo
   stopPropagation()
   const openKey = chipOpenKey(chipUrl, chipPath)
   if (!beginChipOpen(mdChip, openKey)) return true
-  const title = mdChip.querySelector('.md-file-chip')?.textContent || mdChip.textContent || chipPath.split('/').pop() || 'file'
+  const title = chipFileTitle(chipPath || upload) || 'file'
   // Same rule as above: a failed resolve produces no document at all. A chip
   // whose path is not a live document of the open project cannot resolve from
   // the server, and fabricating a "Failed to load" document out of that made a
