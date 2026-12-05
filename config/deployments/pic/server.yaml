@@ -8,7 +8,7 @@ appName: PIC
 # submission/sync backend; it does not build or serve public course content.
 serveCourseContent: false
 requireFleetAuthentication: true
-classroomCourseUrl: https://qtm285.github.io/static/
+classroomCourseUrl: https://course.example/static/
 
 # Server settings for this deployment. Installed to ~/.config/tlda/server.yaml
 # by scripts/fly-entrypoint-live.sh. These were fly.*.toml [env] variables until
