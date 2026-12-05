@@ -10,7 +10,7 @@ import path from 'node:path'
 import { normalizeSpawnModelKwargs } from './models.mjs'
 import { getMachineId } from '../shared/config.mjs'
 import { checkFreshNameAvailable, ensureServer, findAgent, markAgentDead, resolveApi, wsMintShell, wsReserveShell } from './register.mjs'
-import { findLiveSessionProcess, injectCodexPrompt, rendezvousAgyKickoff, sessionHasRuntime, sessionRuntimeState, spawnTmux, submitParkedKickoff, terminateTmuxSession, uniqueSessionName, privateLaunchCommand } from './tmux.mjs'
+import { findLiveSessionProcess, injectCodexPrompt, livePaneDescription, rendezvousAgyKickoff, sessionHasRuntime, sessionRuntimeState, spawnTmux, submitParkedKickoff, terminateTmuxSession, uniqueSessionName, privateLaunchCommand } from './tmux.mjs'
 import { wrapSandboxCmd } from './fence.mjs'
 import { resolveLaunchPolicy, permissionMetadata } from './permissions.mjs'
 import { ensureModeAtMint } from './agent-mode-file.mjs'
@@ -525,6 +525,16 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
   }
 }
 
+// A launch never replaces a live pane. Say what the pane holds: "a live harness
+// runtime" was reported for a pane at a bare shell prompt whose harness had
+// exited, and the wake kept failing under that name all night
+// (classroom-deputy-sol, 2026-12-05).
+async function declinedLaunchMessage(tmuxSession, params = {}) {
+  const probe = params._deps?.sessionRuntimeState || sessionRuntimeState
+  const holds = await livePaneDescription(tmuxSession, { tmuxSocket: params.tmuxSocket }, { probe })
+  return `tmux session ${tmuxSession} already has ${holds}; a launch never replaces a live pane`
+}
+
 async function spawnPreparedCommand(params, spawnFn, cleanupCommand, ...args) {
   let launched = false
   const options = args[3] || (args[3] = {})
@@ -782,7 +792,7 @@ export async function launchMintProcess(params) {
   if (!launched) {
     throw new SpawnError(
       'launch-failed',
-      `tmux session ${tmuxSession} already has a live harness runtime`,
+      await declinedLaunchMessage(tmuxSession, params),
       { tmuxSession },
     )
   }
@@ -1006,7 +1016,7 @@ async function spawnFresh(params) {
     const launched = await spawnPreparedCommand(params, deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
     if (!launched) {
       librarian.failPending(fleetId, 'launch-failed')
-      throw new SpawnError('launch-failed', `tmux session ${tmuxSession} already has a live harness runtime`, { tmuxSession })
+      throw new SpawnError('launch-failed', await declinedLaunchMessage(tmuxSession, params), { tmuxSession })
     }
     runtimeLaunched = true
     emitLifecycle(params, 'local-launch', {
@@ -1859,7 +1869,7 @@ export async function launchDoctorYolo(params = {}) {
       crashLogPath: params.crashLogPath,
     })
     tmuxLaunched = launched
-    if (!launched) throw new SpawnError('launch-failed', `tmux session ${tmuxSession} already has a live harness runtime`, { tmuxSession })
+    if (!launched) throw new SpawnError('launch-failed', await declinedLaunchMessage(tmuxSession, params), { tmuxSession })
     const promptDeliveryPromise = requestedKind === 'codex'
       ? Promise.resolve((deps.injectCodexPrompt || injectCodexPrompt)(tmuxSession, codex.kickoffPrompt(name), { tmuxSocket: params.tmuxSocket }))
       : requestedKind === 'agy'

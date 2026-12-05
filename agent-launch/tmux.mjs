@@ -528,6 +528,19 @@ export async function findLiveSessionProcess({
   return null
 }
 
+// A bare interactive or login shell and nothing else: `-zsh`, `zsh`,
+// `/bin/zsh`, optionally `-l`/`-i`. A shell running a command (`zsh -lc ...`,
+// a launch script) is not one.
+const BARE_SHELL_RE = /^-?(?:\/\S*\/)?(?:zsh|bash|sh|fish|dash|ksh)(?:\s+-[il]+)*$/
+
+// Every pane is a bare shell with no child process: a harness that exited
+// and left its pane at a prompt (classroom-deputy-sol, 2026-12-05).
+export function shellOnlyPanes(panePids, psText) {
+  const { children, argsByPid } = parseProcessTree(psText)
+  return panePids.length > 0 && panePids.every(pid =>
+    BARE_SHELL_RE.test((argsByPid.get(String(pid)) || '').trim()) && !(children.get(String(pid)) || []).length)
+}
+
 export function runtimeStateFromProcessList(panePids, psText) {
   const { children, argsByPid } = parseProcessTree(psText)
   // FIRST match in traversal order, not a uniqueness requirement -- unlike the
@@ -562,15 +575,35 @@ export function runtimeStateFromProcessList(panePids, psText) {
 // A caller about to do something irreversible must require `probed`.
 export async function sessionRuntimeState(session, { tmuxSocket = process.env.TMUX_SOCKET || null } = {}) {
   try {
-    const panes = await tmux(tmuxSocket, 'list-panes', '-t', exactTmuxTarget(session), '-F', '#{pane_pid}')
-    const panePids = panes.stdout.trim().split(/\s+/).filter(Boolean)
+    const panes = await tmux(tmuxSocket, 'list-panes', '-t', exactTmuxTarget(session), '-F', '#{pane_pid} #{session_attached}')
+    const rows = panes.stdout.trim().split('\n').map(line => line.trim().split(/\s+/)).filter(row => row[0])
+    const panePids = rows.map(row => row[0])
+    const attached = rows.some(row => Number(row[1]) > 0)
     // tmux answered and the session has no panes. That is an observation.
     if (!panePids.length) return { runtime: false, mcp: false, daemonKey: null, fleetId: null, envName: null, probed: true }
-    return { ...runtimeStateFromProcessList(panePids, await readProcessSnapshot()), probed: true }
+    const psText = await readProcessSnapshot()
+    const state = runtimeStateFromProcessList(panePids, psText)
+    // shellOnly is reported only for a session no client is viewing: a person
+    // at that prompt may be about to type.
+    const bareShell = !state.runtime && shellOnlyPanes(panePids, psText)
+    return { ...state, bareShell, attached, shellOnly: bareShell && !attached, probed: true }
   } catch {
     // Missing tmux sessions or ps failures mean no confirmed runtime.
   }
   return { runtime: false, mcp: false, daemonKey: null, fleetId: null, envName: null, probed: false }
+}
+
+// What a live pane holds, for a launch that declined to replace it.
+export async function livePaneDescription(session, options = {}, { probe = sessionRuntimeState } = {}) {
+  const state = await probe(session, options).catch(() => ({ probed: false }))
+  if (!state.probed) return 'a live pane that could not be inspected'
+  if (state.runtime) return 'a live pane running a harness'
+  if (state.bareShell) {
+    return state.attached
+      ? 'a live pane at a bare shell prompt, with a client attached'
+      : 'a live pane at a bare shell prompt (its harness has exited)'
+  }
+  return 'a live pane running a process that is not a harness'
 }
 
 export async function sessionHasRuntime(session, options = {}) {

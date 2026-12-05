@@ -97,7 +97,7 @@ if(process.env.CONTROL_STAY==='1') setInterval(()=>{},1000);
       if (throws) throw new Error('deliberate launch refusal')
       return false
     }
-    await assert.rejects(launchMintProcess(lastParams), /already has a live harness runtime|deliberate launch refusal/)
+    await assert.rejects(launchMintProcess(lastParams), /already has a live pane .*; a launch never replaces a live pane|deliberate launch refusal/)
     assert.equal(fs.existsSync(failedScript), false, 'a declined or throwing launch must remove its unconsumed script')
   }
   console.log('ok: selected Claude credential reaches the harness without entering shell argv, fenced and unfenced')

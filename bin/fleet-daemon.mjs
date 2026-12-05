@@ -1592,6 +1592,13 @@ terminalRpc = createTerminalRpc({
     const transport = transportProgress.inspect()
     if (!transport.usable) return hold(transport.reason, { transport })
     const process = await sessionRuntimeState(tmuxSession, { tmuxSocket: TMUX_SOCKET })
+    // A harness that exited and left its pane at a bare shell is already down.
+    // Launches never replace a live pane, so without this the session sits
+    // forever: every wake fails on it and every hibernation holds
+    // (classroom-deputy-sol, 2026-12-05: 125 failed wakes in one night).
+    if (process.probed && !process.runtime && process.shellOnly) {
+      return { held: false, reason: 'shell-only-session', observedAtMs: Date.now() }
+    }
     if (!process.probed || !process.runtime) return hold('working-process-unconfirmed')
     const activity = await agentStatus.inspectIdle(agentId, thresholdSeconds, tmuxSession)
     if (activity.held) return activity
