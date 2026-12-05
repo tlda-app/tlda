@@ -22,7 +22,15 @@ bash "$REPO/scripts/claude-cloud-worker/toolchain.sh"
 # client, which the MCP server does not use and which aborts in the cloud
 # container. What the MCP server does need from them is run explicitly: the
 # root postinstall's patches, and better-sqlite3's native addon.
-(cd "$REPO" && npm ci --ignore-scripts --no-audit --no-fund && npx patch-package --error-on-fail && npm rebuild better-sqlite3)
+#
+# @tldraw/editor is a git dependency on the tldraw fork, a commit that already
+# ships its built dist-cjs/dist-esm. npm still "prepares" a git dependency
+# with a build or prepack script by running a nested install of its
+# devDependencies, and that install crashes in the cloud container.
+# _PACOTE_NO_PREPARE_ (npm's fetcher reads it: resolved specs, one per line)
+# names the fork's spec, read from the lockfile so it follows the pin.
+FORK=$(cd "$REPO" && node -p 'require("./package-lock.json").packages["node_modules/@tldraw/editor"].resolved')
+(cd "$REPO" && _PACOTE_NO_PREPARE_="$FORK" npm ci --ignore-scripts --no-audit --no-fund && npx patch-package --error-on-fail && npm rebuild better-sqlite3)
 
 # The image's headless shell under the revision Playwright expects; the
 # SessionStart hook repeats this for each fresh clone. See headless-shell-link.mjs.
