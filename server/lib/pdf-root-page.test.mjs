@@ -9,6 +9,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { markdownColumnFileForSource, peerPdfColumns, peerPdfRootPaths } from './document-columns.mjs'
 import { pdfRootPages, renderPdfRootHtml } from './pdf-root-page.mjs'
+import { pdfDocumentPath } from './build-pdf.mjs'
+import { buildFormatOf } from '../../shared/document-roots.mjs'
 
 const SAMPLE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bracket-test.pdf')
 
@@ -46,4 +48,25 @@ test('the pages are extracted once per content and addressed relative to the pag
   } finally {
     rmSync(outputDir, { recursive: true, force: true })
   }
+})
+
+test('a PDF beside Markdown is a page of its own, and Markdown keeps the build', async () => {
+  const project = { mainFile: 'index.md', documentRoots: [{ path: 'index.md', format: 'markdown' }, { path: 'reading.pdf', format: 'pdf' }] }
+  assert.equal(buildFormatOf(project), 'markdown', 'adding a PDF does not hand a Markdown project to the PDF builder')
+  assert.deepEqual(peerPdfRootPaths(project), ['reading.pdf'])
+  const srcDir = mkdtempSync(join(tmpdir(), 'tlda-pdf-beside-md-'))
+  try {
+    cpSync(SAMPLE, join(srcDir, 'reading.pdf'))
+    const [column] = await peerPdfColumns('p', { project, srcDir, outputFile: 'reading.pdf.html' })
+    assert.deepEqual([column.format, column.file], ['pdf', 'reading.pdf.html'])
+  } finally {
+    rmSync(srcDir, { recursive: true, force: true })
+  }
+  assert.equal(buildFormatOf({ documentRoots: [{ path: 'paper.pdf', format: 'pdf' }] }), 'pdf', 'a PDF-only project is still built as a PDF')
+})
+
+test('a PDF-owned build reads its PDF from the declared roots when the main file is not one', () => {
+  assert.equal(pdfDocumentPath({ mainFile: 'paper.pdf', documentRoots: [] }), 'paper.pdf')
+  assert.equal(pdfDocumentPath({ mainFile: 'notes.lean', documentRoots: [{ path: 'notes.lean', format: 'lean' }, { path: 'scans/paper.pdf', format: 'pdf' }] }), 'scans/paper.pdf')
+  assert.equal(pdfDocumentPath({ mainFile: 'index.md', documentRoots: [{ path: 'index.md', format: 'markdown' }] }), null)
 })

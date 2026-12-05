@@ -5,6 +5,7 @@ import { basename, extname, join } from 'node:path'
 import { readProject, sourceDir, outputDir, readClientSourceManifest } from './project-store.mjs'
 import { getBuildReporter } from './build-runner.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
+import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 
 const execFile = promisify(execFileCb)
 
@@ -229,10 +230,25 @@ export async function extractPdfArtifacts({ pdfPath, outDir, target, project, ou
   return manifest
 }
 
+/**
+ * The PDF a PDF-owned build renders: the record's main file when it is one,
+ * otherwise the first declared PDF root. Null when the project declares none.
+ */
+export function pdfDocumentPath(project) {
+  const clean = value => String(value || '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  const main = clean(project?.mainFile)
+  if (main && extname(main).toLowerCase() === '.pdf') return main
+  const root = normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null }).find(item => item.format === 'pdf')
+  return root ? clean(root.path) : null
+}
+
 export async function buildPdfDocument(name, addLog = console.log) {
   const project = await readProject(name)
-  const mainFile = String(project?.mainFile || '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
-  if (!mainFile || extname(mainFile).toLowerCase() !== '.pdf') throw new Error('A PDF project requires a .pdf mainFile')
+  const mainFile = pdfDocumentPath(project)
+  if (!mainFile) {
+    const declared = (project?.documentRoots || []).map(root => `${root?.path ?? root} (${root?.format ?? 'inferred'})`).join(', ') || 'none'
+    throw new Error(`${name}: a PDF build needs a declared PDF document; the project declares ${declared} and main file ${project?.mainFile || 'none'}`)
+  }
 
   const srcDir = sourceDir(name)
   const outDir = outputDir(name)
