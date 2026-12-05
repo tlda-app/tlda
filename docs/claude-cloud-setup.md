@@ -52,10 +52,20 @@ sed -e "s/^app = .*/app = \"$APP\"/" -e "s/^primary_region = .*/primary_region =
 flyctl apps create "$APP"
 flyctl volumes create tlda_data --app "$APP" --region "$REGION" --size 10 --yes
 flyctl secrets set --app "$APP" --stage TS_AUTHKEY="$TS_AUTHKEY"
+[ -n "${TLDA_FRONTEND_URL:-}" ] && flyctl secrets set --app "$APP" --stage TLDA_FRONTEND_URL="$TLDA_FRONTEND_URL"
+[ -n "${TLDA_TLDRAW_LICENSE_KEY:-}" ] && flyctl secrets set --app "$APP" --stage TLDA_TLDRAW_LICENSE_KEY="$TLDA_TLDRAW_LICENSE_KEY"
 ```
 
+`TLDA_FRONTEND_URL` and `TLDA_TLDRAW_LICENSE_KEY` come from step 0 of
+[the chat half](start-here.md): the canvas only works on an address the tldraw
+license covers, so the server must know the frontend address it is read
+through (it then accepts that origin) or have its own license key. If the
+environment has neither, tell the person once, plainly, that the canvas may go
+blank until they get a frontend address, and carry on.
+
 Verify: `flyctl volumes list --app "$APP"` shows `tlda_data`, and
-`flyctl secrets list --app "$APP"` lists `TS_AUTHKEY`.
+`flyctl secrets list --app "$APP"` lists `TS_AUTHKEY` and whichever of the two
+above the environment has.
 
 ## 3. Deploy
 
@@ -77,7 +87,9 @@ A deploy updates a stopped machine but leaves it stopped: if the list shows
 Verify: `flyctl logs --app "$APP" --no-tail` shows
 `[selfhost] ready — open https://<name>.<tailnet>.ts.net/`. That address is
 the server's; the name may carry a suffix such as `-2` if the tailnet has
-held earlier servers.
+held earlier servers. If a frontend address was set, the next line is
+`[selfhost] relay frontend URL: <frontend>?server=https://<name>.<tailnet>.ts.net`:
+**that** is the address the person reads tlda at.
 
 ## 4. Join the tailnet and pin the server
 
@@ -96,9 +108,12 @@ every later session uses this server.
 
 Verify: its line reads `tlda tailnet: up as claude-… ; https://….ts.net/api/health …`
 with `"ok":true`. Otherwise the line lists the peers it saw and what each
-answered. Ask the person which address they open tlda at, and have them
-confirm the tlda index loads there; that is where they read papers, and it
-need not be the server's address. `TLDA_FLEET_SERVER` stays the server's own
+answered.
+
+Give the person the address to read tlda at: the `relay frontend URL` from
+step 3's logs if a frontend address was set, otherwise the server's own
+address. Have them open it on the device where they installed Tailscale and
+confirm the tlda index loads. `TLDA_FLEET_SERVER` stays the server's own
 address.
 
 ## 5. Let the server reach Claude cloud sessions

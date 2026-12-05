@@ -18,6 +18,16 @@ They start it by pasting:
 
 ## The steps
 
+### 0. Where they will read tlda
+
+Ask whether someone gave them a **tlda frontend address** (a web address to
+read tlda at), a **tldraw license key**, or neither. tlda's canvas only works
+on a web address its tldraw license covers, so a server they run themselves
+is read either through a frontend address someone hosts for them or under
+their own license key. Keep the answer for step 7. If they have neither, tell
+them tlda will still run, but the canvas may go blank in the browser until they
+get one; ask whoever pointed them to tlda for a frontend address.
+
 ### 1. Tailscale
 
 Have them sign up at https://login.tailscale.com/start, install the Tailscale
@@ -60,6 +70,14 @@ secrets), using the values from steps 3 and 5:
 ```
 TS_AUTHKEY=tskey-auth-…
 FLY_API_TOKEN=FlyV1 …
+```
+
+plus one line for what they have from step 0, typed exactly as they were given
+it:
+
+```
+TLDA_FRONTEND_URL=https://…        (if they were given a frontend address)
+TLDA_TLDRAW_LICENSE_KEY=…          (if they were given a license key)
 ```
 
 and this setup script:
