@@ -3586,6 +3586,17 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       const previousHeight = appliedViewportHeightRef.current
       const viewportResized = Number.isFinite(previousHeight) && Math.abs(nextHeight - previousHeight) > 0.5
       appliedViewportHeightRef.current = nextHeight
+      // A taller scroller has already clamped scrollTop: the layout that grew
+      // it ran before this callback. The clamp's scroll event comes later, and
+      // when it comes after this render has rewritten the sensor for the new
+      // height, onScroll can no longer tell it from a scroll up and arms a
+      // departure. Take the clamped position as the sensor's here, so that
+      // event carries no movement. Layout is clean inside the observer, so the
+      // read costs nothing.
+      if (viewportResized && nextHeight > previousHeight) {
+        const nativeTop = el.scrollTop
+        if (nativeTop < sensorTopRef.current - 0.5) sensorTopRef.current = nativeTop
+      }
       setViewportHeight(nextHeight)
       const nextTailTop = tailTop(nextHeight)
       // A genuine resize is the reader's panel changing size, and following

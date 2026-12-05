@@ -244,29 +244,50 @@ async function mountList({ rowCount = 50 } = {}) {
     })
   }
   // Simulate viewport growing taller (e.g. multi-line composer shrinking back to
-  // one line on send): browser synchronously clamps scrollTop to the smaller
-  // `scrollHeight - clientHeight` and fires `scroll` BEFORE ResizeObserver.
-  const growViewport = async (deltaPx) => {
+  // one line on send). Layout clamps scrollTop to the smaller `scrollHeight -
+  // clientHeight` at once. In a browser the ResizeObserver is delivered in the
+  // frame of that layout and the clamp's `scroll` event in the next frame, so
+  // the list has already re-rendered for the new height when the event lands
+  // (`order: 'browser'`). `order: 'scroll-first'` is the reverse order.
+  const growViewport = async (deltaPx, { order = 'browser' } = {}) => {
     viewportH += deltaPx
-    await act(async () => {
+    let clamped = false
+    const clamp = () => {
       const el = scroller()
       const nativeMax = Math.max(0, el.scrollHeight - el.clientHeight)
       if (el.scrollTop > nativeMax) {
         el.scrollTop = nativeMax
-        el.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
+        clamped = true
       }
-    })
-    await act(async () => {
-      const el = scroller()
-      for (const cb of scrollerObserverCbs) {
-        cb([{
-          target: el,
-          contentRect: { height: viewportH },
-          contentBoxSize: [{ blockSize: viewportH }],
-          borderBoxSize: [{ blockSize: viewportH }],
-        }])
-      }
-    })
+    }
+    const dispatchScroll = async () => {
+      await act(async () => {
+        if (clamped) scroller().dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
+      })
+    }
+    const deliverObserver = async () => {
+      await act(async () => {
+        const el = scroller()
+        for (const cb of scrollerObserverCbs) {
+          cb([{
+            target: el,
+            contentRect: { height: viewportH },
+            contentBoxSize: [{ blockSize: viewportH }],
+            borderBoxSize: [{ blockSize: viewportH }],
+          }])
+        }
+        await sleep(0)
+      })
+    }
+    clamp()
+    if (order === 'scroll-first') {
+      await dispatchScroll()
+      await deliverObserver()
+    } else {
+      await deliverObserver()
+      await dispatchScroll()
+    }
+    return clamped
   }
   const quiet = async (ms) => {
     await act(async () => {
@@ -459,26 +480,27 @@ test('a shrink-commit while following keeps the bottom on the bottom', async () 
   }
 })
 
-test('browser scrollTop clamp when the viewport grows (composer shrink on send) never disengages follow', async () => {
-  // When the sensor ends right at the tail (`sensorTop + viewportHeight`), any
-  // increase in the scroller's clientHeight (e.g. a multi-line composer
-  // shrinking back to 1 line after sending a message) drops `scrollHeight -
-  // clientHeight` before ResizeObserver runs. The browser clamps scrollTop and
-  // fires a scroll event with a negative delta. That clamp is not an upward
-  // user scroll: auto-follow must stay engaged and subsequent arrivals must
-  // still pin to the bottom.
-  const list = await mountList()
-  try {
-    assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
-    await list.growViewport(60)
-    await list.quiet(SETTLE_MS)
-    assert.deepEqual(list.transitions.map(t => t.following), [], 'clamped scrollTop did not arm or commit follow-off')
-    assert.equal(list.listRef.current.isAtTail(), true, 'stays pinned to the tail after viewport growth')
-    const afterGrow = list.readModelTop()
-    await list.appendRow('m50-reply')
-    assert.ok(list.readModelTop() > afterGrow, 'next arrival still auto-scrolls to the bottom')
-    assert.equal(list.listRef.current.isAtTail(), true, 'reply lands at the tail')
-  } finally {
-    await list.unmount()
-  }
-})
+for (const order of ['browser', 'scroll-first']) {
+  test(`browser scrollTop clamp when the viewport grows (composer shrink on send) never disengages follow (${order} order)`, async () => {
+    // When the sensor ends right at the tail (`sensorTop + viewportHeight`), any
+    // increase in the scroller's clientHeight (e.g. a multi-line composer
+    // shrinking back to 1 line after sending a message) clamps scrollTop and
+    // fires a scroll event with a negative delta. That clamp is not an upward
+    // user scroll: auto-follow must stay engaged and subsequent arrivals must
+    // still pin to the bottom.
+    const list = await mountList()
+    try {
+      assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
+      assert.equal(await list.growViewport(60, { order }), true, 'the growth clamped scrollTop')
+      await list.quiet(SETTLE_MS)
+      assert.deepEqual(list.transitions.map(t => t.following), [], 'clamped scrollTop did not arm or commit follow-off')
+      assert.equal(list.listRef.current.isAtTail(), true, 'stays pinned to the tail after viewport growth')
+      const afterGrow = list.readModelTop()
+      await list.appendRow('m50-reply')
+      assert.ok(list.readModelTop() > afterGrow, 'next arrival still auto-scrolls to the bottom')
+      assert.equal(list.listRef.current.isAtTail(), true, 'reply lands at the tail')
+    } finally {
+      await list.unmount()
+    }
+  })
+}
