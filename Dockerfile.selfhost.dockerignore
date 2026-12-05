@@ -1,0 +1,28 @@
+# Build context for Dockerfile.selfhost. BuildKit reads this file in place of
+# .dockerignore for that Dockerfile. The root .dockerignore is written for
+# Dockerfile.live, which copies a prebuilt dist/, and drops the src/, public/,
+# mcp-server/ and extensions/ this image builds from. This keeps the full
+# source and drops only heavy or private paths.
+node_modules
+**/node_modules
+.git
+.worktrees
+.env
+.env.*
+server/projects
+server/data
+server/persist
+server/uploads
+server/public
+server/*.db
+server/*.sqlite
+.claude
+.cache
+.vite
+.turbo
+coverage
+dist
+ios
+old
+**/*.log
+fly.toml

@@ -23,6 +23,8 @@ COPY . .
 
 # Build the production viewer bundle against a temporary starter config.
 # Runtime config lives on the persistent /data volume (written on first boot).
+# The vite build exceeds Node's default heap.
+ENV NODE_OPTIONS=--max-old-space-size=6144
 RUN TLDA_CONFIG_DIR=/tmp/tlda-build-cfg node cli/tlda.mjs config init \
     && npm rebuild \
     && TLDA_CONFIG_DIR=/tmp/tlda-build-cfg npm install \
@@ -79,6 +81,8 @@ COPY --from=builder /app/scripts ./scripts
 COPY --from=builder /app/config/examples ./config/examples
 COPY --from=builder /app/src/fleet/thread-markdown.mjs /app/src/fleet/chat-card-markdown.mjs /app/src/fleet/build-failure-retention.mjs ./src/fleet/
 COPY --from=builder /app/extensions/tlda-classroom-positron/src/classroom-upload.js ./extensions/tlda-classroom-positron/src/classroom-upload.js
+# classroom-upload.js is CommonJS only under its own package.json (no "type": "module").
+COPY --from=builder /app/extensions/tlda-classroom-positron/package.json ./extensions/tlda-classroom-positron/package.json
 
 RUN chmod +x /app/cli/tlda.mjs /app/scripts/fly-entrypoint-selfhost.sh /app/scripts/configure-selfhost-fly.mjs \
     && ln -sf /app/cli/tlda.mjs /usr/local/bin/tlda
