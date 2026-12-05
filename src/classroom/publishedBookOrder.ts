@@ -1,20 +1,4 @@
-import type { HtmlTocEntry, PageInfoEntry } from '../synctexLookup'
-
 export interface PublishedBookMember { file: string; title?: string }
-
-/** TOC page numbers address the site's complete page list, including old direct links. */
-export function orderedBookOutline(rows: HtmlTocEntry[], sitePages: PageInfoEntry[], members: readonly string[]) {
-  const byFile = new Map<string, HtmlTocEntry[]>()
-  for (const row of rows) {
-    const file = sitePages[row.page - 1]?.file
-    if (!file || (row.anchor === 'toc-title' && row.title === 'Table of contents')) continue
-    const group = byFile.get(file)
-    if (group) group.push(row)
-    else byFile.set(file, [row])
-  }
-  return members.flatMap((file, index) =>
-    (byFile.get(file) ?? []).map(row => ({ ...row, page: index + 1 })))
-}
 
 /** Quarto's rendered footer can name neighbors from an older edition. */
 export function updateBookFooter(doc: Document, current: string, book: readonly PublishedBookMember[], base: URL) {
