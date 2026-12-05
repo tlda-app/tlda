@@ -48,6 +48,14 @@ function courseWorktrees(anyCheckout, git = localGit) {
   return branches
 }
 
+/**
+ * The course checkout: the repository's primary worktree, which holds
+ * `_projects/`. Course `main` may be checked out in another worktree.
+ */
+export function coursePrimaryWorktree(anyCheckout, { git = localGit } = {}) {
+  return courseWorktrees(anyCheckout, git).dirs[0] || null
+}
+
 /** The worktree that has the course's `main` checked out, or null. */
 export function courseMainWorktree(anyCheckout, { git = localGit } = {}) {
   return courseWorktrees(anyCheckout, git).main || null
@@ -319,7 +327,7 @@ export function courseItemLinkRefusal({ project, sourceDir, sourceOwner = null, 
   let mainWorktree = null
   let branch = null
   try {
-    mainWorktree = courseWorktrees(dir, git).dirs[0] || git(dir, ['rev-parse', '--show-toplevel']).trim()
+    mainWorktree = coursePrimaryWorktree(dir, { git }) || git(dir, ['rev-parse', '--show-toplevel']).trim()
     branch = git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']).trim() || null
   } catch {
     // Not a Git checkout: a copy of a course is still one when a directory at

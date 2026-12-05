@@ -100,3 +100,21 @@ test('the checkout tlda classroom new makes still links', t => {
   assert.equal(item.worktree, join(main, '_projects', 'chapter-new'))
   assert.equal(courseItemLinkRefusal({ project: 'chapter-new', sourceDir: item.worktree }), null)
 })
+
+// qtm285's layout again: `tlda classroom new` must put the item where the link
+// guard accepts it, the course checkout's `_projects/`, not under the worktree
+// that happens to have main checked out.
+test('classroom new puts the item under the course checkout when main is checked out elsewhere', t => {
+  const { root, main: primary } = course(t)
+  writeFileSync(join(primary, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters:\n    - index.qmd\n')
+  writeFileSync(join(primary, 'bin', 'schedule.json'), '{"dates": [], "content": []}\n')
+  git(primary, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-am', 'chapters')
+  git(primary, 'checkout', '-q', '-b', 'tlda/qtm285-book')
+  const elsewhere = join(root, 'course-main')
+  git(primary, 'worktree', 'add', '-q', elsewhere, 'main')
+  for (const [name, from] of [['chapter-from-primary', primary], ['chapter-from-main', elsewhere]]) {
+    const item = scaffoldCourseItem({ courseDir: from, kind: 'chapter', name, scheduling: 'unscheduled' })
+    assert.equal(item.worktree, join(primary, '_projects', name), `run from ${from}`)
+    assert.equal(courseItemLinkRefusal({ project: name, sourceDir: item.worktree }), null)
+  }
+})

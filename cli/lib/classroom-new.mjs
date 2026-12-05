@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { parse as parseYaml, parseDocument } from 'yaml'
-import { courseMainWorktree, courseScheduledSources } from '../../shared/course-book-spec.mjs'
+import { courseMainWorktree, coursePrimaryWorktree, courseScheduledSources } from '../../shared/course-book-spec.mjs'
 import { courseItemPath } from '../../shared/course-item-role.mjs'
 import { bookItemTitle, bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 
@@ -269,7 +269,8 @@ export function courseItemTemplate(kind, {
 
 /**
  * Scaffold one course item: `<dir>/<name>.qmd` on a new branch `tlda/<name>`
- * from course `main`, checked out at `<main worktree>/_projects/<name>`, with
+ * from course `main`, checked out at `<course checkout>/_projects/<name>` (the
+ * primary worktree, where the link guard looks for it), with
  * the template front matter committed. Every refusal happens before any write.
  *
  * The item must be on the schedule (`bin/schedule.json` at main names it as a
@@ -299,7 +300,7 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
   if (gitOk(mainDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) {
     throw new Error(`Branch ${branch} already exists in ${mainDir}; the item has a project already`)
   }
-  const worktree = join(mainDir, '_projects', name)
+  const worktree = join(coursePrimaryWorktree(top), '_projects', name)
   if (existsSync(worktree)) throw new Error(`${worktree} already exists; nothing was created`)
   // A copy written in some other item's checkout is the case this command
   // exists to prevent. The path is not on main, so any item branch or checkout
