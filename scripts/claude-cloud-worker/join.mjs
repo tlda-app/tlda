@@ -11,6 +11,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { canonicalCloudSession, isCloudSessionId } from '../../shared/cloud-session-identity.mjs'
+import { resolveFleetServer } from './find-server.mjs'
 
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 // Claude Code gives a stdio server 30 seconds to start and does not retry it;
@@ -31,16 +32,20 @@ const CONFIRM_WAIT_MS = 180000
 // After a confirmation the server did not answer, while serving unconfirmed.
 export const CONFIRM_RETRY_MS = 10000
 const IDENTITY_FILE = 'identity.json'
+// The cloudMachines name the setup guide writes into server.yaml, so an
+// environment holding only TS_AUTHKEY joins under it.
+export const DEFAULT_CLOUD_MACHINE = 'claude-cloud'
 
 export function cloudJoinSettings(environment = process.env) {
   const session = environment.CLAUDE_CODE_REMOTE_SESSION_ID
-  const server = environment.TLDA_FLEET_SERVER
-  const machine = environment.TLDA_CLOUD_MACHINE
+  // Unset, the server is found on the tailnet at start (find-server.mjs).
+  const server = environment.TLDA_FLEET_SERVER || null
+  const machine = environment.TLDA_CLOUD_MACHINE || DEFAULT_CLOUD_MACHINE
   const envName = environment.TLDA_CLOUD_ENV || 'cloud'
   const missing = [
     environment.CLAUDE_CODE_REMOTE === 'true' ? null : 'CLAUDE_CODE_REMOTE=true (this is not a Claude cloud session)',
     isCloudSessionId(session) ? null : `CLAUDE_CODE_REMOTE_SESSION_ID (got ${JSON.stringify(session ?? null)})`,
-    typeof server === 'string' && /^https?:\/\/[^/]+$/.test(server) ? null : `TLDA_FLEET_SERVER as an origin (got ${JSON.stringify(server ?? null)})`,
+    server === null || /^https?:\/\/[^/]+$/.test(server) ? null : `TLDA_FLEET_SERVER as an origin (got ${JSON.stringify(server)})`,
     typeof machine === 'string' && /^[a-z0-9][a-z0-9-]{0,62}$/.test(machine) ? null : `TLDA_CLOUD_MACHINE, the account's cloud machine name in server.yaml cloudMachines (got ${JSON.stringify(machine ?? null)})`,
     /^[a-z0-9][a-z0-9-]{0,62}$/.test(envName) ? null : `TLDA_CLOUD_ENV (got ${JSON.stringify(envName)})`,
   ].filter(Boolean)
@@ -93,6 +98,19 @@ export async function confirmJoinedIdentity(settings, recorded, { register, wait
   return fleetId
 }
 
+// The server's origin: TLDA_FLEET_SERVER, or the tailnet's tlda server, asked
+// again each second while the SessionStart hook may still be bringing the
+// tailnet up. Fails with the last attempt's account of what it saw.
+export async function findServer({ waitMs = CONNECT_WAIT_MS, resolve = resolveFleetServer, now = Date.now, sleep = ms => new Promise(done => setTimeout(done, ms)) } = {}) {
+  const started = now()
+  for (;;) {
+    try { return (await resolve()).server } catch (error) {
+      if (now() - started >= waitMs) throw new Error(`${error.message} (asked for ${waitMs / 1000}s)`)
+    }
+    await sleep(1000)
+  }
+}
+
 async function waitForServer(server, { waitMs = CONNECT_WAIT_MS, now = Date.now, sleep = ms => new Promise(done => setTimeout(done, ms)) } = {}) {
   const started = now()
   let last = null
@@ -121,6 +139,7 @@ export async function joinFleet(settings, { register } = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const settings = cloudJoinSettings()
+    settings.server ??= await findServer()
     const configDir = join(homedir(), '.config', 'tlda-cloud')
     writeCloudConfig(configDir, settings)
     // Read at module load by everything below, so set before any import.

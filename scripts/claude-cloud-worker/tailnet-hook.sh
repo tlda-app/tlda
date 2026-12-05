@@ -11,7 +11,11 @@ set -uo pipefail
 # expects: see headless-shell-link.mjs. Reports on stderr only.
 node "$(dirname "$0")/headless-shell-link.mjs" >/dev/null || true
 
-[ "${CLAUDE_CODE_REMOTE:-}" = true ] && [ -n "${TS_AUTHKEY:-}" ] && [ -n "${TLDA_FLEET_SERVER:-}" ] || exit 0
+# TS_AUTHKEY alone brings the tailnet up: the environment is set up before the
+# server exists, so the server is found rather than configured (find-server.mjs),
+# and TLDA_FLEET_SERVER, when set, overrides that. A session that deploys the
+# server runs this script again afterwards.
+[ "${CLAUDE_CODE_REMOTE:-}" = true ] && [ -n "${TS_AUTHKEY:-}" ] || exit 0
 
 PROXY=localhost:1055
 LOG=/tmp/tlda-tailnet.log
@@ -38,8 +42,13 @@ if ! running; then
 fi
 
 ADDRESS=$(tailscale ip -4 2>/dev/null | head -1)
-HEALTH=$(curl -sS -m 15 --noproxy '' --proxy "http://$PROXY" "$TLDA_FLEET_SERVER/api/health" 2>&1)
-echo "tlda tailnet: up as $NODE_NAME ($ADDRESS) via $PROXY; $TLDA_FLEET_SERVER/api/health at $(date -u +%H:%M:%SZ): $HEALTH"
+if ! SERVER=$(NODE_USE_ENV_PROXY=1 HTTPS_PROXY="http://$PROXY" https_proxy="http://$PROXY" NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 \
+    node "$(dirname "$0")/find-server.mjs" 2>/tmp/tlda-find-server.err); then
+  echo "tlda tailnet: up as $NODE_NAME ($ADDRESS) via $PROXY; $(cat /tmp/tlda-find-server.err)"
+  exit 0
+fi
+HEALTH=$(curl -sS -m 15 --noproxy '' --proxy "http://$PROXY" "$SERVER/api/health" 2>&1)
+echo "tlda tailnet: up as $NODE_NAME ($ADDRESS) via $PROXY; $SERVER/api/health at $(date -u +%H:%M:%SZ): $HEALTH"
 
 # The app lane's guidance surface: see install-app-surface.sh.
-PROXY="$PROXY" bash "$(dirname "$0")/install-app-surface.sh"
+TLDA_FLEET_SERVER="$SERVER" PROXY="$PROXY" bash "$(dirname "$0")/install-app-surface.sh"

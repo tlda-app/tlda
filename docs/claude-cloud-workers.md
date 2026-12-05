@@ -407,9 +407,15 @@ connection. These pieces give a session the tlda tools over the tailnet:
 - `scripts/claude-cloud-worker/tailnet-hook.sh`, a SessionStart hook. It starts
   userspace `tailscaled` with in-memory state and a proxy on `localhost:1055`,
   joins with `TS_AUTHKEY`, and prints one status line with the server's health
-  into the session. It does nothing unless `CLAUDE_CODE_REMOTE`, `TS_AUTHKEY`
-  and `TLDA_FLEET_SERVER` are all set. In-memory state makes every start a
-  new node, so the key must be reusable and should be ephemeral.
+  into the session. It does nothing unless `CLAUDE_CODE_REMOTE` and
+  `TS_AUTHKEY` are set. In-memory state makes every start a new node, so the
+  key must be reusable and should be ephemeral.
+- `scripts/claude-cloud-worker/find-server.mjs`, used by the hook and by
+  `join.mjs`. `TLDA_FLEET_SERVER`, when set, is the server. Otherwise the server
+  is the online peer tagged `tag:tlda-server` (every online peer, when none is
+  tagged) whose `/api/health` answers `ok:true`, so the environment can be set
+  up before the server exists and does not depend on the name Tailscale gave
+  it. A failure lists the peers it saw, the tag match and each health answer.
 - `scripts/claude-cloud-worker/install-app-surface.sh`, run by the hook once the
   tailnet is up. It fetches the app lane's generated Claude surface (a
   `.tar.gz` of `CLAUDE.md` and `skills/`) from `GET /mcp/hosted/app-surface`
@@ -528,9 +534,10 @@ token and the tailnet enrollment before starting.
    `claude` must be on its `PATH`. A misconfigured binding stops startup with
    the field at fault.
 5. **Cloud environment.** In the worker session's environment, set the secrets
-   `TS_AUTHKEY` (reusable, preferably ephemeral), `TLDA_FLEET_SERVER` (the
-   server's HTTPS tailnet origin), and `TLDA_CLOUD_MACHINE` (the configured
-   cloud machine name), and add `bash scripts/claude-cloud-worker/setup.sh` to
+   `TS_AUTHKEY` (reusable, preferably ephemeral), optionally `TLDA_FLEET_SERVER`
+   (the server's HTTPS tailnet origin; unset, it is found on the tailnet), and
+   `TLDA_CLOUD_MACHINE` (the configured cloud machine name; default
+   `claude-cloud`), and add `bash scripts/claude-cloud-worker/setup.sh` to
    its setup script. `setup.sh` registers `scripts/claude-cloud-worker/join.mjs`
    (which requires `TLDA_CLOUD_MACHINE`); legacy `TLDA_HOSTED_RECIPIENT` /
    `TLDA_HOSTED_TOKEN` bindings are no longer wired by `setup.sh` and should be
