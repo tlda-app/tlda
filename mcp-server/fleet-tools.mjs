@@ -430,9 +430,8 @@ export function parseInlineSuggestions(body) {
   return { body: out.join('\n'), suggestions };
 }
 
-async function postChatAuthoredSuggestions(suggestions, recipients, { messageId = null } = {}) {
+async function postChatAuthoredSuggestions(suggestions, messageId) {
   const ts = Date.now();
-  const targetId = recipients.length === 1 ? recipients[0] : null;
   const stamped = suggestions.map((s, i) => ({
     id: `${activeAgentId()}:chat:${messageId || ts}:${i}`,
     label: s.label,
@@ -440,7 +439,6 @@ async function postChatAuthoredSuggestions(suggestions, recipients, { messageId 
     command: s.command || null,
     kind: s.command ? 'action' : 'info',
     group: s.group || undefined,
-    targetId: s.targetId || targetId,
     messageId,
     ts,
   }));
@@ -4367,9 +4365,6 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     if (authoredSuggestions.length && recipients.length !== 1) {
       return { content: [{ type: 'text', text: '`.suggest` sections currently require exactly one resolved chat recipient. Narrow `to` to one agent, or send the message without suggestions.' }], isError: true };
     }
-    if (authoredSuggestions.some(s => s.targetId && !recipients.includes(s.targetId))) {
-      return { content: [{ type: 'text', text: 'A `.suggest` item has a target that is not one of this chat\'s resolved recipients.' }], isError: true };
-    }
     // Resolve the body's file references → uploads. Two modes:
     //  - file-share (source.file): the body is a markdown file's content; bundle
     //    its image includes (upload + rewrite refs inline) so they render for
@@ -4516,7 +4511,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     let suggestionNotice = '';
     if (authoredSuggestions.length && messageId != null) {
       try {
-        const count = await postChatAuthoredSuggestions(authoredSuggestions, sent, { messageId });
+        const count = await postChatAuthoredSuggestions(authoredSuggestions, messageId);
         suggestionNotice = ` Posted ${count} suggestion chip(s).`;
       } catch (e) {
         warning += `\n\n⚠ **Suggestion chips were not posted:** ${e.message}`;

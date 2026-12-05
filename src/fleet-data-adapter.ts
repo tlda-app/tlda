@@ -932,7 +932,9 @@ export function useSuggestions(): Suggestion[] {
     label: s.label,
     text: s.text || '',
     command: s.command ?? null,
-    targetId: s.targetId || s.from,
+    // An authored choice replies to its author. Older MCPs put the original
+    // message's recipient in targetId. Standalone actions can target a third party.
+    targetId: s.messageId != null ? s.from : s.targetId || s.from,
   })) as Suggestion[]
 }
 
