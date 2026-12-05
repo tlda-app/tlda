@@ -56,15 +56,32 @@ flyctl secrets set --app "$APP" --stage TS_AUTHKEY="$TS_AUTHKEY"
 Verify: `flyctl volumes list --app "$APP"` shows `tlda_data`, and
 `flyctl secrets list --app "$APP"` lists `TS_AUTHKEY`.
 
-## 3. Deploy the published image
+## 3. Deploy
 
-`fly.toml` names `ghcr.io/tlda-app/tlda-selfhost:latest`, so nothing is built
-here.
+`fly.toml` names the published image, `ghcr.io/tlda-app/tlda-selfhost:latest`,
+so nothing is built here:
 
 ```bash
 cd "$TLDA" && flyctl deploy --config fly.toml --app "$APP" --ha=false
 flyctl machine list --app "$APP"
 ```
+
+**Until that image is published** (the deploy cannot pull it), build from
+this checkout instead. This is the step the published image replaces:
+
+```bash
+cd "$TLDA"
+sed -i -e 's|^  image = |  # image = |' -e 's|^  # dockerfile = |  dockerfile = |' fly.toml
+cp Dockerfile.selfhost.dockerignore .dockerignore
+flyctl deploy --config fly.toml --app "$APP" --ha=false --depot=false
+flyctl machine list --app "$APP"
+```
+
+`--depot=false` uses Fly's remote builder: the default builder, Depot, speaks
+gRPC, which this session's proxy does not carry. The `cp` gives the build the
+self-host context (full source) whether or not the builder reads the
+Dockerfile's own ignore file; it changes only this session's clone. The image
+is about 5 GB, mostly TeX Live, so the build takes a while.
 
 A deploy updates a stopped machine but leaves it stopped: if the list shows
 `stopped`, run `flyctl machine start <machine-id> --app "$APP"`.
