@@ -183,4 +183,5 @@ flyctl machine restart <machine-id> --app "$APP"
 ```
 
 To update, `flyctl deploy --config fly.toml --app "$APP"` from `$TLDA` pulls the newest
-published image. The deployed revision is at `/api/build-info`.
+published image (on the source path, add `--depot=false` and it rebuilds from
+the checkout). The deployed revision is at `/api/build-info`.
