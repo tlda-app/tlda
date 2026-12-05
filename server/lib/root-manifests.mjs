@@ -1,6 +1,6 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { normalizeDocumentManifest } from './document-manifest.mjs'
+import { normalizeDocumentManifest, readDocumentManifest } from './document-manifest.mjs'
 import { buildFormatOf, normalizeDocumentRoots, rootsOutsideBuild } from '../../shared/document-roots.mjs'
 
 /**
@@ -36,6 +36,32 @@ function pageRoot(page, roots, ownRoots) {
   return ownRoots.length === 1 ? ownRoots[0] : null
 }
 
+// A root's own labels: its source format and renderer from its declared
+// format, and its document format from the view its builder declared -- never
+// from the project record.
+const ROOT_SOURCE = {
+  svg: { format: 'tex', renderer: 'latex' },
+  markdown: { format: 'md', renderer: 'markdown' },
+  qmd: { format: 'qmd', renderer: 'quarto' },
+  pdf: { format: 'pdf', renderer: 'identity' },
+  html: { format: 'html', renderer: 'identity' },
+  slides: { format: 'html', renderer: 'identity' },
+}
+
+function documentFormatOfView(view) {
+  if (view.kind === 'slides' || view.capabilities?.presentation) return 'slides'
+  return view.kind === 'html-pages' ? 'html' : 'paged'
+}
+
+function labelled(manifest, rootFormat) {
+  const source = ROOT_SOURCE[rootFormat]
+  return {
+    ...manifest,
+    source: { ...manifest.source, ...(source || {}) },
+    document: { ...manifest.document, format: documentFormatOfView(manifest.view) },
+  }
+}
+
 const UNBUILT_REASON = {
   markdown: 'served from source on request',
   lean: 'served from source on request',
@@ -65,9 +91,10 @@ export function rootManifests(project, manifest, { otherTexTargets = [], paperSi
     pagesByRoot.get(root).push(page)
   }
 
+  const formatOf = new Map(declared.map(root => [root.path, root.format]))
   const manifests = new Map()
   for (const [root, pages] of pagesByRoot) {
-    manifests.set(root, normalizeDocumentManifest({ ...manifest, source: { ...manifest.source, root }, pages }))
+    manifests.set(root, normalizeDocumentManifest(labelled({ ...manifest, source: { ...manifest.source, root }, pages }, formatOf.get(root))))
   }
   for (const target of Array.isArray(otherTexTargets) ? otherTexTargets : []) {
     if (!target?.mainFile || !target.texBase || !(Number(target.pages) > 0) || manifests.has(target.mainFile)) continue
@@ -88,9 +115,12 @@ export function rootManifests(project, manifest, { otherTexTargets = [], paperSi
   }
 
   const outside = new Map(rootsOutsideBuild(project).map(root => [root.path, root.format]))
+  const owner = buildFormatOf(project)
   const documents = declared.map(({ path, format }) => {
     if (path.startsWith('/') || path.split('/').includes('..')) return { root: path, format, built: false, manifest: null, reason: 'the root path leaves the project' }
-    if (manifests.has(path)) return { root: path, format, built: true, manifest: rootManifestPath(path) }
+    // `owner` marks the format whose document the viewer opens as the
+    // project's own until every root is an equal column.
+    if (manifests.has(path)) return { root: path, format, built: true, manifest: rootManifestPath(path), ...(format === owner ? { owner: true } : {}) }
     const reason = UNBUILT_REASON[format]
       || (outside.has(path) ? `not built: a build writes one manifest per project, and this project's belongs to its ${ownFormat} roots` : 'not built by this build')
     return { root: path, format, built: false, manifest: null, reason }
@@ -118,3 +148,33 @@ export function writeRootManifests(outDir, project, manifest, options) {
   writeFileSync(join(outDir, DOCUMENT_INDEX_FILE), `${JSON.stringify(index, null, 2)}\n`)
   return index
 }
+
+/** The project's document index, or null for output built before it existed. */
+export function readDocumentIndex(outDir) {
+  const path = join(outDir, DOCUMENT_INDEX_FILE)
+  if (!existsSync(path)) return null
+  return JSON.parse(readFileSync(path, 'utf8'))
+}
+
+/**
+ * The project's built documents, each `{ root, manifest }`.
+ *
+ * Output built before the index existed has only the project manifest; it is
+ * read as one document whose root is the manifest's own, so a reader keeps
+ * working until the project next builds.
+ */
+export function readProjectDocuments(outDir) {
+  const index = readDocumentIndex(outDir)
+  if (!index) {
+    const manifest = readDocumentManifest(outDir)
+    return manifest ? [{ root: manifest.source?.root ?? null, owner: true, manifest }] : []
+  }
+  return index.documents.filter(document => document.built && document.manifest).map(document => ({
+    root: document.root,
+    owner: document.owner === true,
+    manifest: normalizeDocumentManifest(JSON.parse(readFileSync(join(outDir, document.manifest), 'utf8'))),
+  }))
+}
+
+/** The root a page belongs to: the root its own source names, else its document's. */
+export const pageRootOf = (document, page) => page?.source?.file || document.root || document.manifest.source?.root || null

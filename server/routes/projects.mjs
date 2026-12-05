@@ -99,6 +99,7 @@ import { createProjectPartRecord, isSourcePart } from '../../shared/project-part
 import { sourcePartOutputFile, sourcePartsIndex } from '../lib/source-parts-index.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
+import { readProjectDocuments } from '../lib/root-manifests.mjs'
 
 const router = Router()
 const execFileAsync = promisify(execFile)
@@ -1166,8 +1167,8 @@ router.get('/:name/source-place', requireRead, async (req, res) => {
     if (/\.tex$/i.test(projectPath)) {
       page = `${String(project.mainFile || projectPath).replace(/\.tex$/i, '')}.html`
     } else {
-      const manifest = await readFile(join(getOutputDir(name), 'document-manifest.json'), 'utf8').then(JSON.parse, () => null)
-      const pages = Array.isArray(manifest?.pages) ? manifest.pages.filter(entry => typeof entry?.file === 'string') : []
+      // The pages of the document the project opens as its own.
+      const pages = readProjectDocuments(getOutputDir(name)).filter(document => document.owner).flatMap(document => document.manifest.pages).filter(entry => typeof entry?.file === 'string')
       const entry = pages.find(item => item.source?.file === projectPath) || (pages.length === 1 ? pages[0] : null)
       page = entry?.file || null
       pageSource = typeof entry?.source?.file === 'string' ? entry.source.file : null

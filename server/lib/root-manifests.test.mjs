@@ -3,7 +3,8 @@ import test from 'node:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { rootManifests, writeRootManifests } from './root-manifests.mjs'
+import { readProjectDocuments, rootManifests, writeRootManifests } from './root-manifests.mjs'
+import { writeDocumentManifest } from './document-manifest.mjs'
 
 const view = kind => ({ kind, capabilities: { presentation: kind === 'slides', sourceMapping: kind === 'svg-pages', searchableText: false } })
 const manifest = (format, pages, kind, root) => ({
@@ -91,4 +92,35 @@ test('pages follow the roots, not the manifest labels a stale record format wrot
     { paperSize: letter },
   )
   assert.deepEqual(manifests.get('main.tex').pages.map(p => p.file), ['main-page-1.svg'])
+  // Labelled from the root and the builder's view, not the record.
+  assert.deepEqual(manifests.get('main.tex').source, { format: 'tex', renderer: 'latex', root: 'main.tex' })
+  assert.equal(manifests.get('main.tex').document.format, 'paged')
+})
+
+test('a deck root is labelled slides, a Beamer view is slides, a chapter is html', () => {
+  const deck = rootManifests(rooted(['deck.qmd', 'qmd']),
+    manifest('qmd', [{ file: 'deck.html', source: { file: 'deck.qmd' } }], 'slides', 'deck.qmd'), { paperSize: letter }).manifests.get('deck.qmd')
+  assert.deepEqual([deck.source.format, deck.source.renderer, deck.document.format], ['qmd', 'quarto', 'slides'])
+  const beamerManifest = manifest('tex', ['talk-page-1.svg'], 'svg-pages', 'talk.tex')
+  beamerManifest.view.capabilities.presentation = true
+  assert.equal(rootManifests(rooted(['talk.tex', 'svg']), beamerManifest, { paperSize: letter }).manifests.get('talk.tex').document.format, 'slides')
+  const chapter = rootManifests(rooted(['ch.qmd', 'qmd']),
+    manifest('qmd', [{ file: 'ch.html', source: { file: 'ch.qmd' } }], 'html-pages', 'ch.qmd'), { paperSize: letter }).manifests.get('ch.qmd')
+  assert.equal(chapter.document.format, 'html')
+})
+
+test('reading: the per-root documents with the owner marked, and older output as one owned document', () => {
+  const out = mkdtempSync(join(tmpdir(), 'root-manifests-read-'))
+  try {
+    const old = manifest('tex', ['main-page-1.svg'], 'svg-pages', 'main.tex')
+    writeDocumentManifest(out, old)
+    assert.deepEqual(readProjectDocuments(out).map(d => [d.root, d.owner, d.manifest.pages.length]), [['main.tex', true, 1]])
+    writeRootManifests(out, rooted(['deck.qmd', 'qmd'], ['paper.tex', 'svg']),
+      manifest('qmd', [{ file: 'deck.html', source: { file: 'deck.qmd' } }], 'slides', 'deck.qmd'),
+      { otherTexTargets: [{ mainFile: 'paper.tex', texBase: 'paper', pages: 1 }], paperSize: letter })
+    assert.deepEqual(readProjectDocuments(out).map(d => [d.root, d.owner, d.manifest.view.kind]),
+      [['deck.qmd', true, 'slides'], ['paper.tex', false, 'svg-pages']])
+  } finally {
+    rmSync(out, { recursive: true, force: true })
+  }
 })

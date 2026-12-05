@@ -21,7 +21,7 @@ import { roomAccessFor } from './lib/room-access.mjs'
 import { bookRoomOf, studentOverlayRoomOwner } from '../shared/classroom-rooms.mjs'
 import { initSyncRooms, getOrCreateRoom, getRoomRecords, getShapesAt, listActiveRooms, assertTypedRoomRecord, flushAllRooms, closeAllRooms } from './lib/sync-rooms.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
-import { readDocumentManifest } from './lib/document-manifest.mjs'
+import { readProjectDocuments } from './lib/root-manifests.mjs'
 import { classroomRecordingCourse } from './lib/classroom-recording-access.mjs'
 import { createClassroomAudioMaterializer } from './lib/recording-audio-clip.mjs'
 import { retainedRecordingSvg } from './lib/classroom-recorded-svg.mjs'
@@ -117,7 +117,11 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, clientL
 
   const privateDocs = privateClassroomDocs({ store, projectsDir: filesRoot, readProject: files.readProject, allowReaderShell: false,
     sendManifest: (req, res, pages) => {
-      const manifest = readDocumentManifest(join(files.projectDir(req.docsAsset.name), 'output'))
+      // The document the entitled pages belong to.
+      const documents = readProjectDocuments(join(files.projectDir(req.docsAsset.name), 'output'))
+      const wanted = new Set(pages.map(page => page.file))
+      const manifest = documents.find(entry => entry.manifest.pages.some(page => wanted.has(page.file)))?.manifest
+        || documents.find(entry => entry.owner)?.manifest
       if (!manifest) return res.status(404).json({ error: 'The retained document manifest is missing' })
       // The reader needs the existing rendering contract and entitled pages,
       // never authored roots, source mappings or the manifest's asset inventory.

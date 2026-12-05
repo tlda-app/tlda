@@ -86,7 +86,11 @@ test('an \\input fragment the paper carries is a place in the paper, and nothing
 // The pages a build made, as its document manifest records them.
 function writePages(pages) {
   mkdirSync(outputDir('paper'), { recursive: true })
-  writeFileSync(join(outputDir('paper'), 'document-manifest.json'), JSON.stringify({ version: 1, kind: 'tlda-document', pages }))
+  writeFileSync(join(outputDir('paper'), 'document-manifest.json'), JSON.stringify({
+    version: 1, kind: 'tlda-document', source: { format: 'qmd', renderer: 'quarto' }, document: { format: 'html' },
+    pages: pages.map(page => ({ width: 800, height: 1200, ...page })),
+    view: { kind: 'html-pages', capabilities: { presentation: false, sourceMapping: false, searchableText: false } },
+  }))
 }
 
 test('a Quarto file opens at the page the build made from it, not one named after it', async () => {

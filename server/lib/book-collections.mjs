@@ -32,7 +32,7 @@ import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { CONFIG_DIR, loadServerConfig } from '../../shared/config.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom } from '../../shared/quarto-project-config.mjs'
 import { deckRenderEntriesFrom } from '../../shared/qmd-deck-roots.mjs'
-import { readDocumentManifest } from './document-manifest.mjs'
+import { pageRootOf, readProjectDocuments } from './root-manifests.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
 
 // Git spawns are ~8.5ms per file and one owner costs one batched spawn; the
@@ -86,10 +86,9 @@ export function boundProjectSet() {
 export function hasRetainedBookPage(name, item) {
   try {
     const out = outputDir(name)
-    const manifest = readDocumentManifest(out)
-    return !!manifest?.pages.some(page =>
-      (page.source?.file || manifest.source?.root) === item
-      && statSync(resolveContainedPath(out, page.file)).isFile())
+    return readProjectDocuments(out).some(document => document.manifest.pages.some(page =>
+      pageRootOf(document, page) === item
+      && statSync(resolveContainedPath(out, page.file)).isFile()))
   } catch {
     // Unreadable output cannot establish readability; retain the unbound row.
     return false

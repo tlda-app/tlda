@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { publishedAppRedirects } from '../../shared/publication-redirects.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
+import { readProjectDocuments } from './root-manifests.mjs'
 import { decodeHtmlEntities, extractHtmlToc } from './html-toc-extractor.mjs'
 import { injectPublicationBridge } from './html-injector.mjs'
 import { injectFileAppSwitch } from './presentation-switch.mjs'
@@ -261,9 +262,13 @@ export async function assemblePreviewCopy({ outputDir, into, distDir, configDir,
 
 /** Carry an assignment's existing identity-rendered solutions as one file copy. */
 export async function assembleAssignmentPreviewCopy({ outputDir, into, distDir, configDir, document, assignment }) {
-  const manifest = JSON.parse(await readFile(join(outputDir, 'document-manifest.json'), 'utf8'))
   const pages = JSON.parse(await readFile(join(outputDir, 'page-info.json'), 'utf8'))
   const root = document?.record?.mainFile
+  // The HTML root's own manifest; output built before per-root manifests has
+  // only the project's, read as that root's.
+  const documents = readProjectDocuments(outputDir)
+  const manifest = (documents.find(entry => entry.root === root) || (documents.length === 1 ? documents[0] : null))?.manifest
+  if (!manifest) throw new Error(`Assignment ${assignment?.id ?? '(absent)'}: ${document?.name} has no built manifest for ${root}; built roots ${JSON.stringify(documents.map(entry => entry.root))}. Nothing was prepared.`)
   if (!document?.name || document.record?.name !== document.name
     || assignment?.solutionsDocKey !== document.name || assignment.bookPageFile !== root) {
     throw new Error(`Assignment ${assignment?.id ?? '(absent)'} declares ${assignment?.solutionsDocKey}/${assignment?.bookPageFile}; `

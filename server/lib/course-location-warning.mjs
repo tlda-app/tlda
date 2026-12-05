@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads'
-import { readDocumentManifest } from './document-manifest.mjs'
+import { readProjectDocuments } from './root-manifests.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
 
 // Use the same one-shot worker pattern as the book linker. Parsing retained
@@ -36,19 +36,25 @@ export function hasCourseExerciseCallouts(files, { timeoutMs = 2000, createWorke
 /** A diagnostic on the existing build card; no source, membership or build writes. */
 export async function courseLocationWarnings({ project, primaryBook, outputRoot, checkLocation }) {
   if (!primaryBook || project === primaryBook) return []
-  const manifest = readDocumentManifest(outputRoot)
-  if (!manifest) return []
+  const documents = readProjectDocuments(outputRoot)
+  if (!documents.length) return []
   const location = await checkLocation(project, primaryBook)
   // No comparable machine-local bindings means unknown, never "outside".
   if (!location || location.insideCourse !== false) return []
-  let teachingKind = manifest.document.format === 'slides' || manifest.view.kind === 'slides' ? 'deck' : null
-  if (!teachingKind) {
-    const files = [...new Set(manifest.pages.map(page => page.file).filter(file => /\.html?$/i.test(file)))]
-      .map(file => resolveContainedPath(outputRoot, file))
-    if (files.length && await hasCourseExerciseCallouts(files)) teachingKind = 'exercise callouts'
+  // The first of the project's documents that is teaching material.
+  let teachingKind = null
+  let root = null
+  for (const { root: documentRoot, manifest } of documents) {
+    teachingKind = manifest.document.format === 'slides' || manifest.view.kind === 'slides' ? 'deck' : null
+    if (!teachingKind) {
+      const files = [...new Set(manifest.pages.map(page => page.file).filter(file => /\.html?$/i.test(file)))]
+        .map(file => resolveContainedPath(outputRoot, file))
+      if (files.length && await hasCourseExerciseCallouts(files)) teachingKind = 'exercise callouts'
+    }
+    if (teachingKind) { root = documentRoot || manifest.source.root || null; break }
   }
   if (!teachingKind) return []
-  return [{ category: 'course', file: manifest.source.root || null, line: null,
+  return [{ category: 'course', file: root, line: null,
     message: `${project}: ${teachingKind} outside the course tree. Checkout: ${location.sourceDir}. `
       + `Course ${primaryBook}: ${location.courseDir}. Observed ${location.observedAt}.` }]
 }
