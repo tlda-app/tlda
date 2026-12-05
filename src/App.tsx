@@ -59,6 +59,7 @@ import { fleetChatTargetForMode, type FleetChatDefaultMode } from './shapes/flee
 // @ts-ignore — vanilla JS module
 // @ts-ignore — vanilla JS module
 // @ts-ignore — vanilla JS module
+import { manifestLaunch } from './manifestLaunch.mjs'
 import { maybeShowRadioSubtitleForIncomingChat, setRadioReplyHandler, setRadioDraftText, commitRadioDraft, setVoiceTarget, completeMessageSend } from './voice.mjs'
 import './App.css'
 import './themes.css'
@@ -347,48 +348,49 @@ function DocumentApp() {
             return
           }
           if (cancelled) return
-          const docs = Object.keys(manifest)
-          if (docs.length > 0) {
-            // Only resume a project the current manifest still lists. Keep
-            // credentials, shared links and camera coordinates out of the saved launch target.
-            const name = last && Object.hasOwn(manifest, last) ? last : docs.length === 1 ? docs[0] : null
-            if (launcher) entry.searchParams.delete('resume')
-            if (name) {
-              entry.searchParams.set('project', name)
-              window.history.replaceState(window.history.state, '', entry)
-              const roomId = `doc-${name}`
-              setState({ phase: 'loading', message: `Loading ${name}...`, roomId })
-              loadDocument(name, roomId, undefined, true)
-            } else {
-              const [collectionsResult, archivedKeys] = await Promise.all([
-                fetchBookCollections().then(
-                  data => ({ collections: data.collections, errors: data.errors, error: null as string | null }),
-                  e => ({ collections: [] as BookCollection[], errors: [] as BookCollectionError[], error: e instanceof Error ? e.message : String(e) }),
-                ),
-                fetch(`${ASSET_BASE}/api/projects/archived`)
-                  .then(r => r.ok ? r.json() : { projects: [] })
-                  .then(data => (data.projects || []).map((p: ArchivedProject) => p.name))
-                  .catch(() => [] as string[]),
-              ])
-              if (cancelled) return
-              if (launcher) window.history.replaceState(window.history.state, '', entry)
-              if (entry.pathname === '/' && !entry.search && !entry.hash && document.visibilityState === 'visible') {
-                rememberReaderProject(null)
-              }
-              setState({
-                phase: 'picker',
-                manifest,
-                initialBookCollections: collectionsResult.collections,
-                initialBookCollectionErrors: collectionsResult.errors,
-                initialBookCollectionsError: collectionsResult.error,
-                initialArchivedKeys: archivedKeys,
-              })
-            }
-            return
+          // Only resume a project the current manifest still lists. Keep
+          // credentials, shared links and camera coordinates out of the saved
+          // launch target. With no projects at all, the index opens empty.
+          const launch = manifestLaunch(Object.keys(manifest), last, i === attempts - 1)
+          if ('retry' in launch) {
+            await new Promise(r => setTimeout(r, 1000))
+            continue
           }
-          if (i < attempts - 1) await new Promise(r => setTimeout(r, 1000))
+          if (launcher) entry.searchParams.delete('resume')
+          const name = 'open' in launch ? launch.open : null
+          if (name) {
+            entry.searchParams.set('project', name)
+            window.history.replaceState(window.history.state, '', entry)
+            const roomId = `doc-${name}`
+            setState({ phase: 'loading', message: `Loading ${name}...`, roomId })
+            loadDocument(name, roomId, undefined, true)
+          } else {
+            const [collectionsResult, archivedKeys] = await Promise.all([
+              fetchBookCollections().then(
+                data => ({ collections: data.collections, errors: data.errors, error: null as string | null }),
+                e => ({ collections: [] as BookCollection[], errors: [] as BookCollectionError[], error: e instanceof Error ? e.message : String(e) }),
+              ),
+              fetch(`${ASSET_BASE}/api/projects/archived`)
+                .then(r => r.ok ? r.json() : { projects: [] })
+                .then(data => (data.projects || []).map((p: ArchivedProject) => p.name))
+                .catch(() => [] as string[]),
+            ])
+            if (cancelled) return
+            if (launcher) window.history.replaceState(window.history.state, '', entry)
+            if (entry.pathname === '/' && !entry.search && !entry.hash && document.visibilityState === 'visible') {
+              rememberReaderProject(null)
+            }
+            setState({
+              phase: 'picker',
+              manifest,
+              initialBookCollections: collectionsResult.collections,
+              initialBookCollectionErrors: collectionsResult.errors,
+              initialBookCollectionsError: collectionsResult.error,
+              initialArchivedKeys: archivedKeys,
+            })
+          }
+          return
         }
-        if (!cancelled) setState({ phase: 'error', message: 'No documents found. Use `tlda create` to add a project.' })
       }
       tryManifest()
       return () => { cancelled = true }
