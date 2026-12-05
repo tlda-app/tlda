@@ -41,7 +41,7 @@ import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
 import { BuildQueueStore } from './build-queue-store.mjs'
-import { listProposalRefs } from './git-proposals.mjs'
+import { listProposalRefs, proposalSupersededByAcceptedHead } from './git-proposals.mjs'
 import { requireSourceOperation } from '../../shared/teaching-guard.mjs'
 import { fileURLToPath } from 'node:url'
 import { assemblePreviewCopy, copyBuildOutputToPreview, sendPreviewCopy } from './publish-copy.mjs'
@@ -2797,6 +2797,10 @@ export async function recoverProposalBuilds() {
       try {
         const git = await (await sourceLifecycleStore(project.name)).gitRepository()
         for (const proposal of await listProposalRefs(git.gitDir)) {
+          // A refused proposal the accepted head has since moved past is not
+          // re-admitted, so its refusal is not told again on every start.
+          if (await proposalSupersededByAcceptedHead({ gitDir: git.gitDir, project: project.name, revision: proposal.revision,
+            queued: Boolean(queue.store.get(project.name, proposal.revision)) })) continue
           try {
             // Already-admitted work keeps its existing recovery semantics.
             // A bare retained ref has no operation provenance: startup must

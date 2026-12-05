@@ -106,6 +106,22 @@ export async function listProposalRefs(gitDir) {
   }).filter(Boolean)
 }
 
+/**
+ * Whether startup recovery should leave this proposal alone: it was never
+ * queued (`queued` false), and the project's accepted head already descends
+ * from it. Such a ref was refused when it was pushed, the refusal was said
+ * then, and the daemon has since had a later proposal accepted on top of it;
+ * re-admitting it at each server start only refuses it again and repeats a
+ * notice that stopped being true. The ref itself is left in place.
+ */
+export async function proposalSupersededByAcceptedHead({ gitDir, project, revision, queued }) {
+  if (queued) return false
+  const head = await runGit(gitDir, ['rev-parse', '--verify', '--quiet', `refs/tlda/source/${encodeRefComponent(project)}`])
+    .then(result => result.stdout.trim() || null, () => null)
+  if (!head || head === revision) return false
+  return runGit(gitDir, ['merge-base', '--is-ancestor', revision, head]).then(() => true, () => false)
+}
+
 export function installProposalHooks(gitDir, hookScript) {
   const hooks = join(gitDir, 'hooks')
   mkdirSync(hooks, { recursive: true })
