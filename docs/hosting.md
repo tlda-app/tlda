@@ -115,7 +115,8 @@ computer.
 To host your own private tlda server on Fly.io without exposing any public port,
 use the self-contained bundle shipped in this repository:
 
-- `Dockerfile.selfhost` — builds the viewer and packages Node 22, TeX Live
+- `Dockerfile.selfhost` — published as `ghcr.io/tlda-app/tlda-selfhost` by the
+  `selfhost-image` workflow; builds the viewer and packages Node 22, TeX Live
   (`latexmk`, `dvisvgm`, `latexdiff`), `nats-server`, Tailscale, the `tlda` CLI
   (`/usr/local/bin/tlda`), and `@anthropic-ai/claude-code` (`claude`, for
   dispatching follow-ups to Claude cloud workers) into one image with no private
@@ -164,6 +165,13 @@ Prerequisites: a [Fly.io](https://fly.io) account with `flyctl` (`fly`), and a
    ```bash
    fly secrets set --app <your-app-name> TLDA_TLDRAW_LICENSE_KEY="..."
    ```
+
+   To read through a separate static frontend instead (one serving the viewer
+   from a domain its tldraw license covers), set its URL as
+   `TLDA_FRONTEND_URL`. The server then accepts that origin for CORS and
+   Chrome's Private Network Access preflight, and the logs print
+   `<frontend-url>?server=https://<TS_HOSTNAME>.<your-tailnet>.ts.net`, the
+   address to open.
 
 4. Check `fly logs --app <your-app-name>` for `[selfhost] ready — open https://<TS_HOSTNAME>.<your-tailnet>.ts.net/` and verify health from any device on your tailnet:
 
@@ -231,11 +239,13 @@ for the full protocol):
 3. **Configure a Claude.ai cloud environment** (attached to this repository or
    your paper repository) with:
    - Environment variables:
-     - `TLDA_FLEET_SERVER=https://<TS_HOSTNAME>.<your-tailnet>.ts.net`
-     - `TLDA_CLOUD_MACHINE=claude-cloud`
      - `TS_AUTHKEY=tskey-auth-...` (a **reusable, ephemeral** Tailscale auth key
        from the same tailnet — every cloud session starts userspace `tailscaled`
-       with in-memory state)
+       with in-memory state). The session finds the server on the tailnet
+       (see [Claude cloud worker integration](claude-cloud-workers.md)).
+     - Optionally `TLDA_FLEET_SERVER=https://<TS_HOSTNAME>.<your-tailnet>.ts.net`
+       to name the server instead, and `TLDA_CLOUD_MACHINE` for a cloud machine
+       other than `claude-cloud`.
    - Setup script:
 
      ```bash
@@ -248,13 +258,15 @@ for the full protocol):
 
 ### Setting up and administering with Claude
 
-For a beginner-friendly, interactive setup guide that walks someone step by step
-through Fly.io, Tailscale, choosing where the frontend is hosted, Overleaf
-linking, and Claude cloud agents — assuming no prior familiarity with any of
-them — see the [Claude Cloud + tlda setup guide](claude-cloud-setup.md). A user
-can simply tell Claude:
+Someone with no prior familiarity with Fly.io, Tailscale or a terminal can set
+all of this up by talking to Claude. In a chat on claude.ai they say:
 
-> Take a look at the Claude Cloud + tlda instructions in `tlda-app/tlda` on GitHub. Let's do it.
+> Follow docs/start-here.md in tlda-app/tlda.
+
+That chat ([Start here](start-here.md)) guides the accounts, the two keys and
+a Claude Code cloud environment; a Claude Code session in that environment
+then follows [Setting up tlda from a Claude Code session](claude-cloud-setup.md)
+to deploy the server, link a paper and check that a cloud agent answers.
 
 If tlda ever stops answering later, the same Claude session can diagnose and
 restart it directly without needing tlda itself to be up:

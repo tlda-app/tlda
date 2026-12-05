@@ -12,9 +12,10 @@ contributor architecture notes (see `.github/workflows/release.yml`).
   and local configuration
 - [Hosting tlda](hosting.md) — serving privately, self-hosting on Fly.io with Tailscale,
   and inviting collaborators
-- [Claude Cloud + tlda setup guide](claude-cloud-setup.md) — interactive
-  beginner-friendly setup for a private Fly.io + Tailscale server, Overleaf
-  paper linking, and Claude Code on the web agents
+- [Start here](start-here.md) and [setting up tlda from a Claude Code
+  session](claude-cloud-setup.md) — a private Fly.io + Tailscale server with
+  Claude Code on the web agents, set up by talking to Claude: the chat half
+  guides the accounts and keys, the code half deploys and links a paper
 - [Fleet agent guide](fleet-agents.md) — how agents log in, communicate, and work an obligation
 - [Cloud agent setup](cloud-fleet-workers.md) — dot/ChatGPT, Codex cloud/Work,
   and Claude cloud: connection, identity, notifications, and verification
