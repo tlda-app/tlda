@@ -7946,16 +7946,18 @@ async function deliverCodexInboxNotice(content, meta) {
       process.stderr.write(`[fleet-channel] codex inbox notice ${gate.action} (${gate.reason})\n`);
       return true;
     }
-    // Retain the existing Codex submission deadline; expiry is an uncertain
-    // attempt returned to the broker, never proof that admission failed.
+    // Expiry is an uncertain attempt returned to the broker, never proof that
+    // admission failed.
     const resolvedThreadId = process.env.CODEX_THREAD_ID || parentMintFacts().sessionId || undefined;
     const accepted = await enqueueCodexInboxNotice({
       threadId: resolvedThreadId,
-      timeoutMs: CODEX_NOTIFY_SUBMIT_TIMEOUT_MS,
+      timeoutMs: CODEX_QUEUE_TIMEOUT_MS,
     });
     recordTerminalNoticeSubmitted({ session, text: content, eventIds: meta.eventIds });
     if (accepted.status === 'already-queued') {
       process.stderr.write(`[fleet-channel] codex inbox queue already holds doorbell ${accepted.queueId} for thread ${accepted.threadId}; skipped duplicate enqueue\n`);
+    } else if (accepted.status === 'queued-unconfirmed-command') {
+      process.stderr.write(`[fleet-channel] codex queue command failed, but the thread ${accepted.threadId} queue holds doorbell ${accepted.queueId}; not retrying\n`);
     } else {
       process.stderr.write(`[fleet-channel] codex inbox queue accepted ${accepted.queueId} for thread ${accepted.threadId}; agent receipt and inbox read unconfirmed\n`);
     }
@@ -8336,6 +8338,10 @@ export function codexParkedNotice(composerText, typed = CODEX_TYPED_NOTICES) {
 
 const CODEX_NOTIFY_TYPE_TIMEOUT_MS = 5000;
 const CODEX_NOTIFY_SUBMIT_TIMEOUT_MS = 5000;
+// `codex queue` starts an app-server for each call: 2.95-5.54s measured on
+// a loaded agent machine at load ~20 (2026-12-05, 20 calls), so 5s killed one in
+// ten and every kill was reported as a failed notice.
+const CODEX_QUEUE_TIMEOUT_MS = 10_000;
 const CODEX_NOTIFY_SUBMIT_ATTEMPTS = 3;
 // How many failed showings of one Codex notice before the broker gives up.
 export const CODEX_NOTIFY_DELIVERIES = 3;

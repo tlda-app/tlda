@@ -98,8 +98,15 @@ export async function enqueueCodexInboxNotice({ env = process.env, threadId = en
     }
     return { status: 'accepted', queueId: accepted[1], threadId: accepted[2] }
   } catch (error) {
+    // A command killed at its deadline (or failing after its write) may still
+    // have queued the doorbell. Codex's queue is the receipt then: retrying
+    // would stack a second doorbell behind it.
+    const queued = findPendingCodexInboxDoorbell({ env, threadId })
+    if (queued) {
+      return { status: 'queued-unconfirmed-command', queueId: queued.queueId, threadId: queued.threadId }
+    }
     // The existing broker owns retries and its failure budget. A failed command
-    // may have committed before losing its response; retry can duplicate the
+    // may have committed and already been popped; retry can then duplicate the
     // ordinary doorbell. Neither failure nor native acceptance proves receipt.
     throw new Error(`Codex inbox queue acceptance unconfirmed; broker retry may duplicate the reminder: ${error.message}`, { cause: error })
   }

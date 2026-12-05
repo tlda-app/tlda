@@ -172,3 +172,37 @@ test('prefers the highest-versioned queue_N.sqlite database when multiple exist'
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('a command that times out after queuing the doorbell is the queued doorbell, not a failure', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-queue-timeout-'))
+  const db = createCodexQueueDb(home)
+  try {
+    const testEnv = { CODEX_THREAD_ID: threadId, CODEX_HOME: home, PATH: '/test/bin' }
+    let calls = 0
+    const result = await enqueueCodexInboxNotice({
+      env: testEnv,
+      timeoutMs: 10_000,
+      run: async () => {
+        calls++
+        // The native write lands, then execFile kills the slow command at its
+        // deadline: the shape of all 28 undelivered Codex notices on 2026-12-04/05.
+        db.prepare('INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)').run(
+          queueId, threadId, userInputJson(CODEX_INBOX_DOORBELL), 1, 1000, 1000,
+        )
+        throw Object.assign(new Error(`Command failed: codex queue --thread ${threadId} --message ${CODEX_INBOX_DOORBELL}\n`), { killed: true, signal: 'SIGTERM' })
+      },
+    })
+    assert.deepEqual(result, { status: 'queued-unconfirmed-command', queueId, threadId })
+    assert.equal(calls, 1)
+  } finally {
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('the Codex queue call gets a 10s deadline', async () => {
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(new URL('../fleet-tools.mjs', import.meta.url), 'utf8')
+  assert.match(source, /const CODEX_QUEUE_TIMEOUT_MS = 10_000;/)
+  assert.match(source, /enqueueCodexInboxNotice\(\{\s*threadId: resolvedThreadId,\s*timeoutMs: CODEX_QUEUE_TIMEOUT_MS,/)
+})
