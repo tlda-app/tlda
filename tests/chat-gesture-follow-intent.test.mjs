@@ -118,3 +118,9 @@ test('downward gesture riding a shrink past the edge re-engages', () => {
     'engage',
   )
 })
+
+test('a horizontal-dominant wheel never arms a departure; the same upward move from a vertical wheel does', () => {
+  const sample = { ...base, following: true, newBottom: 40, prevBottom: 0, gestureDown: false, gestureUp: true }
+  assert.equal(decideGestureFollowIntent({ ...sample, horizontalPan: true }), 'none')
+  assert.equal(decideGestureFollowIntent(sample), 'arm-departure')
+})

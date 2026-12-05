@@ -10,11 +10,12 @@
 
 /**
  * @param {{newBottom:number, prevBottom:number, tailEps:number, departEps:number,
- *   following:boolean, gestureDown:boolean, gestureUp:boolean, settleArmed:boolean}} sample
+ *   following:boolean, gestureDown:boolean, gestureUp:boolean, settleArmed:boolean,
+ *   horizontalPan?:boolean}} sample
  * @returns {'engage'|'arm-departure'|'none'}
  */
 export function decideGestureFollowIntent(sample) {
-  const { newBottom, prevBottom, tailEps, departEps, following, gestureDown, gestureUp, settleArmed } = sample
+  const { newBottom, prevBottom, tailEps, departEps, following, gestureDown, gestureUp, settleArmed, horizontalPan = false } = sample
   // Engage on the hand's direction, not the model's displacement: a downward
   // gesture absorbed whole by the tail clamp (no-op), corrected up onto the
   // edge from an overshoot (reads upward), or masked by tail growth between
@@ -26,7 +27,9 @@ export function decideGestureFollowIntent(sample) {
   // Departure needs his hand moving up. Tail growth under a downward push
   // reads as retreating displacement; without the gesture guard it would arm
   // (and commit) a departure against a bottom-bound hand.
-  if (newBottom > departEps && newBottom > prevBottom && following && !settleArmed && gestureUp) {
+  // A horizontal-dominant wheel is a pan, not a scroll: its vertical drift
+  // moves the list a few pixels and must not read as leaving the bottom.
+  if (newBottom > departEps && newBottom > prevBottom && following && !settleArmed && gestureUp && !horizontalPan) {
     return 'arm-departure'
   }
   return 'none'

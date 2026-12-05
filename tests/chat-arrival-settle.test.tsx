@@ -212,6 +212,9 @@ async function mountList({ rowCount = 50 } = {}) {
     const match = /translateY\((-?[\d.]+)px\)/.exec(transform || '')
     return scroller().scrollTop - (match ? Number(match[1]) : NaN)
   }
+  // A wheel the canvas routes into the list, recorded the way CanvasClipPanel
+  // records it before writing the scroll.
+  const noteWheel = (deltaX, deltaY) => scroller().__tldaNoteWheelIntent?.(deltaY, 0, deltaX)
   const scrollBy = async (delta) => {
     await act(async () => {
       const el = scroller()
@@ -308,7 +311,7 @@ async function mountList({ rowCount = 50 } = {}) {
     await act(async () => root.unmount())
     dom.window.close()
   }
-  return { listRef, transitions, readModelTop, scrollBy, fireOnScroller, appendRow, setItems, resizeRowAndFlush, growViewport, quiet, unmount }
+  return { listRef, transitions, readModelTop, scrollBy, noteWheel, fireOnScroller, appendRow, setItems, resizeRowAndFlush, growViewport, quiet, unmount }
 }
 
 test('an arrival inside the follow-off settle window holds position', async () => {
@@ -532,3 +535,27 @@ test('a follow-off snapshot says whether touch or key input preceded it', async 
     await list.unmount()
   }
 })
+
+// A sideways trackpad pan over the chat (measured in the real app: deltaX +30,
+// deltaY -3, twenty wheels) scrolled the list 2px per wheel and turned follow
+// off, so arrivals piled below the panel while the reader was moving panels.
+for (const [label, deltaX, departs] of [['a horizontal pan', 30, false], ['the same scroll from a vertical wheel', 0, true]]) {
+  test(`${label} over a following list ${departs ? 'leaves' : 'does not leave'} the bottom`, async () => {
+    const list = await mountList()
+    try {
+      assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
+      for (let i = 0; i < 20; i++) {
+        list.noteWheel(deltaX, -3)
+        await list.scrollBy(-2)
+      }
+      await list.quiet(SETTLE_MS)
+      assert.deepEqual(list.transitions.map(t => t.following), departs ? [false] : [], departs ? 'a vertical scroll up departs' : 'a pan does not depart')
+      if (!departs) {
+        await list.appendRow('m50-after-pan')
+        assert.equal(list.listRef.current.isAtTail(), true, 'the next arrival lands at the tail')
+      }
+    } finally {
+      await list.unmount()
+    }
+  })
+}

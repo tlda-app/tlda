@@ -246,6 +246,9 @@ function anchoredFollowPin(_currentTop: number, nextTailTop: number, _viewportHe
 // convention already used for explicit-scroll-input elsewhere in this file
 // (explicitScrollInputTimerRef).
 const ANCHORED_FOLLOW_OFF_SETTLE_MS = 250
+// How recent a wheel must be to be the one that moved the list. A wheel scrolls
+// the list within a frame, so this only has to cover one scroll event.
+const ANCHORED_WHEEL_ATTRIBUTION_MS = 150
 // Both reads here force synchronous layout — `getComputedStyle` flushes style,
 // `clientHeight` flushes layout — and the caller runs this inside a
 // ResizeObserver callback, which is the textbook way to thrash: the browser has
@@ -3121,7 +3124,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const departEpsRef = useRef(ANCHORED_FOLLOW_OFF_TOLERANCE_PX)
   const sensorTopRef = useRef(ANCHORED_SENSOR_MID)
   const tailModeRef = useRef(true)
-  const lastWheelRef = useRef<{ at: number, deltaY: number, deltaMode: number } | null>(null)
+  const lastWheelRef = useRef<{ at: number, deltaY: number, deltaMode: number, deltaX: number } | null>(null)
   // Touch and keys move the scroller without a wheel. Recorded like the wheel
   // so a follow-off snapshot shows whether any input preceded it.
   const lastTouchRef = useRef<{ at: number } | null>(null)
@@ -3283,7 +3286,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     }
   }, [onTailModeChange, prefetchEarlierHistory])
 
-  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, gestureDown?: boolean, gestureUp?: boolean, pinDown?: boolean, clampToTail?: boolean }) => {
+  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, gestureDown?: boolean, gestureUp?: boolean, horizontalPan?: boolean, pinDown?: boolean, clampToTail?: boolean }) => {
     const prevTop = modelTopRef.current
     // pinDown is the commit-effect's arrival pin: following holds the
     // newest message's bottom on the panel's bottom (anchoredFollowPin).
@@ -3341,6 +3344,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
         gestureDown: opts?.gestureDown === true,
         gestureUp: opts?.gestureUp === true,
         settleArmed: followOffSettleTimerRef.current !== 0,
+        horizontalPan: opts?.horizontalPan === true,
       })
       if (gestureIntent === 'engage') {
         // Moving down into the bottom region: re-engage. A momentum glide
@@ -3546,7 +3550,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // ever listened for it (docs/chat-rendering.md errata). This DOM-attached
     // callback is the real one — anyone holding this exact node, without a
     // React ref into this instance, can call it.
-    const anchoredEl = scrollerRef.current as (HTMLDivElement & { __tldaNoteWheelIntent?: ((deltaY: number, deltaMode: number) => void) | null }) | null
+    const anchoredEl = scrollerRef.current as (HTMLDivElement & { __tldaNoteWheelIntent?: ((deltaY: number, deltaMode: number, deltaX?: number) => void) | null }) | null
     if (anchoredEl) anchoredEl.__tldaNoteWheelIntent = null
     scrollerRef.current = el
     setScroller?.(el)
@@ -3557,8 +3561,8 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
       departEpsRef.current = ANCHORED_FOLLOW_OFF_TOLERANCE_PX + paddingBottom
       setViewportHeight(nextHeight)
-      ;(el as HTMLDivElement & { __tldaNoteWheelIntent?: (deltaY: number, deltaMode: number) => void }).__tldaNoteWheelIntent = (deltaY, deltaMode) => {
-        lastWheelRef.current = { at: Date.now(), deltaY, deltaMode }
+      ;(el as HTMLDivElement & { __tldaNoteWheelIntent?: (deltaY: number, deltaMode: number, deltaX?: number) => void }).__tldaNoteWheelIntent = (deltaY, deltaMode, deltaX = 0) => {
+        lastWheelRef.current = { at: Date.now(), deltaY, deltaMode, deltaX }
       }
     }
   }, [setScroller])
@@ -4224,8 +4228,13 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // explicit jump that may change follow intent.
       const gestureDown = delta > 0.5
       const gestureUp = delta < -0.5
+      // A sideways trackpad pan over the list carries a small vertical drift,
+      // and the scroll it causes is not the reader leaving the bottom.
+      const wheel = lastWheelRef.current
+      const horizontalPan = !!wheel && Date.now() - wheel.at < ANCHORED_WHEEL_ATTRIBUTION_MS
+        && Math.abs(wheel.deltaX) > Math.abs(wheel.deltaY)
       if (Math.abs(nextTop - previousTop) > 0.5) {
-        setModelTop(nextTop, { fromGesture: true, gestureDown, gestureUp })
+        setModelTop(nextTop, { fromGesture: true, gestureDown, gestureUp, horizontalPan })
       } else if (gestureDown) {
         // Fully clamped at the tail, which the native bottom now prevents
         // except when the tail moved up since the extent was written. Hold the
@@ -4288,7 +4297,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       className={['fleet-chat-log', 'fleet-chat-log-anchored', className].filter(Boolean).join(' ')}
       style={style}
       onWheel={(event) => {
-        lastWheelRef.current = { at: Date.now(), deltaY: event.deltaY, deltaMode: event.deltaMode }
+        lastWheelRef.current = { at: Date.now(), deltaY: event.deltaY, deltaMode: event.deltaMode, deltaX: event.deltaX }
       }}
       onTouchStartCapture={() => { lastTouchRef.current = { at: Date.now() } }}
       onTouchMoveCapture={() => { lastTouchRef.current = { at: Date.now() } }}

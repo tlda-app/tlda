@@ -245,7 +245,7 @@ export function CanvasClipPanel({
         // still counts as real wheel input instead of an untraceable scrollTop
         // write — `fleet-user-scroll` used to be that signal and nothing has
         // ever listened for it.
-        ;(log as HTMLElement & { __tldaNoteWheelIntent?: (deltaY: number, deltaMode: number) => void }).__tldaNoteWheelIntent?.(e.deltaY, e.deltaMode)
+        ;(log as HTMLElement & { __tldaNoteWheelIntent?: (deltaY: number, deltaMode: number, deltaX?: number) => void }).__tldaNoteWheelIntent?.(e.deltaY, e.deltaMode, e.deltaX)
         return
       }
 
