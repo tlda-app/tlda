@@ -165,13 +165,23 @@ function FleetAgentLabelChipView({
     const contentEl = contentRef.current
     if (!chipEl || !contentEl) return
 
+    // The scale this sets resizes the content, and with it the content-sized
+    // chip, so observing the content (or re-measuring on every chip resize)
+    // fed each measurement back into the next. Only the chip is observed, its
+    // padding is read once per run, and a resize that leaves the chip width
+    // and the content's natural width as they were measures nothing.
+    const styles = getComputedStyle(chipEl)
+    const horizontalPadding =
+      (parseFloat(styles.paddingLeft) || 0) +
+      (parseFloat(styles.paddingRight) || 0)
+    let lastAvailable = Number.NaN
+    let lastNeeded = Number.NaN
     const measure = () => {
-      const styles = getComputedStyle(chipEl)
-      const horizontalPadding =
-        (parseFloat(styles.paddingLeft) || 0) +
-        (parseFloat(styles.paddingRight) || 0)
       const available = Math.max(1, chipEl.clientWidth - horizontalPadding)
       const needed = contentEl.scrollWidth / compactScaleRef.current
+      if (Math.abs(available - lastAvailable) < 0.5 && Math.abs(needed - lastNeeded) < 0.5) return
+      lastAvailable = available
+      lastNeeded = needed
       const nextScale = needed > available ? available / needed : 1
       setCompactScale((current) => Math.abs(current - nextScale) > 0.01 ? nextScale : current)
     }
@@ -179,7 +189,6 @@ function FleetAgentLabelChipView({
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(chipEl)
-    observer.observe(contentEl)
     return () => observer.disconnect()
   }, [chip.glyph, chip.value, compact])
 
