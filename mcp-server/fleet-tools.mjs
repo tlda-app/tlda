@@ -130,7 +130,7 @@ import {
 } from '../shared/fleet-transport.mjs';
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs';
 import { formatLoginMarker } from '../agent-runtime/daemon-jsonl-hot-path.mjs';
-import { codexFooterContent, codexIdleFooter, dialogAwaitingKeypress, stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
+import { codexFooterContent, codexIdleFooter, dialogAwaitingKeypress, paneReadyForInput, stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
 import { resolveMintFacts } from '../daemon/mint-store.mjs';
 import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHaveNativeChildren } from './lib/native-parent-thread.mjs';
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
@@ -138,7 +138,7 @@ import { regionTransferDiff, transferRegion } from './lib/region-transfer.mjs';
 import { brokerSocketUrl, createBrokerInbox } from './lib/broker-inbox.mjs';
 import { createChannelDiagnostics } from './lib/channel-diagnostics.mjs';
 import { createTerminalNoticeGate, isInboxNoticeText, isOrdinaryAgyMail } from './lib/terminal-notice-gate.mjs';
-import { enqueueCodexInboxNotice, isOrdinaryCodexInboxNotice } from './lib/codex-inbox-queue.mjs';
+import { enqueueCodexInboxNotice, findPendingCodexInboxDoorbell, isOrdinaryCodexInboxNotice } from './lib/codex-inbox-queue.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN = path.join(__dirname, 'bin');
@@ -7869,7 +7869,10 @@ export async function deliverChannelNotice(content, meta = {}, hold = {}) {
       return notifyOverClaudeChannel(content, meta);
     }
     case 'codex':
-      if (isOrdinaryCodexInboxNotice(content, meta)) return deliverCodexInboxNotice(content, meta);
+      if (isOrdinaryCodexInboxNotice(content, meta)) {
+        const queued = await deliverCodexInboxNotice(content, meta);
+        if (queued !== CODEX_TYPE_INSTEAD) return queued;
+      }
       return deliverTerminalNotice('codex', content, hold, meta);
     // Muse owns the wake into its level-triggered loop: the notice is
     // accepted (and acknowledged) here, and the loop submits while TLDA
@@ -7923,6 +7926,16 @@ export async function deliverChannelNotice(content, meta = {}, hold = {}) {
   }
 }
 
+// Codex pops a queued doorbell when a turn completes, and not when a turn is
+// interrupted: the doorbell stays queued while the agent sits idle under
+// `Conversation interrupted`. Measured 2026-12-05 on throwaway sessions:
+// after the interrupt, neither queueing again nor `codex queue --resume`
+// started a turn (4 of 4); typing the notice did (2 of 2). Treating that
+// stranded doorbell as pending delivery left an interrupted agent with no
+// notices at all, so an idle pane sends the notice to the typed path instead.
+// The stranded row still pops once after that turn: one extra inbox() check.
+const CODEX_TYPE_INSTEAD = Symbol('codex-type-instead');
+
 async function deliverCodexInboxNotice(content, meta) {
   const session = process.env.FLEET_TMUX_SESSION;
   if (!session) return false;
@@ -7949,6 +7962,12 @@ async function deliverCodexInboxNotice(content, meta) {
     // Expiry is an uncertain attempt returned to the broker, never proof that
     // admission failed.
     const resolvedThreadId = process.env.CODEX_THREAD_ID || parentMintFacts().sessionId || undefined;
+    const stranded = findPendingCodexInboxDoorbell({ threadId: resolvedThreadId });
+    // An unreadable pane is not idle evidence: keep the queued doorbell's dedup.
+    if (stranded && paneReadyForInput('codex', await tmuxCapturePaneStyled(session).catch(() => ''))) {
+      process.stderr.write(`[fleet-channel] codex inbox queue holds doorbell ${stranded.queueId} behind an interrupted turn; typing this notice instead\n`);
+      return CODEX_TYPE_INSTEAD;
+    }
     const accepted = await enqueueCodexInboxNotice({
       threadId: resolvedThreadId,
       timeoutMs: CODEX_QUEUE_TIMEOUT_MS,
