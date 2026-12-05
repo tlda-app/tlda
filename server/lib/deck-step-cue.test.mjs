@@ -473,7 +473,7 @@ test('a cue after display math that has not rendered yet waits for a later sync'
   assert.equal(cue.parentElement.className, 'katex-html')
 })
 
-test('single-step steps="1" renders no 1/1 position badge and marks satisfied once reached, while multi-step steps="2-3" still cycles with badge', () => {
+test('single-step steps="0" renders no 1/1 position badge and marks satisfied once reached, while multi-step steps="1-2" still cycles with badge', () => {
   const dom = new JSDOM(`<!doctype html><html><head></head><body><div class="reveal"><div class="slides">
     <section>
       <div class="r-stack">
@@ -481,8 +481,8 @@ test('single-step steps="1" renders no 1/1 position badge and marks satisfied on
         <div class="fragment" data-fragment-index="1">Plot step 2</div>
         <div class="fragment" data-fragment-index="2">Plot step 3</div>
       </div>
-      <p>Upper plot: <span id="single" class="step-cue" data-steps="1">Draw a sample</span></p>
-      <p>Lower cycle: <span id="multi" class="step-cue" data-steps="2-3">Next view</span></p>
+      <p>Upper plot: <span id="single" class="step-cue" data-steps="0">Draw a sample</span></p>
+      <p>Lower cycle: <span id="multi" class="step-cue" data-steps="1-2">Next view</span></p>
       <div class="fragment" data-fragment-index="1">Later note</div>
     </section>
   </div></div></body></html>`)
@@ -499,7 +499,7 @@ test('single-step steps="1" renders no 1/1 position badge and marks satisfied on
     const frags = Array.from(doc.querySelectorAll('.fragment'))
 
     initStepCues(doc, reveal)
-    assert.equal(single.querySelector('.step-cue-position'), null, 'steps="1" must not render a 1/1 badge')
+    assert.equal(single.querySelector('.step-cue-position'), null, 'steps="0" must not render a 1/1 badge')
     assert.equal(single.getAttribute('data-cue-step'), '1')
     assert.equal(single.getAttribute('data-cue-satisfied'), null)
     assert.ok(multi.querySelector('.step-cue-position'), 'multi-step cue keeps .step-cue-position')
@@ -523,6 +523,60 @@ test('single-step steps="1" renders no 1/1 position badge and marks satisfied on
     initStepCues(doc, reveal)
     assert.equal(multi.getAttribute('data-cue-satisfied'), null)
     assert.equal(multi.querySelector('.step-cue-position').textContent, '1/2')
+  } finally {
+    dom.window.close()
+  }
+})
+
+test('cue steps are numbered as chapters number them: k is the state once fragment step k shows, 0 the first click, -1 the slide before any', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body><div class="reveal"><div class="slides">
+    <section>
+      <div class="r-stack">
+        <div class="fragment" data-fragment-index="0">one</div>
+        <div class="fragment" data-fragment-index="1">two</div>
+        <div class="fragment" data-fragment-index="2">three</div>
+        <div class="fragment" data-fragment-index="3">four</div>
+      </div>
+      <p><span id="first" class="step-cue" data-step="0" data-label="first">first</span>
+        <span id="third" class="step-cue" data-step="2" data-label="third"></span>
+        <span id="start" class="step-cue" data-step="-1" data-label="start"></span>
+        <span id="cycle" class="step-cue" data-steps="-1,1,3" data-label="cycle"></span></p>
+    </section>
+  </div></div></body></html>`)
+  try {
+    const doc = dom.window.document
+    const frags = [...doc.querySelectorAll('.fragment')]
+    const moves = []
+    const reveal = {
+      ...makeRevealStub(),
+      getIndices: () => ({ h: 0, v: 0 }),
+      // Reveal shows every fragment up to f; f = -1 shows none.
+      slide: (_h, _v, f) => { moves.push(f); frags.forEach((frag, i) => frag.classList.toggle('visible', i <= f)); initStepCues(doc, reveal) },
+    }
+    initStepCues(doc, reveal)
+    const cue = id => doc.getElementById(id)
+    const click = id => cue(id).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    // data-step="0" is the first click: Reveal fragment 0, the deck's click 1.
+    assert.equal(cue('first').getAttribute('data-cue-step'), '1')
+    assert.equal(cue('third').getAttribute('data-cue-step'), '3')
+    click('third')
+    assert.deepEqual(moves, [2])
+    assert.equal(cue('third').getAttribute('data-cue-satisfied'), 'true')
+    assert.equal(cue('first').getAttribute('data-cue-satisfied'), 'true', 'a one-step cue behind the slide is done')
+    // -1 is the slide before any click; that cue shows only while the slide is past it.
+    assert.equal(cue('start').getAttribute('data-cue-step'), '0')
+    assert.equal(cue('start').hasAttribute('data-cue-satisfied'), false)
+    click('start')
+    assert.deepEqual(moves, [2, -1])
+    assert.equal(cue('start').getAttribute('data-cue-satisfied'), 'true')
+    assert.equal(cue('first').hasAttribute('data-cue-satisfied'), false)
+    // A cycling cue with -1 in its list runs -1, 1, 3 and wraps back to the start.
+    for (let i = 0; i < 3; i++) click('cycle')
+    assert.deepEqual(moves.slice(2), [1, 3, -1])
+    // The canvas asks the same runtime; the start is step 0, not "advance".
+    installDeckStepCues(doc, reveal)
+    frags[1].classList.add('visible'); frags[0].classList.add('visible')
+    assert.equal(dom.window.__tldaStepCueTarget(cue('start')).step, 0)
   } finally {
     dom.window.close()
   }

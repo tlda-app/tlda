@@ -177,8 +177,8 @@ const SPAGHETTI = `<section id="good-evidence">
     <div class="fragment fade-in" data-fragment-index="5">flip3</div>
   </div>
   <ul>
-    <li>Everyone is equally likely to be sampled. <span class="step-cue" data-steps="1-3">Sample</span></li>
-    <li>Everyone sampled flips the same fair coin. <span class="step-cue" data-steps="4-6">Flip coins</span></li>
+    <li>Everyone is equally likely to be sampled. <span class="step-cue" data-steps="0-2">Sample</span></li>
+    <li>Everyone sampled flips the same fair coin. <span class="step-cue" data-steps="3-5">Flip coins</span></li>
   </ul>
 </section>`
 
@@ -212,11 +212,11 @@ test('a cycling cue runs through its own steps, one per click, and wraps to its 
   try {
     assert.equal(deck.position(0), '', 'no position before its run starts')
     for (let i = 0; i < 4; i++) deck.cue(0).click()
-    assert.deepEqual(deck.moves, [0, 1, 2, 0], 'steps 1, 2, 3, then back to 1')
+    assert.deepEqual(deck.moves, [0, 1, 2, 0], 'steps 0, 1, 2, then back to 0')
     assert.equal(deck.position(0), '1/3')
     deck.moves.length = 0
     for (let i = 0; i < 4; i++) deck.cue(1).click()
-    assert.deepEqual(deck.moves, [3, 4, 5, 3], 'the second cue runs steps 4, 5, 6 and wraps to 4')
+    assert.deepEqual(deck.moves, [3, 4, 5, 3], 'the second cue runs steps 3, 4, 5 and wraps to 3')
     assert.equal(deck.position(1), '1/3')
     assert.equal(deck.position(0), '3/3', 'the first cue is past its run')
     deck.moves.length = 0

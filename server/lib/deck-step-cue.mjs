@@ -228,20 +228,24 @@ export function findAssociatedFragment(cue) {
  * with no fragments, where a cue still means the next slide.
  */
 /**
- * The steps a cycling cue runs through, from `steps="1-3"` or `steps="4,5,6"`
- * (pandoc writes it `data-steps`): fragment steps as the deck counts clicks,
- * 1 being the first. Null for an ordinary cue.
+ * The steps a cue targets, from `data-steps="-1,1,3"` (a cycling cue) or
+ * `data-step="k"` (one step), numbered as chapters number them: k is the
+ * state once fragment step k is shown, 0 being the first click, and -1 the
+ * slide before any click. `steps="0-2"` is a range. Returned as the deck
+ * counts clicks: k + 1, so -1 is 0, no fragment shown. Null for a cue that
+ * names no step.
  */
 export function stepCueSteps(cue) {
-  var raw = cue && typeof cue.getAttribute === 'function' ? (cue.getAttribute('data-steps') || cue.getAttribute('steps')) : null
-  if (!raw) return null
+  var get = function (name) { return cue && typeof cue.getAttribute === 'function' ? cue.getAttribute(name) : null }
+  var raw = get('data-steps') || get('steps') || get('data-step')
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null
   var steps = []
   var parts = String(raw).split(',')
   for (var i = 0; i < parts.length; i++) {
-    var range = parts[i].trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/)
+    var range = parts[i].trim().match(/^(-?\d+)(?:\s*-\s*(-?\d+))?$/)
     if (!range) continue
     var from = Number(range[1]), to = range[2] ? Number(range[2]) : from
-    for (var n = Math.min(from, to); n <= Math.max(from, to); n++) if (n >= 1 && steps.indexOf(n) < 0) steps.push(n)
+    for (var n = Math.min(from, to); n <= Math.max(from, to); n++) if (n >= -1 && steps.indexOf(n + 1) < 0) steps.push(n + 1)
   }
   steps.sort(function (a, b) { return a - b })
   return steps.length ? steps : null
@@ -294,7 +298,8 @@ export function stepCueTarget(cue, reveal) {
       if (listed[c] <= shown) reached = c + 1
       else { next = listed[c]; break }
     }
-    return { indexh: place.indexh, indexv: place.indexv, step: next, fragment: indices[next - 1], position: reached, count: listed.length }
+    // Click 0 is the slide before any fragment, which Reveal reaches at fragment -1.
+    return { indexh: place.indexh, indexv: place.indexv, step: next, fragment: next === 0 ? -1 : indices[next - 1], position: reached, count: listed.length, shown: shown }
   }
   var step = 0
   var assoc = findAssociatedFragment(cue)
@@ -322,7 +327,9 @@ export function syncStepCues(root) {
     if (steps) {
       var target = stepCueTarget(cue)
       if (target && target.count === 1) {
-        satisfied = target.position >= 1
+        // A one-step cue is done once its step is reached; a cue back to the
+        // slide's start (-1) only while the slide is there.
+        satisfied = target.step === 0 ? target.shown === 0 : target.position >= 1
       }
     } else {
       var assoc = findAssociatedFragment(cue)

@@ -190,10 +190,10 @@ export function useDeckKeys(keys: DeckKeys, deckShapeId: () => string | null, fr
       const view = cue.ownerDocument?.defaultView as (Window & { __tldaStepCueTarget?: (cue: Element) => CueTarget | null }) | null
       const live = view?.__tldaStepCueTarget?.(cue)
       const indexh = live ? live.indexh : cue.hasAttribute('data-cue-indexh') ? Number(cue.getAttribute('data-cue-indexh')) : null
-      const step = live ? live.step : Number(cue.getAttribute('data-cue-step'))
+      const step = live ? live.step : cue.hasAttribute('data-cue-step') ? Number(cue.getAttribute('data-cue-step')) : NaN
       const indexv = live ? live.indexv : Number(cue.getAttribute('data-cue-indexv')) || 0
       const { keys } = current.current
-      if (keys.cue && indexh !== null && Number.isInteger(indexh) && Number.isInteger(step) && step > 0) {
+      if (keys.cue && indexh !== null && Number.isInteger(indexh) && Number.isInteger(step) && step >= 0) {
         keys.cue({ indexh, indexv }, step)
       } else {
         keys.advance()
