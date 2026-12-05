@@ -19,7 +19,7 @@ test('completed-book completion and Edit revalidate their starting state after t
   writeFileSync(join(root, 'config', 'server.yaml'), 'primaryBook: index\n')
   process.env.TLDA_CONFIG_DIR = join(root, 'config')
   process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = join(root, 'bindings.json')
-  writeFileSync(process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH, JSON.stringify({ bindings: { index: { project: 'index' }, member: { project: 'member' } } }))
+  writeFileSync(process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH, JSON.stringify({ bindings: { index: { project: 'index' }, member: { project: 'member' }, homework: { project: 'homework' } } }))
   // The configuration directory is read when these modules load.
   const { default: projectRoutes } = await import('./projects.mjs')
   const store = await import('../lib/project-store.mjs')
@@ -84,7 +84,7 @@ test('completed-book completion and Edit revalidate their starting state after t
     requests.push({ name, operation, params })
     if (during) { const change = during; during = null; await change() }
     if (operation === 'project-book-completion') {
-      return { book: params.book, branch: 'tlda/member', revision: params.acceptedRevision, courseBindingId: 'binding-course' }
+      return { book: params.book, branch: `tlda/${name}`, revision: params.acceptedRevision, courseBindingId: 'binding-course' }
     }
     if (operation === 'project-book-completion-close') {
       return { ok: true, project: name, closedSourceDir: '/course/_projects/member', branch: params.completedBook.branch }
@@ -110,6 +110,30 @@ test('completed-book completion and Edit revalidate their starting state after t
   assert.deepEqual(requests.map(request => request.operation), ['project-book-completion'], 'merge never closes the worktree')
   assert.equal(requests[0].params.mergeIntoMain, true)
   requests.length = 0
+
+  // A homework is an item of the course but not a chapter of its book. It merges
+  // into course main like a chapter; completing it, which acts on its place in
+  // the book, still refuses.
+  store.createProject({ name: 'homework', documentRoots: [{ path: 'homework/homework.qmd', format: 'qmd' }] })
+  const homeworkStore = await store.sourceLifecycleStore('homework')
+  const homeworkRevision = await (await homeworkStore.gitRepository()).acceptRevision({ project: 'homework',
+    files: [{ path: 'homework/homework.qmd', content: '# Homework\n' }], message: 'homework' })
+  homeworkStore.recordRevisionAdmission('homework', homeworkRevision, 1)
+  const homeworkBefore = await store.readProject('homework')
+  let homeworkResponse = await fetch(`${base}/homework/merge-book`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+  assert.equal(homeworkResponse.status, 200, JSON.stringify(await homeworkResponse.clone().json()))
+  assert.equal((await homeworkResponse.json()).mergedBook.book, 'index')
+  assert.deepEqual(requests.map(request => [request.name, request.operation, request.params.mergeIntoMain, request.params.acceptedRevision]),
+    [['homework', 'project-book-completion', true, homeworkRevision]])
+  assert.deepEqual(await store.readProject('homework'), homeworkBefore, 'merge keeps the homework active and unchanged')
+  requests.length = 0
+  homeworkResponse = await fetch(`${base}/homework/archive`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ archived: true, completeBook: true }),
+  })
+  assert.equal(homeworkResponse.status, 409)
+  assert.match((await homeworkResponse.json()).error, /homework: completion requires a current active primary-book item with its own retained page/)
+  assert.deepEqual(requests, [], 'a refused completion never reaches the daemon')
+  assert.equal(!!(await store.readProject('homework')).archived, false)
 
   // A newer accepted item revision during the completion audit refuses.
   during = () => acceptMember('second')

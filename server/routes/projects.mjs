@@ -1536,11 +1536,20 @@ function bookProjectIdentity(project) {
     .map(field => [field, project[field]]))
 }
 
-async function bookActionContext(name, completed) {
+// Completion and Edit act on the item's place in the primary book, so they need
+// it to be a member with its retained page. Merging an active item's branch into
+// course main (merge-book) needs only the book whose course checkout it merges
+// into: a homework is not a chapter, and the daemon still refuses an item that
+// does not share that course's history, or whose branch lacks accepted work.
+async function bookActionContext(name, completed, { requireMember = true } = {}) {
   const project = await readProject(name)
   const primary = (await deriveBookCollections()).collections.find(collection => collection.primary)
   const member = primary?.members.find(member => member.name === name)
-  if (!project || !member || member.state !== 'linked' || !!member.completed !== completed
+  if (!requireMember) {
+    if (!project || project.archived || !primary) {
+      throw new Error(`${name}: merging into course main requires an active project and a primary book (${!project ? 'no such project' : project.archived ? 'the project is archived' : 'no primary book'})`)
+    }
+  } else if (!project || !member || member.state !== 'linked' || !!member.completed !== completed
     || !!project.archived !== completed || !hasRetainedBookPage(name, member.item)) {
     throw new Error(`${name}: ${completed ? 'Edit' : 'completion'} requires a ${completed ? 'completed' : 'current active'} primary-book item with its own retained page`)
   }
@@ -1587,7 +1596,7 @@ function refuseCompletedBookItem(project) {
 router.post('/:name/merge-book', requireOperatorWrite, async (req, res) => {
   try {
     const mergedBook = await serializeProjectStoreOperation(req.params.name, async () => {
-      const start = await bookActionContext(req.params.name, false)
+      const start = await bookActionContext(req.params.name, false, { requireMember: false })
       const send = req.app?.locals?.sendProjectSourceDaemon
       if (!send) throw new Error('Project source daemon routing is not configured')
       return serializeBookPublication(start.project.name, start.primary.owner, async () => {
