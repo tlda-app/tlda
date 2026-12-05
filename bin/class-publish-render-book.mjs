@@ -26,8 +26,32 @@ for (const path of bookRootsFrom(config?.parsed)) {
   inputs.push({ path, ...bookRenderMetadata(readFileSync(source, 'utf8'), source) })
 }
 if (inputs.length) console.log(`book stand-ins for absent members: ${inputs.map(input => input.path).join(', ')}`)
-await withBookRenderMetadata(dir, [root], inputs, () => new Promise((resolve, reject) => {
-  const child = spawn(command[0], command.slice(1), { cwd: dir, stdio: 'inherit' })
-  child.on('error', reject)
-  child.on('exit', code => code === 0 ? resolve() : reject(new Error(`${command.join(' ')} exited ${code}`)))
-}))
+// The render's own output still streams as it runs; the end of each stream is
+// also kept, because a failure must carry what the render said, not only its
+// exit code (a pre-render check reports on stdout, Quarto on stderr).
+const TAIL_CHARS = 4000
+function tail() {
+  let text = ''
+  return { add(chunk) { text = (text + chunk).slice(-TAIL_CHARS) }, get text() { return text.trimEnd() } }
+}
+const started = new Date()
+try {
+  await withBookRenderMetadata(dir, [root], inputs, () => new Promise((resolve, reject) => {
+    const out = tail(), err = tail()
+    const child = spawn(command[0], command.slice(1), { cwd: dir, stdio: ['inherit', 'pipe', 'pipe'] })
+    child.stdout.on('data', chunk => { process.stdout.write(chunk); out.add(chunk.toString()) })
+    child.stderr.on('data', chunk => { process.stderr.write(chunk); err.add(chunk.toString()) })
+    child.on('error', reject)
+    child.on('close', (code, signal) => {
+      if (code === 0) return resolve()
+      const ended = new Date()
+      const section = (name, text) => `--- last ${name} ---\n${text || '(none)'}`
+      reject(new Error(`${command.join(' ')} ${signal ? `was killed by ${signal}` : `exited ${code}`} in ${dir} `
+        + `(started ${started.toISOString()}, ended ${ended.toISOString()}; book stand-ins: ${inputs.length})\n`
+        + `${section('stderr', err.text)}\n${section('stdout', out.text)}`))
+    })
+  }))
+} catch (error) {
+  console.error(`class-publish-render-book: ${error?.message || error}`)
+  process.exit(1)
+}
