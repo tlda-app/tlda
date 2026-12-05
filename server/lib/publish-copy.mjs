@@ -428,6 +428,13 @@ async function decoratePublishedSitePages(root, pages, courseId) {
  * a posted page no root declares is no longer a member: it stays on the site,
  * reachable by its link, outside the book's order. Without entries the order
  * and membership stay as they were.
+ *
+ * A deck that opts into a reading view is published with that view as its
+ * chapter: the course publisher places the reader's rendered tree under
+ * `static/book/readers/`, so a root's reading page is `readers/<root>.html`.
+ * When it is posted, it is the root's entry, titled by its own title block,
+ * and the deck's page is left out of the order. The deck page stays on the
+ * site, linked from the reading page, like any page outside the order.
  */
 async function writeBookManifest(root, entries = null) {
   const path = join(root, BOOK_MANIFEST)
@@ -457,7 +464,14 @@ async function writeBookManifest(root, entries = null) {
   }
   if (entries) {
     for (const { path: sourceFile } of entries) {
-      await add(sourceFile.replace(/\.qmd$/i, '.html'), sourceFile)
+      const own = sourceFile.replace(/\.qmd$/i, '.html')
+      const reader = `readers/${own}`
+      if (existsSync(join(root, 'static/book', reader))) {
+        await add(reader, sourceFile)
+        listed.add(own)
+      } else {
+        await add(own, sourceFile)
+      }
       for (const page of previous) {
         if (page?.source?.file === sourceFile && typeof page.file === 'string') await add(page.file, sourceFile)
       }

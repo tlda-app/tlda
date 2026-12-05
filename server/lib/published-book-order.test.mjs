@@ -120,3 +120,29 @@ test('book entries none of which is posted leave the manifest alone and say so',
     await rm(root, { recursive: true, force: true })
   }
 })
+
+// A deck that opts into a reading view is published with that view as its
+// chapter: the course publisher places the reader's rendered tree under
+// static/book/readers/, mirroring the source tree.
+test('a deck whose reading view is posted is listed by its reader, and its slides leave the order', async t => {
+  const root = await site({
+    ...files,
+    'static/book/readers/decks/nov03.html': page('Why Randomization Works'),
+  })
+  try {
+    await refreshPublishedSiteReader(root, { decorateFiles: [], bookEntries })
+    const manifest = JSON.parse(await readFile(join(root, 'static/book/tlda-manifest.json'), 'utf8'))
+    const order = manifest.pages.map(entry => entry.file)
+    assert.equal(order.at(-1), 'readers/decks/nov03.html', 'the reader takes the deck root\'s place')
+    assert.ok(!order.includes('decks/nov03.html'), 'the slides are not in the order')
+    const reader = manifest.pages.find(entry => entry.file === 'readers/decks/nov03.html')
+    assert.equal(reader.title, 'Why Randomization Works')
+    assert.equal(reader.variant, undefined, 'a reading page is not a deck')
+    assert.equal(reader.source.file, 'decks/nov03.qmd')
+    // The slides stay openable: after the members, with the other pages outside the order.
+    const pages = JSON.parse(await readFile(join(root, 'page-info.json'), 'utf8')).map(entry => entry.file)
+    assert.ok(pages.indexOf('static/book/decks/nov03.html') > pages.indexOf('static/book/readers/decks/nov03.html'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
