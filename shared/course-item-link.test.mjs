@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { courseItemLinkRefusal } from './course-book-spec.mjs'
+import { scaffoldCourseItem } from '../cli/lib/classroom-new.mjs'
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' })
 
@@ -66,4 +67,36 @@ test('items under the course checkout are canonical when main is checked out els
   assert.equal(courseItemLinkRefusal({ project: 'homework-07', sourceDir: join(primary, '_projects', 'homework-07') }), null)
   assert.equal(courseItemLinkRefusal({ project: 'qtm285-book', sourceDir: primary }), null)
   assert.match(courseItemLinkRefusal({ project: 'homework-07', sourceDir: join(root, 'course-main') }), /linked only from .*\/course\/_projects\/homework-07/)
+})
+
+// A repository started with `git init` inside `_projects/` is its own
+// repository: asked from there, Git names no course, and the item could
+// never merge back.
+test('a repository started inside _projects is refused, with or without a schedule of its own', t => {
+  const { main } = course(t)
+  for (const [name, schedule] of [['chapter-standalone', false], ['chapter-standalone-scheduled', true]]) {
+    const dir = join(main, '_projects', name)
+    mkdirSync(join(dir, 'chapters'), { recursive: true })
+    writeFileSync(join(dir, '_quarto.yml'), 'project:\n  type: book\n')
+    if (schedule) {
+      mkdirSync(join(dir, 'bin'))
+      writeFileSync(join(dir, 'bin', 'schedule.json'), '[]\n')
+    }
+    writeFileSync(join(dir, 'chapters', `${name}.qmd`), '# Chapter\n')
+    git(dir, 'init', '-q', '-b', `tlda/${name}`)
+    const refusal = courseItemLinkRefusal({ project: name, sourceDir: dir })
+    assert.ok(refusal, `${name} linked`)
+    assert.ok(refusal.startsWith(`${name} was not linked: ${dir} is under the course at ${join(main, '_projects')} but is its own repository (${join(dir, '.git')}), not a worktree of ${main} (${join(main, '.git')}).`), refusal)
+    assert.match(refusal, new RegExp(`tlda classroom new <deck\\|chapter\\|homework> ${name} \\(from ${main}\\)`))
+  }
+})
+
+test('the checkout tlda classroom new makes still links', t => {
+  const { main } = course(t)
+  writeFileSync(join(main, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters:\n    - index.qmd\n')
+  writeFileSync(join(main, 'bin', 'schedule.json'), '{"dates": [], "content": []}\n')
+  git(main, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-am', 'chapters')
+  const item = scaffoldCourseItem({ courseDir: main, kind: 'chapter', name: 'chapter-new', scheduling: 'unscheduled' })
+  assert.equal(item.worktree, join(main, '_projects', 'chapter-new'))
+  assert.equal(courseItemLinkRefusal({ project: 'chapter-new', sourceDir: item.worktree }), null)
 })

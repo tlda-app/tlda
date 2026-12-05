@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { execFile, execFileSync } from 'node:child_process'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { parseDocument } from 'yaml'
 
@@ -267,6 +267,17 @@ export function applyCourseBookRenderSelection(renderSourceDir, membership) {
 const courseRoot = dir => existsSync(join(dir, '_quarto.yml'))
   && (existsSync(join(dir, 'bin', 'schedule.json')) || existsSync(join(dir, '_projects')))
 
+// The course whose `_projects/` holds `dir`, read from the path and not from
+// Git: a repository started inside `_projects/` is its own repository, so
+// asking Git for its course finds only itself.
+function enclosingCourse(dir) {
+  for (let at = dir; resolve(at, '..') !== at; at = resolve(at, '..')) {
+    const parent = resolve(at, '..')
+    if (basename(parent) === '_projects' && courseRoot(resolve(parent, '..'))) return resolve(parent, '..')
+  }
+  return null
+}
+
 /**
  * Why a project may not be linked from `sourceDir`, or null when it may.
  *
@@ -281,6 +292,10 @@ const courseRoot = dir => existsSync(join(dir, '_quarto.yml'))
  * repository whose primary worktree has `_quarto.yml` and either a schedule
  * (`bin/schedule.json`) or `_projects/`; a plain Quarto repository is not one.
  *
+ * Anything under a course's `_projects/` must also be a worktree of the
+ * course's repository: a repository started there with `git init` is a
+ * standalone copy that cannot merge back.
+ *
  * Linked as itself: the course checkout (the book), a source-owner
  * projection, `tlda classroom setup` staging (`.classroom-projects/`) and
  * `scratch-*` notes.
@@ -290,6 +305,17 @@ export function courseItemLinkRefusal({ project, sourceDir, sourceOwner = null, 
   const canonical = path => { try { return realpathSync(path) } catch { return resolve(path) } }
   const dir = canonical(sourceDir)
   if (dir.split('/').includes('.classroom-projects')) return null
+  const enclosing = enclosingCourse(dir)
+  if (enclosing) {
+    const gitDir = at => { try { return canonical(resolve(at, git(at, ['rev-parse', '--git-common-dir']).trim())) } catch { return null } }
+    const own = gitDir(dir)
+    const courses = gitDir(enclosing)
+    if (own && own !== courses) {
+      return `${project} was not linked: ${sourceDir} is under the course at ${join(enclosing, '_projects')} but is its own repository (${own}), `
+        + `not a worktree of ${enclosing} (${courses || 'no Git repository'}).`
+        + ` Course items are created with: tlda classroom new <deck|chapter|homework> ${project} (from ${enclosing}), which makes branch tlda/${project} from main.`
+    }
+  }
   let mainWorktree = null
   let branch = null
   try {
