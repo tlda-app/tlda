@@ -5573,7 +5573,7 @@ app.get('/api/fleet/seat-usage', requireRead, async (req, res) => {
     return res.json({ ok: true, machines })
   }
   const mint = req.query.model || req.query.kind
-    ? { ...(req.query.model ? { model: String(req.query.model) } : {}), ...(req.query.kind ? { kind: String(req.query.kind) } : {}), ...(req.query.force === '1' ? { force: true } : {}) }
+    ? { ...(req.query.model ? { model: String(req.query.model) } : {}), ...(req.query.kind ? { kind: String(req.query.kind) } : {}), ...(req.query.force === '1' ? { force: true } : {}), ...(req.query.permission ? { permissionRequest: String(req.query.permission) } : {}) }
     : null
   let result
   try {

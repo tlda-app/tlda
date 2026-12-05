@@ -54,7 +54,7 @@
 
 import { retiredRefusal } from '../daemon/retired-refusal.mjs'
 import { claudeAccountApplies, claudeLaneAccount, resolveMintClaudeCenter } from '../agent-launch/claude-center.mjs'
-import { paperBaseLaneWarning } from '../agent-launch/paper-lane.mjs'
+import { mintLaneWarning } from '../agent-launch/paper-lane.mjs'
 import { agentAccountChoices, mintForPerson, recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
 import { createRestart } from '../daemon/restart-core.mjs'
 import { readAppSurface } from '../daemon/app-surface.mjs'
@@ -2388,14 +2388,21 @@ function mintSeatVerdictFor(plan, { force = false } = {}) {
   return mintSeatVerdictFrom(plan, cachedSeatUsage({ cwd: plan.cwd }).seats, { force })
 }
 
+// The base-lane warning for a planned mint (agent-launch/paper-lane.mjs), read
+// by the mint itself and by the seat check before it, like the seat verdict.
+function mintLaneWarningFor(plan, params = {}) {
+  return mintLaneWarning({
+    project: params.project, cwd: plan.cwd, bindings: sourceSync.bindingRecords(),
+    agentConfigDir: plan.spawnConfig.agentConfigDir, accounts: plan.spawnConfig.accounts,
+    permissionRequest: params.permissionRequest, defaultProfile: plan.daemonConfig?.default || null,
+  })
+}
+
 async function rpcMint(params = {}) {
   const plan = resolveMintPlan(params)
   const { cwd, daemonConfig, spawnConfig, explicitKind, requestedModelOptions, modelSpec, requester, forPerson, mintCenter, mintClaudeCenter } = plan
-  const paperLaneWarning = paperBaseLaneWarning({
-    project: params.project, cwd, bindings: sourceSync.bindingRecords(),
-    agentConfigDir: spawnConfig.agentConfigDir, accounts: spawnConfig.accounts,
-  })
-  if (paperLaneWarning) log.warn(paperLaneWarning)
+  const laneWarning = mintLaneWarningFor(plan, params)
+  if (laneWarning) log.warn(laneWarning)
   const spawnerGrant = permissionLedger.get(requester.id) || permissionLedger.grantFor(requester)
   const defaultProfile = daemonConfig?.default || null
   const grantConfig = defaultProfile
@@ -2600,6 +2607,7 @@ async function rpcMint(params = {}) {
     model_options: resolvedOptionMeta.modelOptions,
     launch_warnings: resolvedOptionMeta.launchWarnings || null,
     seat_warning: seatVerdict?.warn || null,
+    lane_warning: laneWarning,
     options_recorded: true,
     launch_metadata: {
       ...(modelSpec.alias ? { model: modelSpec.alias } : {}),
@@ -2910,8 +2918,9 @@ machineRpc.register({
     const held = cachedSeatUsage({ cwd: params?.cwd || null })
     if (!params?.mint || typeof params.mint !== 'object') return held
     try {
-      const { seat, verdict } = mintSeatVerdictFor(resolveMintPlan({ ...params.mint, requester: params.mint.requester || undefined }), { force: params.mint.force === true })
-      return { ...held, mint: { seat, verdict } }
+      const plan = resolveMintPlan({ ...params.mint, requester: params.mint.requester || undefined })
+      const { seat, verdict } = mintSeatVerdictFor(plan, { force: params.mint.force === true })
+      return { ...held, mint: { seat, verdict, lane_warning: mintLaneWarningFor(plan, params.mint) } }
     } catch (e) {
       // A model this daemon cannot resolve is the mint's own error to report.
       return { ...held, mint: { seat: null, verdict: null, error: e.message || String(e) } }

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { bindLinkedProjectLane, paperBaseLaneWarning } from './paper-lane.mjs'
+import { bindLinkedProjectLane, mintLaneWarning } from './paper-lane.mjs'
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'paper-lane-test-')))
@@ -94,10 +94,10 @@ test('the warning fires for a TeX project on the base lane', t => {
   const f = fixture(t)
   const dir = f.checkout('paper')
   const bindings = [{ project: 'ode-paper', sourceDir: dir, documentRoots: ['main.tex'] }]
-  const unset = paperBaseLaneWarning({ cwd: path.join(dir, 'sections'), bindings, agentConfigDir: undefined, home: f.home })
+  const unset = mintLaneWarning({ cwd: path.join(dir, 'sections'), bindings, agentConfigDir: undefined, home: f.home })
   assert.match(unset, /paper project "ode-paper" \(TeX root\)/)
-  assert.match(unset, /agentConfigDir=\(unset\)/)
-  const base = paperBaseLaneWarning({ project: 'ode-paper', cwd: dir, bindings, agentConfigDir: path.join(f.home, '.tlda', 'configs', 'base'), home: f.home })
+  assert.match(unset, /agentConfigDir \(unset\)/)
+  const base = mintLaneWarning({ project: 'ode-paper', cwd: dir, bindings, agentConfigDir: path.join(f.home, '.tlda', 'configs', 'base'), home: f.home })
   assert.match(base, /resolves to the base lane/)
 })
 
@@ -109,7 +109,19 @@ test('no warning on the math lane, for a non-TeX project, or outside any binding
     { project: 'ode-paper', sourceDir: dir, documentRoots: ['main.tex'] },
     { project: 'chapter', sourceDir: chapter, documentRoots: ['chapter.qmd'] },
   ]
-  assert.equal(paperBaseLaneWarning({ cwd: dir, bindings, agentConfigDir: f.math, home: f.home }), null)
-  assert.equal(paperBaseLaneWarning({ cwd: chapter, bindings, agentConfigDir: undefined, home: f.home }), null)
-  assert.equal(paperBaseLaneWarning({ cwd: f.root, bindings, agentConfigDir: undefined, home: f.home }), null)
+  assert.equal(mintLaneWarning({ cwd: dir, bindings, agentConfigDir: f.math, home: f.home }), null)
+  assert.equal(mintLaneWarning({ cwd: chapter, bindings, agentConfigDir: undefined, home: f.home }), null)
+  assert.equal(mintLaneWarning({ cwd: f.root, bindings, agentConfigDir: undefined, home: f.home }), null)
+})
+
+test('a non-default permission profile on the base lane warns with the cwd and override file', t => {
+  const f = fixture(t)
+  const bare = path.join(f.root, 'work')
+  mkdirSync(bare)
+  const warning = mintLaneWarning({ cwd: bare, bindings: [], agentConfigDir: undefined, permissionRequest: 'math', defaultProfile: 'app-dev', home: f.home })
+  assert.match(warning, /permission profile "math" resolves to the base lane/)
+  assert.ok(warning.includes(`cwd ${bare}, override file none, agentConfigDir (unset)`), warning)
+  assert.equal(mintLaneWarning({ cwd: bare, bindings: [], agentConfigDir: undefined, permissionRequest: 'app-dev', defaultProfile: 'app-dev', home: f.home }), null)
+  assert.equal(mintLaneWarning({ cwd: bare, bindings: [], agentConfigDir: undefined, home: f.home }), null)
+  assert.equal(mintLaneWarning({ cwd: bare, bindings: [], agentConfigDir: f.math, permissionRequest: 'math', defaultProfile: 'app-dev', home: f.home }), null)
 })

@@ -6374,6 +6374,7 @@ export async function runFleetSpawn(spawnArgs, {
     if (!result?.ok) throw new Error(result?.error || result?.reason || `mint failed for ${name}`)
     printLocalDaemonOutcome(result)
     if (result.seat_warning) console.warn(yellow(`  ${result.seat_warning}`))
+    if (result.lane_warning) console.warn(yellow(`  ${result.lane_warning}`))
     const agentId = result.agent_id || result.fleet_id || result.mint_id
     // The AGENT's name, not its tmux session. `rpcMint` returns the assigned
     // name as `name`, and this line used to prefer `tmux_session` over it — so

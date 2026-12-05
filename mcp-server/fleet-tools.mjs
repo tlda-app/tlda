@@ -739,12 +739,13 @@ const MINT_SEAT_USAGE_TIMEOUT_MS = 2000;
 // Each seat a mint from this agent can land on, as the mint daemon holds it.
 // Given the mint's model, the reply also carries what the daemon's mint will do
 // with that seat (`mint.verdict`: refuse, warn, or nothing).
-async function mintSeatUsage({ timeoutMs = MINT_SEAT_USAGE_TIMEOUT_MS, model = null, cwd = null, force = false, machine = null } = {}) {
+async function mintSeatUsage({ timeoutMs = MINT_SEAT_USAGE_TIMEOUT_MS, model = null, cwd = null, force = false, machine = null, permissionRequest = null } = {}) {
   try {
     const params = new URLSearchParams({ target: 'fresh-spawn-current', user: activeAgentId() || '', cwd: cwd || getAgentCwd() || '' });
     if (model) params.set('model', model);
     if (machine) params.set('machine', machine);
     if (force) params.set('force', '1');
+    if (permissionRequest) params.set('permission', permissionRequest);
     const res = await fleetFetch(`${TLDA_FLEET_SERVER}/api/fleet/seat-usage?${params}`, { signal: AbortSignal.timeout(timeoutMs) });
     const data = await res.json();
     if (!data?.ok) return { error: data?.error || `HTTP ${res.status}` };
@@ -4069,9 +4070,11 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
         if (machine != null && (typeof machine !== 'string' || !machine.trim())) {
           return { content: [{ type: 'text', text: `mint.machine must be a connected daemon key such as "air:testing", got ${JSON.stringify(machine)}` }], isError: true };
         }
-        const seatNotice = mintSeatNotice(await mintSeatUsage({ model: seatModel, cwd: agentCwd, force, machine }));
+        const seatReading = await mintSeatUsage({ model: seatModel, cwd: agentCwd, force, machine, permissionRequest: spawnOpts.permissionRequest });
+        const seatNotice = mintSeatNotice(seatReading);
         if (seatNotice?.refuse) return { content: [{ type: 'text', text: `mint refused: ${seatNotice.refuse} (\`force: true\` in \`mint\`)` }], isError: true };
         if (seatNotice?.warn) seatWarning = `${seatNotice.warn}\n`;
+        if (seatReading?.mint?.lane_warning) seatWarning += `${seatReading.mint.lane_warning}\n`;
         spawnResult = await mcpFleetTransport.durable('spawn', {
           fresh: true,
           name: agentName,

@@ -69,15 +69,22 @@ function bindingForMint({ project, cwd, bindings }) {
   return best
 }
 
-// One line when a paper project's mint resolves to the base lane, else null.
-// Warns only; the launch proceeds on the lane it resolved.
-export function paperBaseLaneWarning({ project, cwd, bindings = [], agentConfigDir, accounts, home = os.homedir() }) {
-  const binding = bindingForMint({ project, cwd, bindings })
-  if (!binding || !hasTexRoot(binding.documentRoots)) return null
+// One line when a mint resolves to the base lane while something says it
+// belongs elsewhere, else null: a paper project (TeX root), or a permission
+// profile other than the cwd's default. Warns only; the launch proceeds on the
+// lane it resolved. The mint result carries it as `lane_warning`.
+export function mintLaneWarning({ project, cwd, bindings = [], agentConfigDir, accounts, permissionRequest, defaultProfile, home = os.homedir() }) {
   const lane = agentConfigDir ? claudeLaneName(agentConfigDir, { accounts, home }) : 'base'
   if (lane !== 'base') return null
-  const governing = projectDaemonOverridePath(cwd)
-  return `paper project "${binding.project}" (TeX root) mint in ${cwd} resolves to the base lane: `
-    + `agentConfigDir=${agentConfigDir || '(unset)'}, project override=${governing || '(none)'}; `
-    + `the math lane is agentConfigDir: ${mathLaneDir({ accounts, home })}`
+  const binding = bindingForMint({ project, cwd, bindings })
+  const paper = binding && hasTexRoot(binding.documentRoots)
+  const profile = permissionRequest && permissionRequest !== defaultProfile ? permissionRequest : null
+  if (!paper && !profile) return null
+  const where = `cwd ${cwd}, override file ${projectDaemonOverridePath(cwd) || 'none'}, agentConfigDir ${agentConfigDir || '(unset)'}`
+  if (paper) {
+    return `paper project "${binding.project}" (TeX root) mint resolves to the base lane: ${where}; `
+      + `the math lane is agentConfigDir: ${mathLaneDir({ accounts, home })}`
+  }
+  return `mint with permission profile "${profile}" resolves to the base lane: ${where}; `
+    + `pass project: or a cwd inside a checkout whose .tlda-daemon.yaml names the lane`
 }
