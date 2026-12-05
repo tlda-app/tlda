@@ -53,3 +53,16 @@ test('an auto-update-failed notice under the composer is idle chrome, not input'
   assert.equal(paneAllowsCompletedTurn('claude', other), false)
   assert.equal(paneAllowsCompletedTurn('claude', idle.replace('❯', '❯ real pending input')), false)
 })
+
+// waffles, 2026-12-05: a Claude in manual mode never read as idle, so automatic
+// hibernation held it all night as `local-idle-unconfirmed`. The footer rows
+// are as captured from it (text only); the composer and rules are from a live
+// Claude pane captured with escapes.
+test('an idle Claude in manual mode is ready for input; a draft still is not', () => {
+  const idle = pane('claude-manual-mode-idle')
+  assert.equal(paneReadyForInput('claude', idle), true)
+  assert.equal(paneAllowsCompletedTurn('claude', idle), true)
+  const draft = idle.replace('❯ ', '❯ an unsent reply')
+  assert.equal(paneReadyForInput('claude', draft), false)
+  assert.equal(paneAllowsCompletedTurn('claude', draft), false)
+})

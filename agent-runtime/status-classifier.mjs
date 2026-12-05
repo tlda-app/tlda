@@ -286,12 +286,13 @@ const CODEX_HELD_FOR_STARTUP = 'Waiting for startup'
 // Positive idle evidence for a destructive automatic-hibernation decision.
 // Recognize the whole captured idle frame, not two substrings among unknown
 // output. Unparsed text (including dim text) is not positive idle evidence.
-// Claude's mode footer. On usage credits it gains `Now using usage credits`
+// Claude's mode footer, including `⏸ manual mode on` (waffles, 2026-12-05:
+// never read as idle while its footer named that mode). On usage credits it gains `Now using usage credits`
 // on the same line and a second line (or right-aligned same-line tail on wide
 // panes) `new task? /clear to save N tokens`, plus optional ` · <status>`
 // segments (such as `· gh auth login for PR status`); all are idle chrome
 // under the composer, not input.
-const CLAUDE_MODE_FOOTER_RE = /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)(?: \(shift\+tab to cycle\))?(?:\s+Now using usage credits)?(?:\s+·\s+[^\n]+?)?(?:\s+new task\? \/clear to save [\d.]+[kKmM]? tokens)?$/i
+const CLAUDE_MODE_FOOTER_RE = /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on|(?:⏸ )?manual mode on)(?: \(shift\+tab to cycle\))?(?:\s+Now using usage credits)?(?:\s+·\s+[^\n]+?)?(?:\s+new task\? \/clear to save [\d.]+[kKmM]? tokens)?$/i
 const CLAUDE_CREDITS_HINT_RE = /^new task\? \/clear to save [\d.]+[kKmM]? tokens$/
 // A Claude that cannot update itself says so in a footer row of its own:
 // `✘ Auto-update failed: no write permission to npm prefix · Run claude doctor`
