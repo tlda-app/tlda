@@ -106,8 +106,10 @@ every later session uses this server.
 
 Verify: its line reads `tlda tailnet: up as claude-… ; https://….ts.net/api/health …`
 with `"ok":true`. Otherwise the line lists the peers it saw and what each
-answered. Have the person open the server's address on their own device and
-confirm the tlda index loads.
+answered. Ask the person which address they open tlda at, and have them
+confirm the tlda index loads there; that is where they read papers, and it
+need not be the server's address. `TLDA_FLEET_SERVER` stays the server's own
+address.
 
 ## 5. Let the server reach Claude cloud sessions
 
@@ -167,7 +169,8 @@ flyctl ssh console --app "$APP" -C 'sh -c "
 For a starter paper, create `/data/projects/hello-paper` with a short
 `main.tex`, `git init` and commit it, then link it the same way.
 
-Verify: the person opens the project from the tlda index and sees its pages.
+Verify: the person opens the project from the tlda index at the address from
+step 4 and sees its pages.
 [Using tlda](using-tlda.md) and [Overleaf access](overleaf-access.md) cover
 sending edits back to Overleaf.
 
@@ -177,8 +180,8 @@ sending edits back to Overleaf.
 2. The person sends it a short chat message from tlda.
 3. It receives the message and replies in tlda.
 
-Then report to the person: their tlda address, the linked project, that an
-agent answered them, how long setup took, and anything in this guide or
+Then report to the person: the address they read tlda at, the linked project,
+that an agent answered them, how long setup took, and anything in this guide or
 [the chat half](start-here.md) that failed or was unclear.
 
 ## Later: if tlda stops answering
