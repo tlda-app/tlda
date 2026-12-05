@@ -14,8 +14,7 @@ import { closeProjectStore, initProjectStore, createProject, readProject } from 
 // with its own root coerced to svg, went to the LaTeX runner, and died with
 // `DVI file not created` — a message about the symptom, never the cause.
 //
-// The first two tests are the fix. The rest exist to show it changed nothing
-// for anybody else, which is the part worth checking.
+// A project no longer has a format at all: its roots carry one each.
 
 async function store(t) {
   const dir = mkdtempSync(join(tmpdir(), 'fmt-derive-'))
@@ -30,58 +29,46 @@ async function store(t) {
   return dir
 }
 
-const formatOf = async name => (await readProject(name)).format
+// A project has no format of its own: a main file given at creation names
+// the one root, and the root carries the format. The record stores neither.
+const rootsOf = async name => (await readProject(name)).documentRoots.map(root => [root.path, root.format])
 
-test('a PDF main file makes a PDF project, not a LaTeX one', async t => {
+test('a PDF main file makes a PDF root, and the record has no format', async t => {
   await store(t)
   createProject({ name: 'a-pdf', mainFile: 'paper.pdf' })
-  assert.equal(await formatOf('a-pdf'), 'pdf')
+  assert.deepEqual(await rootsOf('a-pdf'), [['paper.pdf', 'pdf']])
+  const record = await readProject('a-pdf')
+  assert.equal(record.format, undefined)
+  assert.equal(record.mainFile, undefined)
 })
 
-test('the derived format agrees with what the document-root map would say', async t => {
+test('a root derives its format from its file', async t => {
   await store(t)
-  // These two answers came apart before: the project guessed `svg` while its
-  // own root derived correctly, which is how a root ends up coerced to a format
-  // its file is not.
   for (const [file, expected] of [
     ['paper.tex', 'svg'], ['notes.md', 'markdown'], ['talk.qmd', 'qmd'],
     ['page.html', 'html'], ['scan.pdf', 'pdf'],
   ]) {
     const name = `derive-${expected}-${file.replace(/\W/g, '')}`
     createProject({ name, mainFile: file })
-    assert.equal(await formatOf(name), expected, `${file} should derive ${expected}`)
+    assert.deepEqual(await rootsOf(name), [[file, expected]], `${file} should derive ${expected}`)
   }
 })
 
-test('an explicit format still wins over the file extension', async t => {
+test('an explicit format is the named root\'s, over its extension', async t => {
   await store(t)
-  // A deck is `.html` on disk and `slides` as a project, and only the caller
-  // knows. Derivation must not overrule that.
+  // A deck is `.html` on disk and `slides` as a document, and only the caller knows.
   createProject({ name: 'a-deck', mainFile: 'index.html', format: 'slides' })
-  assert.equal(await formatOf('a-deck'), 'slides')
+  assert.deepEqual(await rootsOf('a-deck'), [['index.html', 'slides']])
 })
 
-test('a project with no main file is still svg', async t => {
+test('a project with no main file and no roots declares no documents', async t => {
   await store(t)
-  // The last resort is unchanged. Several existing callers create a project
-  // before they know its main file.
   createProject({ name: 'no-main', title: 'No Main' })
-  assert.equal(await formatOf('no-main'), 'svg')
+  assert.deepEqual(await rootsOf('no-main'), [])
+  assert.equal((await readProject('no-main')).format, undefined)
 })
 
-test('an unrecognised extension is still svg, not undefined', async t => {
+test('a file that is no kind of document is refused, not guessed', async t => {
   await store(t)
-  // formatForDocumentPath returns null for a non-document. The chain must land
-  // on svg rather than writing a project with no format at all, which would
-  // read as a missing field to everything downstream.
-  createProject({ name: 'odd', mainFile: 'data.csv' })
-  assert.equal(await formatOf('odd'), 'svg')
-})
-
-test('a LaTeX project created the old way is untouched', async t => {
-  await store(t)
-  // Every existing caller that omits `format` passes a .tex main file or none.
-  // Both must still be svg, or this change is a drive-by behaviour change.
-  createProject({ name: 'paper', mainFile: 'main.tex' })
-  assert.equal(await formatOf('paper'), 'svg')
+  assert.throws(() => createProject({ name: 'odd', mainFile: 'data.csv' }), /data\.csv.*cannot be inferred/)
 })

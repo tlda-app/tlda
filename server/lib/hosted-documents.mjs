@@ -70,7 +70,7 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
       if (!await active()) invalid('Recipient access was revoked')
       const inventory = await serverFetch('/api/projects')
       rows = inventory.projects.filter(project => !args.query || `${project.name} ${project.title || ''}`.toLowerCase().includes(args.query.toLowerCase()))
-        .map(project => ({ project: project.name, title: project.title, mainFile: project.mainFile, format: project.format, sourceRevision: project.sourceRevision, buildStatus: project.buildStatus }))
+        .map(project => ({ project: project.name, title: project.title, documentRoots: project.documentRoots, sourceRevision: project.sourceRevision, buildStatus: project.buildStatus }))
       return { projects: rows.slice(offset, offset + limit), total: rows.length, nextOffset: offset + limit < rows.length ? offset + limit : null }
     }
     if (!args.project) invalid('project is required')

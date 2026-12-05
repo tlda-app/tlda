@@ -107,7 +107,7 @@ export function createProjectRenameOperation(deps) {
         const record = JSON.parse(readFileSync(path, 'utf8'))
         const follow = value => typeof value === 'string' && basename(value) === `${from}.qmd` ? join(dirname(value), `${to}.qmd`).replace(/^\.\//, '') : value
         const roots = Array.isArray(record.documentRoots) ? record.documentRoots.map(root => typeof root === 'string' ? follow(root) : root && { ...root, path: follow(root.path) }) : record.documentRoots
-        const next = { ...record, documentRoots: roots, ...(record.mainFile ? { mainFile: follow(record.mainFile) } : {}) }
+        const next = { ...record, documentRoots: roots }
         if (JSON.stringify(next) !== JSON.stringify(record)) writeJson(path, next)
       }
       const room = existsSync(join(dir, '.source-room', 'git-bindings.json')) ? await renameSourceRoom(dir, from, to) : null

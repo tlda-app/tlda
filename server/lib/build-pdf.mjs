@@ -244,7 +244,7 @@ export async function buildPdfDocument(name, addLog = console.log) {
   const mainFile = pdfDocumentPath(project)
   if (!mainFile) {
     const declared = (project?.documentRoots || []).map(root => `${root?.path ?? root} (${root?.format ?? 'inferred'})`).join(', ') || 'none'
-    throw new Error(`${name}: a PDF build needs a declared PDF document; the project declares ${declared} and main file ${project?.mainFile || 'none'}`)
+    throw new Error(`${name}: a PDF build needs a declared PDF document; the project declares ${declared}`)
   }
 
   const srcDir = sourceDir(name)

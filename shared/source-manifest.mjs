@@ -1,3 +1,5 @@
+import { ownerFormatOfRoots } from './root-formats.mjs'
+
 export const SOURCE_EXTENSIONS = new Set([
   '.tex', '.bib', '.sty', '.cls', '.bst', '.def',
   '.svg', '.png', '.jpg', '.jpeg', '.eps',
@@ -179,9 +181,15 @@ export function sourceManifestContext(project = {}) {
   const referenced = project?.referencedRoots instanceof Set
     ? [...project.referencedRoots]
     : Array.isArray(project?.referencedRoots) ? project.referencedRoots : []
+  // An explicit context names its format and document; a project record has
+  // neither, and its roots say both: the format their build is owned by, and
+  // that format's first root.
+  const format = project?.format || ownerFormatOfRoots(project) || 'svg'
+  const ownRoot = project?.mainFile || (Array.isArray(project?.documentRoots) ? project.documentRoots : [])
+    .find(root => typeof root === 'object' && root?.format === format)?.path || ''
   return {
-    format: project?.format || 'svg',
-    mainFile: normalizePath(project?.mainFile || ''),
+    format,
+    mainFile: normalizePath(ownRoot),
     referencedRoots: referencedRootSet([...referenced, ...declaredRootPaths(project)]),
   }
 }

@@ -67,13 +67,10 @@ export const BUILD_OWNER_ORDER = ['qmd', 'html', 'slides', 'svg', 'markdown', 'p
 /**
  * The root format that owns a project's build, without normalizing its
  * declaration: a root with no usable format is skipped rather than refused, so
- * a reader never throws on a malformed record. A record with no roots declares
- * its main file's. Null when none is found.
+ * a reader never throws on a malformed record. Null when none is found.
  */
 export function ownerFormatOfRoots(project) {
-  const declared = Array.isArray(project?.documentRoots) && project.documentRoots.length
-    ? project.documentRoots
-    : project?.mainFile ? [project.mainFile] : []
+  const declared = Array.isArray(project?.documentRoots) ? project.documentRoots : []
   const formats = new Set(declared.map(root => {
     const path = typeof root === 'string' ? root : root?.path
     const format = typeof root === 'object' && root ? root.format : null

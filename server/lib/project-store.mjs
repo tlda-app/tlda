@@ -84,41 +84,7 @@ export async function closeProjectStore() {
 }
 export async function listProjects() {
   if (!projectFilesDb) throw new Error('project store is not initialized')
-  return (await projectFilesDb.listProjects()).map(({ sourceDir: _sourceDir, ...project }) => project)
-}
-
-
-// A project's documents are exactly its declared roots; `mainFile` is only the
-// document opened by default (Skip, 2026-11-30: "all docs were supposed to be
-// equal"). A record from before that rule implies its main file as a root: with
-// no roots declared at all, or with declared roots that leave it out, which the
-// daemon used to make up for by adding a TeX primary only when it happened to
-// know `mainFile` (and when it did not, eiv-paper published 3 of its 118 files).
-// This writes the main file into the roots of every such active record, once:
-// the rule is the only test, so a migrated record is never touched again.
-// Projections are their owner's to declare and are left alone.
-export async function declareMainFileRoots({ log = console } = {}) {
-  const changed = []
-  for (const project of await listProjects()) {
-    if (!project?.name || project.archived || project.sourceOwner || !project.mainFile) continue
-    const declared = Array.isArray(project.documentRoots) ? project.documentRoots : []
-    const paths = declared.map(root => typeof root === 'string' ? root : root?.path)
-    if (paths.includes(project.mainFile)) continue
-    let updated
-    try {
-      const documentRoots = normalizeDocumentRoots([...declared, project.mainFile], { existing: declared })
-      updated = await updateProject(project.name, { documentRoots }, { expected: { documentRoots: project.documentRoots, mainFile: project.mainFile } })
-    } catch (error) {
-      // A record that changed under this, or will not normalize, is left as it
-      // is and said; the server still starts, and the next start tries again.
-      log.warn?.(`[project-store] ${project.name}: main file ${project.mainFile} not declared as a root: ${error?.message || error}`)
-      continue
-    }
-    if (!updated) continue
-    changed.push(project.name)
-    log.info?.(`[project-store] ${project.name}: declared its main file ${project.mainFile} as a document root (roots were ${JSON.stringify(paths)})`)
-  }
-  return changed
+  return (await projectFilesDb.listProjects()).map(({ sourceDir: _sourceDir, ...project }) => withoutRetiredFields(project))
 }
 
 export async function readProjectMeta() {
@@ -126,11 +92,18 @@ export async function readProjectMeta() {
   return projectFilesDb.projectMeta()
 }
 
+// A project has no format or main file of its own: its document roots say
+// what it is. A record written before that still carries the keys; they are
+// not read, and the next write drops them (project-files-store.worker.mjs).
+export const RETIRED_PROJECT_FIELDS = ['format', 'mainFile', 'sourceFormat', 'renderer']
+const withoutRetiredFields = record => Object.fromEntries(Object.entries(record).filter(([key]) => !RETIRED_PROJECT_FIELDS.includes(key)))
+
 export async function readProject(name) {
   if (!projectFilesDb) throw new Error('project store is not initialized')
   const project = await projectFilesDb.readProject(name)
   if (!project) return project
-  const { sourceDir: _sourceDir, ...sharedProject } = project
+  const { sourceDir: _sourceDir, ...stored } = project
+  const sharedProject = withoutRetiredFields(stored)
   // The three axes come out of the read path COMPUTED, not out of the record
   // stored. Every reader gets them — including the project API response — and
   // no project has to be migrated to acquire them.
@@ -255,29 +228,6 @@ export async function readQuartoConfigAtRevision(project, revision) {
 // both imagined-randomization projects got a mainFile that does not exist.
 // Undeclared is a state the build tolerates; declared-and-absent is an error.
 // Readers that need a LaTeX name still fall back to `main.tex` at read time.
-/**
- * A project's format is DERIVED from its main file when the caller does not say.
- *
- * It used to default to `svg` outright, and `svg` means "build this with LaTeX".
- * So the fallback for "I was not told what this is" was "run pdflatex on it" —
- * observed end to end, not inferred: a project whose main file was a `.pdf`
- * arrived as `format: 'svg'` with its own root coerced to `svg` too, was handed
- * to the LaTeX runner, and failed with `DVI file not created`, a message naming
- * the symptom and never the cause.
- *
- * `formatForDocumentPath` is the same map that already decides a document
- * ROOT's format, so this makes the project agree with its own documents instead
- * of guessing separately. It is Skip's rule one field over — document roots are
- * a computed property of the branch, and so is this.
- *
- * `svg` remains the last resort, for a project with no main file at all. An
- * explicit `format` still wins over both: every current caller that cares passes
- * one, and the ones that do not are LaTeX projects whose `.tex` derives to `svg`
- * anyway, so no existing caller changes behaviour.
- */
-function formatForNewProject(mainFile, format) {
-  return format || formatForDocumentPath(mainFile) || 'svg'
-}
 
 export function createProject({ name, title, mainFile, format = null, documentRoots = null }) {
   const dir = join(projectsDir, name)
@@ -287,20 +237,22 @@ export function createProject({ name, title, mainFile, format = null, documentRo
   const holder = formerNameHolder(name)
   if (holder) throw new Error(`Project name "${name}" is reserved: it is a former name of project "${holder}", and its links lead there`)
 
-  const declaredRoots = normalizeDocumentRoots(documentRoots, {
+  // `mainFile` names a root: the one root when a caller declares none (the dev
+  // bot's probes, and in-process callers), else the root `format` applies to.
+  const roots = Array.isArray(documentRoots) ? documentRoots
+    : typeof mainFile === 'string' && mainFile.trim() ? [mainFile] : []
+  const declaredRoots = normalizeDocumentRoots(roots, {
     mainFile: Array.isArray(documentRoots) && documentRoots.length === 0 ? null : mainFile,
     mainFormat: format,
   })
   mkdirSync(join(dir, 'source'), { recursive: true })
   mkdirSync(join(dir, 'output'), { recursive: true })
 
-  // The record's format is the one its declared roots' build is owned by.
-  format = buildFormatOf({ documentRoots: declaredRoots }) || formatForNewProject(mainFile, format)
+  // A project is its declared roots: `mainFile` and `format` only name a root
+  // and its format, as above.
   const project = {
     name,
     title: title || name,
-    ...(mainFile && { mainFile }),
-    format,
     documentRoots: declaredRoots,
     pages: 0,
     createdAt: new Date().toISOString(),
@@ -321,7 +273,7 @@ export async function updateProject(name, updates, condition = null) {
   const project = await projectFilesDb.updateProject(name, { ...updates, sourceDir: undefined }, condition)
   if (!project) return project
   const { sourceDir: _sourceDir, ...sharedProject } = project
-  return sharedProject
+  return withoutRetiredFields(sharedProject)
 }
 
 // Clicked checkout documents and filed uploads add one member to the current
@@ -345,7 +297,7 @@ export async function addProjectDocumentRoot(name, path, format = null) {
     if (isDeepStrictEqual(documentRoots, project.documentRoots)) return project
     return updateProject(name, {
       documentRoots,
-    }, { expected: { documentRoots: project.documentRoots, mainFile: project.mainFile, format: project.format } })
+    }, { expected: { documentRoots: project.documentRoots } })
   })
 }
 

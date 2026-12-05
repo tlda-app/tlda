@@ -8,7 +8,6 @@ import { promisify } from 'node:util'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { publishedAppRedirects } from '../../shared/publication-redirects.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
-import { readProjectDocuments } from './root-manifests.mjs'
 import { decodeHtmlEntities, extractHtmlToc } from './html-toc-extractor.mjs'
 import { injectPublicationBridge } from './html-injector.mjs'
 import { injectFileAppSwitch } from './presentation-switch.mjs'
@@ -260,40 +259,6 @@ export async function assemblePreviewCopy({ outputDir, into, distDir, configDir,
   return patchStagedTreeForDestination({ staging: into, distDir, configDir, document, frontend })
 }
 
-/** Carry an assignment's existing identity-rendered solutions as one file copy. */
-export async function assembleAssignmentPreviewCopy({ outputDir, into, distDir, configDir, document, assignment }) {
-  const pages = JSON.parse(await readFile(join(outputDir, 'page-info.json'), 'utf8'))
-  const root = document?.record?.mainFile
-  // The HTML root's own manifest; output built before per-root manifests has
-  // only the project's, read as that root's.
-  const documents = readProjectDocuments(outputDir)
-  const manifest = (documents.find(entry => entry.root === root) || (documents.length === 1 ? documents[0] : null))?.manifest
-  if (!manifest) throw new Error(`Assignment ${assignment?.id ?? '(absent)'}: ${document?.name} has no built manifest for ${root}; built roots ${JSON.stringify(documents.map(entry => entry.root))}. Nothing was prepared.`)
-  if (!document?.name || document.record?.name !== document.name
-    || assignment?.solutionsDocKey !== document.name || assignment.bookPageFile !== root) {
-    throw new Error(`Assignment ${assignment?.id ?? '(absent)'} declares ${assignment?.solutionsDocKey}/${assignment?.bookPageFile}; `
-      + `the supplied project is ${document?.name} (${document?.record?.name}) with HTML root ${root}. Nothing was prepared.`)
-  }
-  if (manifest.source?.format !== 'html' || manifest.source.renderer !== 'identity' || manifest.source.root !== root
-    || document.record.sourceFormat !== 'html' || document.record.renderer !== 'identity'
-    || !Array.isArray(pages) || pages.length !== 1 || pages[0].file !== root
-    || manifest.pages?.length !== 1 || manifest.pages[0].file !== root) {
-    throw new Error(`Assignment ${assignment.id} requires its one-page HTML/identity artifact at ${root}; `
-      + `project format/renderer=${document.record.sourceFormat}/${document.record.renderer}, `
-      + `manifest source=${JSON.stringify(manifest.source)}, page-info files=${JSON.stringify(pages?.map?.(page => page.file))}, `
-      + `manifest files=${JSON.stringify(manifest.pages?.map?.(page => page.file))}. Nothing was prepared.`)
-  }
-  // The assignment supplies the variant; this project's actual HTML source
-  // supplies the source identity. No QMD render provenance is inferred.
-  const association = { variant: 'solutions', source: { type: 'project-source', format: 'html', file: root } }
-  const associatedPages = pages.map(page => ({ ...page, ...association }))
-  const result = await assemblePreviewCopy({ outputDir, into, distDir, configDir,
-    document: { name: document.name, record: { ...document.record, pageInfo: associatedPages } } })
-  await writeFile(join(into, 'page-info.json'), `${JSON.stringify(associatedPages, null, 2)}\n`)
-  writeDocumentManifest(into, { ...manifest, pages: manifest.pages.map(page => ({ ...page, ...association })) })
-  await writeFile(join(into, 'toc.json'), `${JSON.stringify(extractHtmlToc(into, associatedPages), null, 2)}\n`)
-  return { ...result, project: document.name, page: root }
-}
 
 /**
  * Fill in what a published deck entry needs to open as a deck.

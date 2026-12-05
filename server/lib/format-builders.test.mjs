@@ -37,8 +37,9 @@ test('the common finalizer owns manifest publication, project metadata, and relo
     })
 
     assert.equal(existsSync(join(root, 'notes', 'output', 'document-manifest.json')), true)
-    assert.deepEqual(updates[0].update.sourceFormat, 'md')
-    assert.deepEqual(updates[0].update.renderer, 'markdown')
+    // The source format and renderer are derived from the roots, not stored.
+    assert.equal(Object.hasOwn(updates[0].update, 'sourceFormat'), false)
+    assert.equal(Object.hasOwn(updates[0].update, 'renderer'), false)
     assert.deepEqual(updates[0].update.documentFormat, 'html')
     assert.equal(updates[0].update.pages, 1)
     assert.deepEqual(signals[0].slice(0, 2), ['doc-notes', 'signal:reload'])

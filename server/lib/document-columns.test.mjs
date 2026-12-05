@@ -24,7 +24,7 @@ function seedSource(name, files) {
 test('a markdown project serves its main file lazily with no build artifact on disk', async () => {
   const srcDir = seedSource('md-probe', { 'README.md': '# Title\n\nBody.\n' })
   const columns = await listLazyMarkdownColumns('md-probe', {
-    project: { format: 'markdown', mainFile: 'README.md' },
+    project: { documentRoots: [{ path: 'README.md', format: 'markdown' }] },
     srcDir,
   })
   assert.deepEqual(columns.map(c => c.file), ['index.html'])
@@ -33,7 +33,7 @@ test('a markdown project serves its main file lazily with no build artifact on d
 test('a main file that does not exist is not lazily served', async () => {
   const srcDir = seedSource('md-missing', {})
   const columns = await listLazyMarkdownColumns('md-missing', {
-    project: { format: 'markdown', mainFile: 'README.md' },
+    project: { documentRoots: [{ path: 'README.md', format: 'markdown' }] },
     srcDir,
   })
   assert.deepEqual(columns, [])

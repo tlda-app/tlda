@@ -115,7 +115,7 @@ import { documentProjectFilter, documentResultFilter, resultKindFilter, SEARCH_R
 const MODEL_PREFILTER_MAX_AGENTS = 50
 import { daemonHelloDecision } from '../shared/daemon-identity.mjs'
 import { resolveServerIsolation } from '../shared/server-identity.mjs'
-import { declareMainFileRoots, initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, liveProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore, resolveProjectName, renameProjectFiles, serializeProjectStoreOperation } from './lib/project-store.mjs'
+import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, liveProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore, resolveProjectName, renameProjectFiles, serializeProjectStoreOperation } from './lib/project-store.mjs'
 import { createFormerNameRoutes } from './lib/former-name-routes.mjs'
 import { createProjectRenameOperation } from './lib/project-rename-operation.mjs'
 import { installCourseSitePostRoutes } from './routes/course-site-post.mjs'
@@ -513,10 +513,6 @@ const classroomStore = new ClassroomStore()
 
 // Initialize stores
 await traceStartupPhase('init-project-store', () => initProjectStore(PROJECTS_DIR))
-// Records from before every document was a declared root (project-store
-// declareMainFileRoots): their main file becomes one, once, before any daemon
-// reads roots from this server.
-await traceStartupPhase('declare-main-file-roots', () => declareMainFileRoots())
 // The source-Part reverse index is the inverse of every parts manifest.
 for (const { name } of await listProjects()) {
   try { sourcePartsIndex.load(name, (await readProjectPartsManifest(name)).parts) }
@@ -14107,7 +14103,6 @@ async function generateManifest() {
           documents[name] = {
             name: displayTitle,
             pages: project.pages || 0,
-            format: owningFormat(project) || 'svg',
             ...(durableStatus.status !== 'success' && { buildStatus: durableStatus.status }),
             ...(project.session && { session: project.session, sessionAt: project.sessionAt }),
             ...(project.createdAt && { createdAt: project.createdAt }),

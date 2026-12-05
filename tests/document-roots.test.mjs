@@ -18,11 +18,8 @@ test('document roots carry their own format and preserve mixed projects', () => 
   )
 })
 
-test('legacy project metadata still exposes its primary document root', () => {
-  assert.deepEqual(
-    normalizeDocumentRoots(null, { mainFile: 'README.md', format: 'markdown' }),
-    [{ path: 'README.md', format: 'markdown' }],
-  )
+test('a main file alone declares no document: a project is its roots', () => {
+  assert.deepEqual(normalizeDocumentRoots(null, { mainFile: 'README.md', format: 'markdown' }), [])
 })
 
 test('declared TeX documents are build targets without an externaldocument edge', () => {

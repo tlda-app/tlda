@@ -16,7 +16,9 @@ async function fixture(format = 'html', documentRoots = null) {
   const destination = join(root, 'destination')
   mkdirSync(join(source, 'output'), { recursive: true })
   mkdirSync(destination, { recursive: true })
-  writeFileSync(join(source, 'project.json'), JSON.stringify({ name: 'course', title: 'Course', format, ...(documentRoots ? { documentRoots } : {}), pages: 1, sourceDir: '/private/machine', room: 'no' }))
+  // A project is its roots; a fixture that names only a format declares the root that format builds.
+  const roots = documentRoots || [{ path: format === 'qmd' ? 'index.qmd' : 'index.html', format }]
+  writeFileSync(join(source, 'project.json'), JSON.stringify({ name: 'course', title: 'Course', documentRoots: roots, pages: 1, sourceDir: '/private/machine', room: 'no' }))
   writeFileSync(join(source, 'output', 'index.html'), '<h1>Course</h1>')
   writeFileSync(join(source, 'build.log'), 'built')
   const lifecycle = createSourceLifecycleStore({ root: join(source, '.source-lifecycle'), project: 'course' })

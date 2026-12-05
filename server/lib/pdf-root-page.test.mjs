@@ -66,7 +66,8 @@ test('a PDF beside Markdown is a page of its own, and Markdown keeps the build',
 })
 
 test('a PDF-owned build reads its PDF from the declared roots when the main file is not one', () => {
-  assert.equal(pdfDocumentPath({ mainFile: 'paper.pdf', documentRoots: [] }), 'paper.pdf')
+  assert.equal(pdfDocumentPath({ documentRoots: [{ path: 'paper.pdf', format: 'pdf' }] }), 'paper.pdf')
+  assert.equal(pdfDocumentPath({ mainFile: 'paper.pdf', documentRoots: [] }), null, 'a main file is not a root')
   assert.equal(pdfDocumentPath({ mainFile: 'notes.lean', documentRoots: [{ path: 'notes.lean', format: 'lean' }, { path: 'scans/paper.pdf', format: 'pdf' }] }), 'scans/paper.pdf')
   assert.equal(pdfDocumentPath({ mainFile: 'index.md', documentRoots: [{ path: 'index.md', format: 'markdown' }] }), null)
 })

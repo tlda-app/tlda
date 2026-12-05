@@ -2212,7 +2212,7 @@ export async function emitDocArrived(name) {
     if (updated && durableStatus.status === 'success') {
       _reporter.emitGlobalEvent('doc-arrived', {
         name, title: updated.title || name,
-        format: owningFormat(updated), pages: updated.pages || 0,
+        pages: updated.pages || 0,
       })
     }
   } catch {}

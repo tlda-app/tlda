@@ -265,7 +265,7 @@ phase('build fixed point', async () => {
 phase('document manifest', async () => {
   manifest = await fetch(`${base}/docs/manifest.json`).then(response => response.json())
   assert.deepEqual(manifest.documents[project], {
-    name: 'Git-visible paper', pages: 1, format: 'markdown',
+    name: 'Git-visible paper', pages: 1,
     createdAt: projectView.createdAt, lastBuild: projectView.lastBuild, autoSync: true,
   })
 })

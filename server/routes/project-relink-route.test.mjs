@@ -8,12 +8,11 @@ import { join } from 'node:path'
 import projectRoutes from './projects.mjs'
 import { closeProjectStore, initProjectStore } from '../lib/project-store.mjs'
 
-// The stored main file, format and document roots are written when a project is
-// created, and `tlda project link` on an existing project used to leave them
-// alone: the server kept building the file the project was first linked with.
-// These assert that a relink rewrites them and that a plain create still refuses
-// a name that is taken.
-test('a relink rewrites the stored main file, format and roots; a plain create of a taken name is refused', async () => {
+// A project's document roots are written when it is created, and `tlda project
+// link` on an existing project used to leave them alone: the server kept
+// building the file the project was first linked with. These assert that a
+// relink rewrites them and that a plain create still refuses a name that is taken.
+test('a relink rewrites the roots; a plain create of a taken name is refused', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-project-relink-route-'))
   const app = express()
   app.use(express.json())
@@ -46,14 +45,14 @@ test('a relink rewrites the stored main file, format and roots; a plain create o
 
     // Without `relink`, the taken name is refused and nothing changes.
     assert.equal((await post(relinkBody)).status, 409)
-    assert.equal((await read()).mainFile, 'scratchpad/topics-doc.md')
+    assert.deepEqual((await read()).documentRoots.map(root => root.path), ['scratchpad/topics-doc.md'])
 
     // A relink that drops a root without the caller's base is refused, and
     // nothing changes: the caller has to say which declaration it replaces.
     const unbased = await post({ ...relinkBody, relink: true })
     assert.equal(unbased.status, 409)
     assert.match((await unbased.json()).error, /relink refused; it would remove document roots \["scratchpad\/topics-doc\.md"\]/)
-    assert.equal((await read()).mainFile, 'scratchpad/topics-doc.md')
+    assert.deepEqual((await read()).documentRoots.map(root => root.path), ['scratchpad/topics-doc.md'])
 
     // With `relink` and the declaration it replaces, the stored record follows
     // the document just linked, and a fresh read returns it.
@@ -64,8 +63,9 @@ test('a relink rewrites the stored main file, format and roots; a plain create o
     // The root the relink took out is named in the response.
     assert.deepEqual(relinkedBody.removedRoots, ['scratchpad/topics-doc.md'])
     const after = await read()
-    assert.equal(after.mainFile, 'supplemental/final-project-topics.qmd')
-    assert.equal(after.format, 'qmd')
+    assert.deepEqual(after.documentRoots, [{ path: 'supplemental/final-project-topics.qmd', format: 'qmd' }])
+    assert.equal(after.mainFile, undefined, 'a project has no main file')
+    assert.equal(after.format, undefined, 'a project has no format of its own')
     assert.deepEqual(after.documentRoots, [{ path: 'supplemental/final-project-topics.qmd', format: 'qmd' }])
     assert.equal(after.title, 'Topics')
     // The build routes by the axes, so they must now say Quarto, not markdown.
@@ -102,7 +102,8 @@ test('roots alone create and relink a project; a body format is the named root\'
 
     const created = await post({ name: 'notes', documentRoots: [{ path: 'a.md', format: 'markdown' }, { path: 'b.md', format: 'markdown' }] })
     assert.equal(created.status, 201)
-    assert.equal((await read()).format, 'markdown', 'not the svg default')
+    assert.equal((await read()).documentFormat, 'html', 'its axes follow its Markdown roots')
+    assert.equal((await read()).format, undefined, 'a project has no format of its own')
     assert.equal((await read()).mainFile, undefined, 'no main file is invented')
 
     // A relink to a deck beside the notes: the deck owns the build.
@@ -110,7 +111,7 @@ test('roots alone create and relink a project; a body format is the named root\'
     const relinked = await post({ name: 'notes', relink: true, expectedDocumentRoots: before,
       documentRoots: [{ path: 'a.md', format: 'markdown' }, { path: 'b.md', format: 'markdown' }, { path: 'talk.qmd', format: 'qmd' }] })
     assert.equal(relinked.status, 200)
-    assert.equal((await read()).format, 'qmd')
+    assert.equal((await read()).renderer, 'quarto', 'the deck owns the build')
 
     // `--format qmd` on a .md names that root's format: a note rendered by Quarto.
     const formatted = await post({ name: 'notes', relink: true, expectedDocumentRoots: (await read()).documentRoots,

@@ -34,9 +34,6 @@ export function normalizeDocumentRoots(documentRoots, { mainFile = null, mainFor
     result.push({ path: normalizedPath, format: rootFormat })
     seen.add(normalizedPath)
   }
-  if (result.length === 0 && typeof mainFile === 'string' && mainFile.trim()) {
-    return normalizeDocumentRoots([{ path: mainFile, format: mainFormat }], { existing })
-  }
   return result
 }
 
@@ -55,7 +52,7 @@ export function normalizeDocumentRoots(documentRoots, { mainFile = null, mainFor
  */
 
 export function buildFormatOf(project) {
-  const formats = new Set(normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null }).map(root => root.format))
+  const formats = new Set(normalizeDocumentRoots(project?.documentRoots).map(root => root.format))
   return BUILD_OWNER_ORDER.find(format => formats.has(format)) ?? null
 }
 
@@ -68,7 +65,7 @@ export function buildFormatOf(project) {
 export function rootsOutsideBuild(project) {
   const owner = buildFormatOf(project)
   const built = new Set([owner, 'svg', 'markdown', 'lean', 'pdf'])
-  return normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null })
+  return normalizeDocumentRoots(project?.documentRoots)
     .filter(root => !built.has(root.format))
 }
 
@@ -78,7 +75,7 @@ export function rootsOutsideBuild(project) {
  * from, now that a project has no main file. Null when there is none.
  */
 export function firstDeclaredRoot(project, format = null) {
-  const roots = normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null })
+  const roots = normalizeDocumentRoots(project?.documentRoots)
   return (format ? roots.find(root => root.format === format) : roots[0])?.path ?? null
 }
 
@@ -92,7 +89,7 @@ export function firstDeclaredRoot(project, format = null) {
 export function defaultTexTarget(project) {
   const target = (Array.isArray(project?.targets) ? project.targets : []).find(t => t?.texBase && t?.mainFile)
   if (target) return { texBase: target.texBase, mainFile: target.mainFile }
-  const root = normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null })
+  const root = normalizeDocumentRoots(project?.documentRoots)
     .find(candidate => candidate.format === 'svg' && /\.tex$/i.test(candidate.path))
   return root ? { texBase: path.basename(root.path, path.extname(root.path)), mainFile: root.path } : null
 }
@@ -114,9 +111,8 @@ export function quartoDocumentRootPaths(paths, project = {}) {
     .map(root => [clean(root.path), root.format]))
   return paths.filter(path => {
     const normalized = clean(path)
-    const format = formats.get(normalized)
-      || (normalized === clean(project.mainFile || '') ? project.format : null)
-      || formatForDocumentPath(normalized) || project.format
+    // The root's declared format, else its file's.
+    const format = formats.get(normalized) || formatForDocumentPath(normalized)
     return format === 'qmd'
   })
 }

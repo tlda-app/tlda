@@ -175,7 +175,7 @@ test('the static published page stays a direct page and offers its App route', a
     projectsDir => {
       const output = seedProject(projectsDir, PROJECT, staticPageInfo)
       writeFileSync(join(projectsDir, PROJECT, 'project.json'), JSON.stringify({
-        name: PROJECT, title: PROJECT, mainFile: 'index.qmd', format: 'qmd', pages: 1, buildStatus: 'success',
+        name: PROJECT, title: PROJECT, documentRoots: [{ path: 'index.qmd', format: 'qmd' }], pages: 1, buildStatus: 'success',
       }))
       const page = join(output, staticPageInfo[0].file)
       mkdirSync(join(page, '..'), { recursive: true })
@@ -203,7 +203,7 @@ test('the serve-time App switch keeps the classroom marker', async () => {
     projectsDir => {
       const output = seedProject(projectsDir, PROJECT, staticPageInfo)
       writeFileSync(join(projectsDir, PROJECT, 'project.json'), JSON.stringify({
-        name: PROJECT, title: PROJECT, mainFile: 'index.qmd', format: 'qmd', pages: 1, buildStatus: 'success',
+        name: PROJECT, title: PROJECT, documentRoots: [{ path: 'index.qmd', format: 'qmd' }], pages: 1, buildStatus: 'success',
       }))
       const page = join(output, staticPageInfo[0].file)
       mkdirSync(join(page, '..'), { recursive: true })

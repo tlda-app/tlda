@@ -29,7 +29,6 @@ interface DocArrivedEvent {
   type: 'doc-arrived'
   name: string
   title: string
-  format: string
   pages: number
   timestamp: number
 }

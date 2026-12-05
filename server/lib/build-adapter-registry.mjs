@@ -61,7 +61,7 @@ export function buildAdapterFor(project) {
     const roots = JSON.stringify(project?.documentRoots ?? null)
     throw new Error(format
       ? `No build adapter registered for document root format ${format}`
-      : `Project ${project?.name ?? '(unnamed)'} declares no document root to build (documentRoots ${roots}, mainFile ${JSON.stringify(project?.mainFile ?? null)})`)
+      : `Project ${project?.name ?? '(unnamed)'} declares no document root to build (documentRoots ${roots})`)
   }
   return adapter
 }

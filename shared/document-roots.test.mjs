@@ -71,9 +71,8 @@ test('new root types do not inherit a project format, while explicit root format
     { path: 'deck.qmd', format: 'qmd' },
     { path: 'notes.md', format: 'markdown' },
   ])
-  assert.deepEqual(normalizeDocumentRoots([], { mainFile: 'notes.md', format: 'qmd' }), [
-    { path: 'notes.md', format: 'markdown' },
-  ])
+  // A main file is not a root by itself: an empty declaration declares nothing.
+  assert.deepEqual(normalizeDocumentRoots([], { mainFile: 'notes.md', format: 'qmd' }), [])
   assert.deepEqual(normalizeDocumentRoots([{ path: 'notes.md', format: 'qmd' }], {
     existing: [{ path: 'notes.md', format: 'markdown' }],
   }), [{ path: 'notes.md', format: 'qmd' }])

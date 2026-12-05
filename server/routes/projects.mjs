@@ -577,8 +577,6 @@ router.post('/', requireOperatorWrite, async (req, res) => {
           mainFormat: format || null,
           existing: current.documentRoots,
         })
-        const ownerFormat = buildFormatOf({ documentRoots: nextRoots })
-        const relinkedFormat = ownerFormat && ownerFormat !== current.format ? ownerFormat : undefined
         const kept = new Set(nextRoots.map(root => root.path))
         const removedRoots = (current.documentRoots || [])
           .map(root => typeof root === 'string' ? root : root?.path)
@@ -588,16 +586,11 @@ router.post('/', requireOperatorWrite, async (req, res) => {
           throw new Error(`${name}: relink refused; it would remove document roots ${JSON.stringify(removedRoots)} without a matching current declaration. Received base ${JSON.stringify(expectedDocumentRoots) ?? 'none'}; current documentRoots ${JSON.stringify(current.documentRoots)}. Project metadata was preserved.`)
         }
         const project = await updateProject(name, {
-          ...(mainFile ? { mainFile } : {}),
-          ...(relinkedFormat ? { format: relinkedFormat } : {}),
-          // The source format, renderer and document format on the record are
-          // what the build routes by, and they outrank `format` when present. A
-          // project first linked as markdown keeps building as markdown after a
-          // relink to a .qmd unless they are cleared so they derive from the new
-          // format again; the next build writes them back.
-          ...(relinkedFormat ? { sourceFormat: null, renderer: null, documentFormat: null, renderedFormat: null } : {}),
           documentRoots: nextRoots,
-        }, { expected: { documentRoots: current.documentRoots, mainFile: current.mainFile, format: current.format } })
+          // The last build's facts about what its pages are belong to the
+          // format that built them; roots now owned by another start without them.
+          ...(buildFormatOf({ documentRoots: nextRoots }) === owningFormat(current) ? {} : { documentFormat: null, renderedFormat: null }),
+        }, { expected: { documentRoots: current.documentRoots } })
         // Explicit relinking still replaces the selection, including removals.
         return { project, removedRoots }
       })
@@ -1536,7 +1529,7 @@ router.patch('/:name/directory', requireOperatorWrite, async (req, res) => {
 })
 
 function bookProjectIdentity(project) {
-  return Object.fromEntries(['archived', 'completedBook', 'mainFile', 'documentRoots']
+  return Object.fromEntries(['archived', 'completedBook', 'documentRoots']
     .map(field => [field, project[field]]))
 }
 
@@ -3531,8 +3524,8 @@ router.post('/:name/copy-submission', requireOperatorWrite, async (req, res) => 
       token: configuredReadToken(),
       replaceFiles: async (files) => {
         if (!await readProject(req.params.name)) {
-          const mainFile = files.map(file => file.path).find(path => /\.qmd$/i.test(path)) || 'submission.qmd'
-          createProject({ name: req.params.name, title: req.params.name, mainFile, format: 'qmd' })
+          const submission = files.map(file => file.path).find(path => /\.qmd$/i.test(path)) || 'submission.qmd'
+          createProject({ name: req.params.name, title: req.params.name, documentRoots: [{ path: submission, format: 'qmd' }] })
         }
         await replaceSourceFilesAsync(req.params.name, files)
       },

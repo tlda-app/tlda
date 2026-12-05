@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { ownerFormatOfRoots } from '../../shared/root-formats.mjs'
 import { execFile } from 'node:child_process'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
 import { cp, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -13,10 +14,15 @@ import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
 
 const execFileAsync = promisify(execFile)
 const METADATA_KEYS = new Set([
-  'name', 'title', 'mainFile', 'format', 'documentRoots', 'pages',
+  'name', 'title', 'documentRoots', 'pages',
   'createdAt', 'updatedAt', 'lastBuild', 'lastBuildSuccess', 'buildStatus',
   'renderedFormat', 'targets', 'view',
 ])
+// What a promoted project is: the format its roots' build is owned by. An
+// artifact from an environment that still sent a project format carries it
+// instead of roots that say so.
+const promotedFormat = metadata => (Array.isArray(metadata?.documentRoots) && metadata.documentRoots.length
+  ? ownerFormatOfRoots(metadata) : metadata?.format) ?? null
 const ARTIFACT_KEYS = new Set(['version', 'sourceEnvironment', 'name', 'revision', 'tree', 'metadata', 'lifecycle', 'output', 'buildLog', 'bundle', 'sha256'])
 const STREAM_MAGIC = Buffer.from('TLDA-PROMOTION-2\n')
 const MAX_HEADER_BYTES = 1024 * 1024
@@ -297,7 +303,7 @@ export async function importProjectPromotion({ artifact, sourceEnvironment, name
       if (importedHead !== revision) throw new Error('promotion bundle head mismatch')
       const tree = (await execFileAsync('git', [`--git-dir=${join(pending, '.source-lifecycle', 'git')}`, 'rev-parse', `${revision}^{tree}`], { encoding: 'utf8' })).stdout.trim()
       if (tree !== artifact.tree) throw new Error('promotion revision tree mismatch')
-      if (artifact.metadata.format === 'qmd') {
+      if (promotedFormat(artifact.metadata) === 'qmd') {
         const imported = createSourceGitStore({ gitDir: join(pending, '.source-lifecycle', 'git') })
         const files = await imported.readManifest(revision)
         await materializeAcceptedRevision({
@@ -575,7 +581,7 @@ export async function importProjectPromotionStream({ stream, sourceEnvironment, 
       if (importedHead !== revision) throw new Error('promotion bundle head mismatch')
       const tree = (await execFileAsync('git', [`--git-dir=${join(pending, '.source-lifecycle', 'git')}`, 'rev-parse', `${revision}^{tree}`], { encoding: 'utf8' })).stdout.trim()
       if (tree !== header.tree) throw new Error('promotion revision tree mismatch')
-      if (header.metadata.format === 'qmd') {
+      if (promotedFormat(header.metadata) === 'qmd') {
         const imported = createSourceGitStore({ gitDir: join(pending, '.source-lifecycle', 'git') })
         const files = await imported.readManifest(revision)
         await materializeAcceptedRevision({ revision: { id: revision, files }, lifecycle: { readRevisionFiles: (_id, paths) => imported.readRevisionFiles(revision, paths) }, destination: join(pending, 'source') })

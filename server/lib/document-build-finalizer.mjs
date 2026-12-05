@@ -7,8 +7,6 @@ export async function finalizeDocumentBuild(name, result, reporter) {
   const manifest = writeDocumentManifest(outputDir(name), result.manifest)
   const builtAt = new Date().toISOString()
   await reporter.updateProject(name, {
-    sourceFormat: manifest.source.format,
-    renderer: manifest.source.renderer,
     documentFormat: manifest.document.format,
     // Only the quarto adapter returns this, and only for decks: which of
     // quarto's two outputs the build produced. Absent everywhere else, and a

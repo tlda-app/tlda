@@ -158,7 +158,7 @@ test('ordinary current TeX adapter emits reader metadata only on its owned targe
   git('add', '.'); git('commit', '-qm', 'accepted source')
   const revision = git('rev-parse', 'HEAD'), input = 'c'.repeat(40)
   writeFileSync(join(sourceDir(name), 'checks/main/full-input-only.lean'), author)
-  await buildDocument({ name, mainFile: 'main.tex', format: 'svg' }, {
+  await buildDocument({ name, documentRoots: [{ path: 'main.tex', format: 'svg' }] }, {
     name, sourceRevision: revision, readingInput: input, readAcceptedReadings: paths => acceptedReadingFiles(sourceDir(name), revision, paths),
     reporter: getBuildReporter(),
   })

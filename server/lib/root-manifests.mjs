@@ -77,7 +77,7 @@ const UNBUILT_REASON = {
  * document's output, `{ width, height }`.
  */
 export function rootManifests(project, manifest, { otherTexTargets = [], paperSize } = {}) {
-  const declared = normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null })
+  const declared = normalizeDocumentRoots(project?.documentRoots)
   const roots = new Set(declared.map(root => root.path))
   // The roots of the format whose adapter ran -- from the roots, not from the
   // manifest's source labels, which still come from the record's format.
