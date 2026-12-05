@@ -14,7 +14,9 @@ export async function finalizeDocumentBuild(name, result, reporter) {
     // quarto's two outputs the build produced. Absent everywhere else, and a
     // chapter build must not clear a stored value it did not produce.
     ...(result.renderedFormat ? { renderedFormat: result.renderedFormat } : {}),
-    buildStatus: result.buildStatus || 'success',
+    // A failed adapter result still publishes what serves, but is never recorded
+    // as a success, even before the worker fails the row.
+    buildStatus: result.ok === false ? 'error' : (result.buildStatus || 'success'),
     pages: manifest.pages.length,
     pageFiles: manifest.pages.map(page => page.file),
     lastBuild: builtAt,
