@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -79,4 +79,47 @@ test('a stop signal ends the whole render, removes the stand-ins and exits 128+s
   const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
   for (let i = 0; i < 40 && pids.some(alive); i++) await new Promise(resolve => setTimeout(resolve, 50))
   assert.deepEqual(pids.filter(alive), [], 'the render and its grandchild have ended')
+})
+
+// A stopped render also leaves knitr's `<item>.rmarkdown` beside the item.
+// It is removed when the stopped run made it, and only then.
+async function renderStoppedWhileWriting(dir, plan) {
+  // Like knitr: write the intermediate, then keep rendering until stopped.
+  const script = "require('node:fs').writeFileSync('index.rmarkdown', 'knitr intermediate'); console.log('rendering'); setInterval(() => {}, 1000)"
+  const child = spawn(process.execPath, [WRAPPER, dir, plan, 'index.qmd', '--', process.execPath, '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let stderr = ''
+  child.stderr.on('data', chunk => { stderr += chunk })
+  await new Promise((resolve, reject) => {
+    child.stdout.on('data', chunk => { if (String(chunk).includes('rendering')) resolve() })
+    child.on('exit', () => reject(new Error(`wrapper exited before the render started: ${stderr}`)))
+  })
+  child.kill('SIGTERM')
+  const status = await new Promise(resolve => child.on('exit', code => resolve(code)))
+  return { status, stderr }
+}
+
+test('a stopped render removes the knitr intermediate its own run created', async t => {
+  const { dir, plan } = book(t)
+  const { status, stderr } = await renderStoppedWhileWriting(dir, plan)
+  assert.equal(status, 143)
+  assert.ok(!existsSync(join(dir, 'index.rmarkdown')), 'the intermediate the run made is removed')
+  assert.match(stderr, /removed the stopped run's .*index\.rmarkdown/)
+})
+
+test('a knitr intermediate that was already there, or that git tracks, is left alone', async t => {
+  const existing = book(t)
+  writeFileSync(join(existing.dir, 'index.rmarkdown'), 'there before the run')
+  assert.equal((await renderStoppedWhileWriting(existing.dir, existing.plan)).status, 143)
+  assert.ok(existsSync(join(existing.dir, 'index.rmarkdown')), 'a file present before the run is kept')
+
+  const trackedBook = book(t)
+  const git = (...args) => spawnSync('git', ['-C', trackedBook.dir, ...args], { encoding: 'utf8', env: {
+    ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } })
+  git('init', '-q')
+  writeFileSync(join(trackedBook.dir, 'index.rmarkdown'), 'committed')
+  git('add', 'index.rmarkdown')
+  git('commit', '-q', '-m', 'track it')
+  rmSync(join(trackedBook.dir, 'index.rmarkdown'))
+  assert.equal((await renderStoppedWhileWriting(trackedBook.dir, trackedBook.plan)).status, 143)
+  assert.equal(readFileSync(join(trackedBook.dir, 'index.rmarkdown'), 'utf8'), 'knitr intermediate', 'a tracked path is kept')
 })

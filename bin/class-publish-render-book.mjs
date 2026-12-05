@@ -4,8 +4,8 @@
 // absent member gets the app's render-only stand-in (its title, first heading
 // and release mark, read from its live source) for the length of the render.
 // Usage: node class-publish-render-book.mjs <render-copy> <plan.json> <root> -- <command...>
-import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { bookRenderMetadata, withBookRenderMetadata } from '../server/lib/book-render-metadata.mjs'
 import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
@@ -50,6 +50,22 @@ for (const name of Object.keys(STOP_SIGNALS)) {
     }
   })
 }
+// knitr writes `<item>.rmarkdown` beside the item while it runs and removes it
+// when the render finishes, so a stopped render leaves it behind. It is the
+// stopped run's to remove only when that run made it: absent when the run
+// began, and not a file the checkout tracks.
+const intermediate = join(dir, root.replace(/\.qmd$/i, '.rmarkdown'))
+const intermediateExisted = existsSync(intermediate)
+function tracked(path) {
+  const result = spawnSync('git', ['-C', dir, 'ls-files', '--error-unmatch', '--', path], { stdio: 'ignore' })
+  return result.status === 0
+}
+function removeStoppedIntermediate() {
+  if (intermediate === join(dir, root) || intermediateExisted || !existsSync(intermediate)) return false
+  if (tracked(intermediate)) return false
+  rmSync(intermediate)
+  return true
+}
 const started = new Date()
 try {
   await withBookRenderMetadata(dir, [root], inputs, () => new Promise((resolve, reject) => {
@@ -72,7 +88,9 @@ try {
 } catch (error) {
   console.error(`class-publish-render-book: ${error?.message || error}`)
   if (stoppedBy) {
-    console.error(`class-publish-render-book: stopped by ${stoppedBy}; ${inputs.length} book stand-in(s) removed from ${dir}`)
+    const removedIntermediate = removeStoppedIntermediate()
+    console.error(`class-publish-render-book: stopped by ${stoppedBy}; ${inputs.length} book stand-in(s) removed from ${dir}`
+      + (removedIntermediate ? `; removed the stopped run's ${intermediate}` : ''))
     process.exit(128 + STOP_SIGNALS[stoppedBy])
   }
   process.exit(1)
