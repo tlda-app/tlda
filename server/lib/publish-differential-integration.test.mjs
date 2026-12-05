@@ -121,7 +121,7 @@ test('the publisher path has durable differential and no-deploy counterfactuals'
       TLDA_STATIC_DIR: staticDir,
     })
     await initProjectStore(projectRoot)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name, { context: { referencedRoots: ['main.md'] } })
     const git = await lifecycle.gitRepository()
     const dispatcher = publisherTransport({ publishAttempts: 0, successfulPublishes: 0 })

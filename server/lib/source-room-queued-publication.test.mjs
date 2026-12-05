@@ -23,7 +23,7 @@ test('queued ordinary room snapshots publish in order while competing and explic
   let daemon, manager
   try {
     await initProjectStore(store)
-    createProject({ name, mainFile: 'doc.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'doc.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const repository = await lifecycle.gitRepository()
     const remote = join(store, name, '.source-lifecycle', 'git')

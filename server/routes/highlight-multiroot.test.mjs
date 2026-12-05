@@ -13,7 +13,7 @@ test('an appendix file selects the appendix target with its page offset', async 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   await initProjectStore(join(root, 'projects'))
   t.after(() => closeProjectStore())
-  await createProject({ name: 'two-root', mainFile: 'manuscript.tex', format: 'svg' })
+  await createProject({ name: 'two-root', documentRoots: [{ path: 'manuscript.tex', format: 'svg' }] })
   const project = await updateProject('two-root', {
     pages: 8,
     targets: [

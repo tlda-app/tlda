@@ -27,7 +27,7 @@ async function serve() {
     templateVersion: 'handout-rev',
     solutionsDocKey: 'hw1-solutions',
   })
-  createProject({ name: 'hw1-solutions', title: 'HW1 solutions', mainFile: 'homework.qmd', format: 'html' })
+  createProject({ name: 'hw1-solutions', title: 'HW1 solutions', documentRoots: [{ path: 'homework.qmd', format: 'html' }] })
   await writeSourceFileAsync('hw1-solutions', 'homework.qmd', 'solution source')
   fs.writeFileSync(path.join(outputDir('hw1-solutions'), 'page.html'), '<p>solution page</p>')
 

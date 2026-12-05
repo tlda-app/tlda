@@ -20,7 +20,7 @@ async function scenario(run) {
   const notices = []
   try {
     await initProjectStore(join(root, 'projects'))
-    createProject({ name, mainFile: 'main.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'main.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name, { context: { referencedRoots: ['main.qmd'] } })
     const source = await lifecycle.gitRepository()
     const base = await source.acceptRevision({ project: name, files: [{ path: 'main.qmd', content: 'retained text' }], message: 'base' })

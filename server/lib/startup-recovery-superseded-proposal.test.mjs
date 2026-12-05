@@ -45,7 +45,7 @@ test('a never-queued proposal the accepted head descends from is not re-admitted
     rmSync(root, { recursive: true, force: true })
   })
   await initProjectStore(root)
-  createProject({ name: 'paper', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'paper', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const { gitDir } = await (await sourceLifecycleStore('paper')).gitRepository()
 
   const tree = git(gitDir, 'mktree', '--missing')

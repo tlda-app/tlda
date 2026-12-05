@@ -17,7 +17,7 @@ test('Download resolves a linked Markdown column only to its unique served proje
   await initProjectStore(projects)
   let server
   try {
-    createProject({ name: 'notes', format: 'markdown', mainFile: 'index.md' })
+    createProject({ name: 'notes', documentRoots: [{ path: 'index.md', format: 'markdown' }] })
     const files = [
       { path: 'index.md', content: '[Note](included.markdown)\n\n[Other](same.markdown)\n' },
       { path: 'included.markdown', content: '\uFEFF# Note\r\n\r\nπ.  \r\nfin' },

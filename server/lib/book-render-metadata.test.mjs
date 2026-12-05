@@ -27,11 +27,11 @@ test('metadata and collection use the 28-member named build tree, not the 24-mem
   const baseRoots = ['index.qmd', ...Array.from({ length: 23 }, (_, i) => `chapters/existing-${i}.qmd`)]
   const linkedRoots = Array.from({ length: 4 }, (_, i) => `decks/linked-${i}.qmd`)
   const config = roots => stringifyYaml({ project: { type: 'book' }, book: { title: 'Native book', chapters: roots } })
-  createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'index', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const bindings = { index: { project: 'index' } }
   for (const [i, path] of linkedRoots.entries()) {
     const name = `linked-${i}`
-    createProject({ name, mainFile: path, format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: path, format: 'qmd' }] })
     bindings[name] = { project: name }
     const store = await sourceLifecycleStore(name)
     const revision = await (await store.gitRepository()).acceptRevision({ project: name,
@@ -69,7 +69,7 @@ test('a missing or malformed named config tree refuses rather than reading an ol
   const dir = mkdtempSync(join(tmpdir(), 'book-config-missing-tree-'))
   await initProjectStore(dir)
   t.after(async () => { await closeProjectStore(); rmSync(dir, { recursive: true, force: true }) })
-  createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'index', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const git = await (await sourceLifecycleStore('index')).gitRepository()
   const files = [{ path: '_quarto.yml', content: 'book:\n  chapters: [index.qmd]\n' }]
   const missing = await git.acceptRevision({ project: 'index', files, message: buildTreeMessageBody('0'.repeat(40)) })
@@ -91,7 +91,7 @@ test('unreadable commit metadata refuses even when the proposal config remains r
     await closeProjectStore()
     rmSync(dir, { recursive: true, force: true })
   })
-  createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'index', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const store = await sourceLifecycleStore('index')
   const git = await store.gitRepository()
   const config = 'book:\n  chapters: [index.qmd]\n'
@@ -174,11 +174,11 @@ test('the immutable source resolver requires manifest membership, absence, exact
     else process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = previousBinding
     rmSync(dir, { recursive: true, force: true })
   })
-  createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
-  createProject({ name: 'member', mainFile: 'chapters/member.qmd', format: 'qmd' })
-  createProject({ name: 'mismatch', mainFile: 'wrong.qmd', format: 'qmd' })
-  createProject({ name: 'unavailable', mainFile: 'chapters/unavailable.qmd', format: 'qmd' })
-  createProject({ name: 'untitled', mainFile: 'chapters/untitled.qmd', format: 'qmd' })
+  createProject({ name: 'index', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
+  createProject({ name: 'member', documentRoots: [{ path: 'chapters/member.qmd', format: 'qmd' }] })
+  createProject({ name: 'mismatch', documentRoots: [{ path: 'wrong.qmd', format: 'qmd' }] })
+  createProject({ name: 'unavailable', documentRoots: [{ path: 'chapters/unavailable.qmd', format: 'qmd' }] })
+  createProject({ name: 'untitled', documentRoots: [{ path: 'chapters/untitled.qmd', format: 'qmd' }] })
   const bind = names => writeFileSync(bindingPath, JSON.stringify({ bindings: Object.fromEntries(names.map(name => [name, { project: name }])) }))
   bind(['index', 'member', 'mismatch', 'unavailable', 'untitled'])
   const store = await sourceLifecycleStore('index')
@@ -235,7 +235,7 @@ test('the immutable source resolver requires manifest membership, absence, exact
   await assert.rejects(readLinkedBookRenderMetadata('index', carrier, ['chapters/member.qmd'], { primary: 'other-book' }), /no readable, root-matching.*no-project/)
   // A secondary carrier declaring the same manifest path is not the primary
   // book, so it cannot read the completed item through the primary's membership.
-  createProject({ name: 'secondary', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'secondary', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const secondaryStore = await sourceLifecycleStore('secondary')
   const secondaryGit = await secondaryStore.gitRepository()
   const secondaryTree = await secondaryGit.acceptRevision({ project: 'secondary', files, message: 'build inputs' })

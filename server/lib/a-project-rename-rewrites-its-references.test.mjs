@@ -112,7 +112,7 @@ test('project_files rows move through the project-files worker', async t => {
   const dir = join(root(t), 'projects')
   await initProjectStore(dir)
   t.after(() => closeProjectStore())
-  createProject({ name: 'deck-a', title: 'Deck', mainFile: 'main.md' })
+  createProject({ name: 'deck-a', title: 'Deck', documentRoots: ['main.md'] })
   // The worker's own database, beside the projects directory.
   const db = new Database(join(dir, '..', 'data', 'project-files.sqlite'))
   t.after(() => db.close())

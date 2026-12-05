@@ -26,7 +26,7 @@ async function retriedProject(t) {
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'paper', mainFile: 'main.tex' })
+  createProject({ name: 'paper', documentRoots: ['main.tex'] })
   await queue.admitBuild('paper', { revision: 'r1', daemonId: 'd1' })
   const old = workers[0]
   await old.onExit(1, null, 'old failure')

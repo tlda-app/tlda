@@ -10,7 +10,7 @@ test('batched declaration reads preserve candidate order, absence, empty roots a
   const root = await mkdtemp(join(tmpdir(), 'tlda-live-roots-read-'))
   await initProjectStore(root)
   try {
-    createProject({ name: 'deck', mainFile: 'deck.qmd', format: 'qmd' })
+    createProject({ name: 'deck', documentRoots: [{ path: 'deck.qmd', format: 'qmd' }] })
     const git = await (await sourceLifecycleStore('deck')).gitRepository()
     for (const [configs, expected] of [
       [{}, null],

@@ -26,7 +26,7 @@ test('a new failure without a LaTeX log cannot report a previous attempt\'s TeX 
   const root = mkdtempSync(join(tmpdir(), 'tlda-early-diagnostics-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'paper', mainFile: 'main.tex' })
+  createProject({ name: 'paper', documentRoots: ['main.tex'] })
   const live = projectDir('paper')
   writeFileSync(join(live, 'latex.log'), '! Old failure\nl.3 old\n')
   assert.match((await extractBuildErrors('paper')).errors[0].message, /Old failure/)
@@ -50,7 +50,7 @@ for (const obstruction of ['directory', 'permissions']) {
     }
     const root = mkdtempSync(join(tmpdir(), 'tlda-stale-log-removal-'))
     await initProjectStore(root)
-    createProject({ name: 'paper', mainFile: 'main.tex' })
+    createProject({ name: 'paper', documentRoots: ['main.tex'] })
     const live = projectDir('paper')
     t.after(async () => {
       chmodSync(live, 0o755)
@@ -91,7 +91,7 @@ test('a failed build hands over its diagnostics and none of its artifacts', asyn
     rmSync(root, { recursive: true, force: true })
     rmSync(instanceRoot, { recursive: true, force: true })
   })
-  createProject({ name, mainFile: 'main.tex' })
+  createProject({ name, documentRoots: ['main.tex'] })
 
   // The last GOOD render, already published. A failed build must not touch it.
   const live = projectDir(name)
@@ -124,7 +124,7 @@ test('a good build afterwards clears the failed build errors and keeps its own r
     rmSync(root, { recursive: true, force: true })
     rmSync(instanceRoot, { recursive: true, force: true })
   })
-  createProject({ name, mainFile: 'main.tex' })
+  createProject({ name, documentRoots: ['main.tex'] })
   const live = projectDir(name)
   mkdirSync(join(live, 'output'), { recursive: true })
   writeFileSync(join(live, 'output', 'artifact.txt'), 'good artifact')

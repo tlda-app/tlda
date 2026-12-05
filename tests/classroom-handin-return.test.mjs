@@ -81,7 +81,7 @@ test('retained project-backed common-layer work keeps gradebook, return, and exp
     })
     // A retained record predates file intake. Preserve this legacy regression
     // coverage without recreating the removed upload-to-project/build path.
-    createProject({ name: 'submission-hw1-ada', title: 'Retained work', mainFile: 'homework.qmd', format: 'qmd' })
+    createProject({ name: 'submission-hw1-ada', title: 'Retained work', documentRoots: [{ path: 'homework.qmd', format: 'qmd' }] })
     await writeSourceFileAsync('submission-hw1-ada', 'homework.qmd', qmd)
     await writeSourceFileAsync('submission-hw1-ada', 'retained.dat', Buffer.from(retained))
     const submission = store.submit({ assignmentId: 'hw1', studentId: 'ada', contentRef: 'submission-hw1-ada', answerIds: ['ans-exr-one'] })

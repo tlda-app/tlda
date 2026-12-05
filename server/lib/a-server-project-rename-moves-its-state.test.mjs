@@ -30,8 +30,8 @@ async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-server-rename-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'deck-a', title: 'Deck', mainFile: 'main.md' })
-  createProject({ name: 'other', title: 'Other', mainFile: 'main.md' })
+  createProject({ name: 'deck-a', title: 'Deck', documentRoots: ['main.md'] })
+  createProject({ name: 'other', title: 'Other', documentRoots: ['main.md'] })
   const dir = join(root, 'deck-a')
   const gitDir = (await (await sourceLifecycleStore('deck-a')).gitRepository()).gitDir
   const blob = execFileSync('git', ['--git-dir', gitDir, 'hash-object', '-w', '--stdin'], { input: '# deck\n', encoding: 'utf8' }).trim()

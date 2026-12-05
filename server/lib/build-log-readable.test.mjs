@@ -29,7 +29,7 @@ test('a failed non-LaTeX build reports its reason instead of reporting no log', 
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'deck', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'deck', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
 
   // The counterfactual first: no log of either kind is still an absent log.
   assert.deepEqual(await extractBuildErrors('deck'), { errors: [], warnings: [], logMissing: true })
@@ -53,7 +53,7 @@ test('latex.log still wins where there is one', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-log-latex-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'paper', mainFile: 'main.tex' })
+  createProject({ name: 'paper', documentRoots: ['main.tex'] })
   writeFileSync(join(root, 'paper', 'latex.log'), '! Undefined control sequence.\nl.5 \\undefinedcommand\n')
   writeFileSync(join(root, 'paper', 'build.log'), '[build] should not be read for a LaTeX project\n')
 
@@ -67,7 +67,7 @@ test('a failure with no build instance still leaves its reason in the live proje
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-log-no-instance-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'deck', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'deck', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
 
   // instanceProject null: the shape of every failure that happens before
   // materializeBuildInstance returns. Gated on the instance, this wrote nothing.
@@ -84,7 +84,7 @@ test('an instance log is carried out and retains the outer worker failure', asyn
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-log-instance-wins-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'deck', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'deck', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
 
   const instance = join(root, 'private-instance', 'deck')
   mkdirSync(instance, { recursive: true })

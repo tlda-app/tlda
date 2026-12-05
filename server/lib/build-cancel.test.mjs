@@ -58,7 +58,7 @@ test('terminal cancellation emits one attributed cancelled card and resolves sta
   const cards = []
   let worker
   await initProjectStore(root)
-  await createProject({ name: 'paper', mainFile: 'index.qmd', format: 'qmd' })
+  await createProject({ name: 'paper', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const lifecycle = await sourceLifecycleStore('paper')
   const git = await lifecycle.gitRepository()
   const revision = await git.acceptRevision({

@@ -23,7 +23,7 @@ const { listLazyMarkdownColumns } = await import('../server/lib/document-columns
 const { createSourcePartsIndex, sourcePartsIndex } = await import('../server/lib/source-parts-index.mjs')
 
 async function seed(name, files) {
-  createProject({ name, title: name, mainFile: 'main.md', format: 'markdown' })
+  createProject({ name, title: name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   const git = await (await sourceLifecycleStore(name)).gitRepository()
   const parent = await git.head(name)
   const revision = await git.acceptRevision({ project: name, parent, files: Object.entries(files).map(([path, content]) => ({ path, content })), message: 'seed' })

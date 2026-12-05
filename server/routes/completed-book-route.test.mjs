@@ -47,8 +47,8 @@ test('completed-book completion and Edit revalidate their starting state after t
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}/api/projects`
 
-  store.createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
-  store.createProject({ name: 'member', mainFile: 'chapters/member.qmd', format: 'qmd' })
+  store.createProject({ name: 'index', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
+  store.createProject({ name: 'member', documentRoots: [{ path: 'chapters/member.qmd', format: 'qmd' }] })
   const bookStore = await store.sourceLifecycleStore('index')
   const bookGit = await bookStore.gitRepository()
   let bookSeq = 0

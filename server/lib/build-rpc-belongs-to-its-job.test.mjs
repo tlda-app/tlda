@@ -81,8 +81,8 @@ async function fixture(t) {
     rmSync(root, { recursive: true, force: true })
     rmSync(instances, { recursive: true, force: true })
   })
-  createProject({ name: 'paper', mainFile: 'main.md', format: 'markdown' })
-  createProject({ name: 'other', mainFile: 'main.md', format: 'markdown' })
+  createProject({ name: 'paper', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
+  createProject({ name: 'other', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
 
   const lifecycle = await sourceLifecycleStore('paper', { context: { referencedRoots: ['main.md'] } })
   const git = await lifecycle.gitRepository()

@@ -22,7 +22,7 @@ await initProjectStore(projectsDir)
 const { default: projectsRouter } = await import('../server/routes/projects.mjs')
 
 const PROJECT = 'clicked-branch-probe'
-createProject({ name: PROJECT, title: 'clicked branch probe', mainFile: 'main.md', format: 'markdown' })
+createProject({ name: PROJECT, title: 'clicked branch probe', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
 mkdirSync(join(projectsDir, PROJECT, 'source'), { recursive: true })
 writeFileSync(join(projectsDir, PROJECT, 'source', 'main.md'), '# Main\n')
 
@@ -281,7 +281,7 @@ test('filed chat ranges open beside compiled documents', { concurrency: 2 }, asy
     const { liveMarkdownColumnForPage } = await import('../server/lib/historical-markdown.mjs')
     const name = `filed-range-${format}`
     const originalRoots = [{ path: mainFile, format }]
-    createProject({ name, mainFile, format, documentRoots: originalRoots })
+    createProject({ name, documentRoots: originalRoots })
     writeFileSync(join(projectsDir, name, 'source', mainFile), source)
     const { app, calls } = stubApp()
     const content = '# Chat range\n\nThe selected conversation belongs in this project.\n'
@@ -327,7 +327,7 @@ test('accepted branch markdown (such as a voice recording transcript) files into
     const { liveMarkdownColumnForPage } = await import('../server/lib/historical-markdown.mjs')
     const name = `filed-transcript-${format}`
     const originalRoots = [{ path: mainFile, format }]
-    createProject({ name, mainFile, format, documentRoots: originalRoots })
+    createProject({ name, documentRoots: originalRoots })
     writeFileSync(join(projectsDir, name, 'source', mainFile), source)
     const { app, calls } = stubApp()
     const content = '# Transcript\n\nVoice recording saved into the project.\n'
@@ -373,7 +373,7 @@ test('a project-relative file already in the accepted source is declared as it s
   const { liveMarkdownColumnForPage } = await import('../server/lib/historical-markdown.mjs')
   const name = 'rehearsal-deck-probe'
   const originalRoots = [{ path: 'deck.qmd', format: 'qmd' }]
-  createProject({ name, mainFile: 'deck.qmd', format: 'qmd', documentRoots: originalRoots })
+  createProject({ name, documentRoots: originalRoots })
   writeFileSync(join(projectsDir, name, 'source', 'deck.qmd'), '# Deck\n')
   const { app, calls } = stubApp()
   const content = '# Rehearsal: Deck (deck-1)\n\n<details>\n<summary>Slide 1</summary>\n\nclean\n\n</details>\n'
@@ -410,7 +410,7 @@ for (const order of ['upload-first', 'checkout-first']) {
     const { createGitSyncManager } = await import('../daemon/git-sync-manager.mjs')
     const name = `clicked-${order}`
     const initialRoots = [{ path: 'main.qmd', format: 'qmd' }]
-    createProject({ name, mainFile: 'main.qmd', format: 'qmd', documentRoots: initialRoots })
+    createProject({ name, documentRoots: initialRoots })
     writeFileSync(join(projectsDir, name, 'source', 'main.qmd'), '# Main\n')
     const checkout = join(root, name)
     const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' })
@@ -492,7 +492,7 @@ for (const order of ['upload-first', 'checkout-first']) {
     }
 
     // Explicit relinking is still a replacement, unlike a clicked addition.
-    const relinked = await post('', { name, relink: true, mainFile: 'main.qmd', format: 'qmd', documentRoots: initialRoots, expectedDocumentRoots: roots })
+    const relinked = await post('', { name, relink: true, documentRoots: initialRoots, expectedDocumentRoots: roots })
     assert.deepEqual(relinked.documentRoots, initialRoots)
     assert.deepEqual(relinked.removedRoots.sort(), ['adopted.md', filed.projectPath].sort())
   })
@@ -506,7 +506,7 @@ test('path-only server relink retains a mixed declaration and infers new roots b
     { path: 'notes.md', format: 'markdown' },
     { path: 'quarto.md', format: 'qmd' },
   ]
-  createProject({ name, mainFile: 'deck.qmd', format: 'qmd', documentRoots: existing })
+  createProject({ name, documentRoots: existing })
   const { app } = stubApp()
   const server = await new Promise(resolve => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s))
@@ -514,7 +514,7 @@ test('path-only server relink retains a mixed declaration and infers new roots b
   t.after(() => { server.closeAllConnections(); server.close() })
   const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, relink: true, mainFile: 'deck.qmd', format: 'qmd',
+    body: JSON.stringify({ name, relink: true,
       documentRoots: ['deck.qmd', 'notes.md', 'quarto.md', 'new.markdown'], expectedDocumentRoots: existing }),
   })
   const body = await response.json()
@@ -526,17 +526,17 @@ test('path-only server relink retains a mixed declaration and infers new roots b
   // The generic physical writer obeys the same rule even without the route.
   const updated = await updateProject(name, { documentRoots: [...expected.map(root => root.path), 'paper.tex'] })
   assert.deepEqual(updated.documentRoots, [...expected, { path: 'paper.tex', format: 'svg' }])
-  const created = createProject({ name: 'mixed-root-create', mainFile: 'deck.qmd', format: 'qmd', documentRoots: ['deck.qmd', 'notes.md'] })
+  const created = createProject({ name: 'mixed-root-create', documentRoots: ['deck.qmd', 'notes.md'] })
   assert.deepEqual(created.documentRoots, existing.slice(0, 2))
 })
 
 for (const [label, options, expected] of [
-  ['omitted-roots', { mainFile: 'authored.md', format: 'qmd' }, [{ path: 'authored.md', format: 'qmd' }]],
-  ['path-only-roots', { mainFile: 'authored.md', format: 'qmd', documentRoots: ['notes.md', 'authored.md'] }, [{ path: 'notes.md', format: 'markdown' }, { path: 'authored.md', format: 'qmd' }]],
-  ['typed-primary', { mainFile: 'authored.md', format: 'qmd', documentRoots: [{ path: 'authored.md', format: 'markdown' }, 'notes.md'] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'notes.md', format: 'markdown' }]],
-  ['explicit-slides', { mainFile: 'deck.html', format: 'slides', documentRoots: ['deck.html', 'notes.md'] }, [{ path: 'deck.html', format: 'slides' }, { path: 'notes.md', format: 'markdown' }]],
-  ['inferred', { mainFile: 'authored.md', documentRoots: ['authored.md', 'deck.qmd'] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'deck.qmd', format: 'qmd' }]],
-  ['copied-typed-payload', { mainFile: 'authored.md', format: 'qmd', documentRoots: [{ path: 'authored.md', format: 'markdown' }, { path: 'README', format: 'html' }, { path: 'note.custom', format: 'qmd' }] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'README', format: 'html' }, { path: 'note.custom', format: 'qmd' }]],
+  ['omitted-roots', {}, []],
+  ['path-only-roots', { documentRoots: ['notes.md', 'authored.md'] }, [{ path: 'notes.md', format: 'markdown' }, { path: 'authored.md', format: 'markdown' }]],
+  ['typed-root', { documentRoots: [{ path: 'authored.md', format: 'qmd' }, 'notes.md'] }, [{ path: 'authored.md', format: 'qmd' }, { path: 'notes.md', format: 'markdown' }]],
+  ['explicit-slides', { documentRoots: [{ path: 'deck.html', format: 'slides' }, 'notes.md'] }, [{ path: 'deck.html', format: 'slides' }, { path: 'notes.md', format: 'markdown' }]],
+  ['inferred', { documentRoots: ['authored.md', 'deck.qmd'] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'deck.qmd', format: 'qmd' }]],
+  ['copied-typed-payload', { documentRoots: [{ path: 'authored.md', format: 'markdown' }, { path: 'README', format: 'html' }, { path: 'note.custom', format: 'qmd' }] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'README', format: 'html' }, { path: 'note.custom', format: 'qmd' }]],
 ]) {
   test(`server create format table: ${label}`, async t => {
     const { app } = stubApp()
@@ -553,11 +553,11 @@ for (const [label, options, expected] of [
   })
 }
 
-test('replacement project format is metadata, while explicit per-root formats override', async t => {
+test('a replacement keeps each root\'s declared format, while explicit per-root formats override', async t => {
   const { readProject } = await import('../server/lib/project-store.mjs')
   const name = 'replacement-format-scope'
   const existing = [{ path: 'authored.md', format: 'markdown' }, { path: 'notes.md', format: 'markdown' }]
-  createProject({ name, mainFile: 'authored.md', format: 'markdown', documentRoots: existing })
+  createProject({ name, documentRoots: existing })
   const { app } = stubApp()
   const server = await new Promise(resolve => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s))
@@ -566,7 +566,7 @@ test('replacement project format is metadata, while explicit per-root formats ov
   const post = async (documentRoots, expectedDocumentRoots, status = 200) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, relink: true, mainFile: 'authored.md', format: 'qmd', documentRoots, expectedDocumentRoots }),
+      body: JSON.stringify({ name, relink: true, documentRoots, expectedDocumentRoots }),
     })
     const body = await response.json()
     assert.equal(response.status, status, JSON.stringify(body))
@@ -590,7 +590,7 @@ test('add retains typed unknown roots and refuses new unknown or non-contained p
     { path: 'README', format: 'markdown' },
     { path: 'note.custom', format: 'qmd' },
   ]
-  createProject({ name, mainFile: 'main.tex', documentRoots: existing })
+  createProject({ name, documentRoots: existing })
   const { app } = stubApp()
   const server = await new Promise(resolve => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s))
@@ -632,7 +632,7 @@ test('empty declarations survive create, replacement and a no-argument relink pa
   const post = async (body, status) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, mainFile: 'main.tex', format: 'svg', ...body }),
+      body: JSON.stringify({ name, ...body }),
     })
     const result = await response.json()
     assert.equal(response.status, status, JSON.stringify(result))
@@ -648,7 +648,7 @@ test('empty declarations survive create, replacement and a no-argument relink pa
 test('add treats an invalid legacy format as prior state, not a new explicit choice', async t => {
   const { readProject } = await import('../server/lib/project-store.mjs')
   const name = 'legacy-root-add'
-  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   // A legacy record predates write-time validation. Seed that on-disk state,
   // then exercise the real additive endpoint and physical metadata writer.
   const file = join(projectsDir, name, 'project.json')

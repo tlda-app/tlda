@@ -36,7 +36,7 @@ async function course(t, { slidesProfile = true, decks = ['block3-plot', 'block3
     else process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = previous
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: COURSE, mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: COURSE, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   await accept(COURSE, [
     { path: '_quarto.yml', content: CONFIG },
     ...(slidesProfile ? [{ path: '_quarto-slides.yml', content: SLIDES }] : []),
@@ -44,7 +44,7 @@ async function course(t, { slidesProfile = true, decks = ['block3-plot', 'block3
   ])
   for (const name of decks) {
     const item = `decks/${name}.qmd`
-    createProject({ name, mainFile: item, format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: item, format: 'qmd' }] })
     await accept(name, [{ path: item, content: `---\ntitle: ${name}\nformat: revealjs\n---\n\n## A slide {#plot-slide}\n` }])
   }
   writeFileSync(registry, JSON.stringify({ bindings: Object.fromEntries([COURSE, ...decks].map(project => [project, { project }])) }))

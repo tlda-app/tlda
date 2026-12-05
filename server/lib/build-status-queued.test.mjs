@@ -22,8 +22,8 @@ test('a build behind another is queued, still reads building, and stops being qu
   const root = mkdtempSync(join(tmpdir(), 'tlda-queued-status-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'first', mainFile: 'index.qmd', format: 'qmd' })
-  createProject({ name: 'second', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'first', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
+  createProject({ name: 'second', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const workers = {}
   const dispatcher = createDispatcherWithOptions({
     start(job, handlers) { workers[job.name] = handlers; return { cancel() {} } },
@@ -54,8 +54,8 @@ test('retrying a failed revision reports building while waiting for an executor 
   const root = mkdtempSync(join(tmpdir(), 'tlda-retry-queued-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'paper', mainFile: 'main.tex' })
-  createProject({ name: 'occupant', mainFile: 'main.tex' })
+  createProject({ name: 'paper', documentRoots: ['main.tex'] })
+  createProject({ name: 'occupant', documentRoots: ['main.tex'] })
   const workers = {}
   const store = new BuildQueueStore(':memory:')
   t.after(() => store.close())

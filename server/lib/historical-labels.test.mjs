@@ -33,7 +33,7 @@ test('the history meta route gives each version the labels it compiled', { skip:
   const name = 'labels-example'
   await initProjectStore(dir)
   t.after(closeProjectStore)
-  createProject({ name, mainFile: 'main.tex', title: 'Labels test' })
+  createProject({ name, documentRoots: ['main.tex'], title: 'Labels test' })
   await updateProject(name, { targets: [{ mainFile: 'main.tex', texBase: 'main' }] })
   const repo = join(projectDir(name), 'shadow-repo')
   mkdirSync(repo, { recursive: true })

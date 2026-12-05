@@ -54,7 +54,7 @@ async function harness(t, name, mainFile) {
     queueStore.close()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name, mainFile })
+  createProject({ name, documentRoots: [mainFile] })
   const git = await (await sourceLifecycleStore(name)).gitRepository()
   // The emission is detached from the admission's acknowledgement; wait for
   // the count, bounded, then let any extra emission arrive before counting.

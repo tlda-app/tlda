@@ -67,7 +67,7 @@ async function buildHtmlProject(root, name, files, setup = null) {
   // createProject takes no axes -- it derives `format` from mainFile, and
   // documentAxes derives the three axes from that. Passing sourceFormat/renderer
   // here would be ignored, so the extension IS the declaration.
-  createProject({ name, mainFile: 'index.html' })
+  createProject({ name, documentRoots: ['index.html'] })
   const src = join(root, name, 'source')
   mkdirSync(src, { recursive: true })
   for (const [rel, body] of Object.entries(files)) writeFileSync(join(src, rel), body)

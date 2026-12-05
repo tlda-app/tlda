@@ -20,10 +20,10 @@ const CARRIERS = 12
 
 async function seed(projectsDir) {
   await initProjectStore(projectsDir)
-  for (const name of ['a', 'b']) createProject({ name, mainFile: `chapters/${name}.qmd`, format: 'qmd' })
+  for (const name of ['a', 'b']) createProject({ name, documentRoots: [{ path: `chapters/${name}.qmd`, format: 'qmd' }] })
   for (let i = 0; i < CARRIERS; i++) {
     const name = `carrier-${i}`
-    createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const revision = await git.acceptRevision({ project: name, files: [
@@ -32,7 +32,7 @@ async function seed(projectsDir) {
     ] })
     lifecycle.recordRevisionAdmission(name, revision, 1)
   }
-  createProject({ name: 'notes', mainFile: 'index.md', format: 'markdown' })
+  createProject({ name: 'notes', documentRoots: [{ path: 'index.md', format: 'markdown' }] })
   const lifecycle = await sourceLifecycleStore('notes')
   const git = await lifecycle.gitRepository()
   const source = '# Handoff\n\nA shared Markdown document.\n'

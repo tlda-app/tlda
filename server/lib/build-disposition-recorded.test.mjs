@@ -50,7 +50,7 @@ test('a worker that dies without recording leaves the project failed, with a rea
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'doc', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'doc', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   // The state build-runner leaves when it starts a build, which is where a
   // killed worker abandons the project.
   const { updateProject } = await import('./project-store.mjs')
@@ -87,7 +87,7 @@ test('a worker diagnostic survives onExit failed-disposition fallback', async t 
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'doc', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'doc', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const diagnostic = 'staging failed\nError: staging failed\n    at build-dispatch.mjs:213:13'
   const transport = {
     start(_job, { onMessage, onExit }) {
@@ -135,7 +135,7 @@ test('a superseded or cancelled build does not mark the project broken', async t
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'doc', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'doc', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
 
   const settled = []
   const queue = createBuildQueue({
@@ -163,7 +163,7 @@ test('a non-descendant proposal is refused at admission without starting, and th
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'doc', mainFile: 'main.md', format: 'markdown' })
+  createProject({ name: 'doc', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   const lifecycle = await sourceLifecycleStore('doc')
   const git = await lifecycle.gitRepository()
   const base = await git.acceptRevision({ project: 'doc', files: [{ path: 'main.md', content: 'base' }], message: 'base' })
@@ -196,7 +196,7 @@ test('a job that stops being a descendant while queued never starts', async t =>
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'doc', mainFile: 'main.md', format: 'markdown' })
+  createProject({ name: 'doc', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   const lifecycle = await sourceLifecycleStore('doc')
   const git = await lifecycle.gitRepository()
   const base = await git.acceptRevision({ project: 'doc', files: [{ path: 'main.md', content: 'base' }], message: 'base' })
@@ -250,7 +250,7 @@ function exitTransport(run) {
 
 async function settleFailedAttempt({ root, transport }) {
   await initProjectStore(root)
-  createProject({ name: 'doc', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'doc', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const dispatcher = createDispatcherWithOptions(transport, {
     store: new BuildQueueStore(':memory:'),
   })
@@ -306,7 +306,7 @@ test('a pre-worker failure replaces a stale prior log', async t => {
     rmSync(root, { recursive: true, force: true })
   })
   await initProjectStore(root)
-  createProject({ name: 'doc', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'doc', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   writeFileSync(join(root, 'doc', 'build.log'), '[build] older failure\nSTALE-MARKER-9c1e\n')
   const transport = exitTransport(({ onExit }) => onExit(1))
   const dispatcher = createDispatcherWithOptions(transport, {
@@ -343,7 +343,7 @@ test('an identical stale log with a failed publication is replaced, not kept', a
     rmSync(root, { recursive: true, force: true })
   })
   await initProjectStore(root)
-  createProject({ name: 'doc', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'doc', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   // Byte-identical to what this attempt's failure would write — text alone
   // cannot tell it from this attempt's publication, so only the missing
   // acknowledgment may authorize the replacement.

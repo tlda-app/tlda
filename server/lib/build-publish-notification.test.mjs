@@ -25,7 +25,7 @@ async function run({ notificationFails = false, output = true, refreshPreview } 
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const revision = await (await lifecycle.gitRepository()).acceptRevision({
       project: name,
@@ -139,7 +139,7 @@ async function runStaleLoser() {
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const older = await git.acceptRevision({

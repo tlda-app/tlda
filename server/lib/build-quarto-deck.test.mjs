@@ -359,7 +359,7 @@ test('the finalizer persists renderedFormat only when the build produced one', a
   const root = mkdtempSync(join(tmpdir(), 'tlda-quarto-deck-finalizer-'))
   try {
     await initProjectStore(root)
-    createProject({ name: 'doc', mainFile: 'decks/deck.qmd' })
+    createProject({ name: 'doc', documentRoots: ['decks/deck.qmd'] })
     const updates = []
     const reporter = {
       updateProject: async (name, update) => updates.push({ name, update }),

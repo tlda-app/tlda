@@ -42,7 +42,7 @@ for (const [format, mainFile] of [['svg', 'paper.tex'], ['pdf', 'paper.pdf'], ['
     let instance
     try {
       await initProjectStore(root)
-      createProject({ name, mainFile, format })
+      createProject({ name, documentRoots: [{ path: mainFile, format }] })
       const lifecycle = await sourceLifecycleStore(name)
       const git = await lifecycle.gitRepository()
       const revision = await acceptBuilt(git, {
@@ -89,7 +89,7 @@ test('committed qmd-only build version emits one truthful success build-card', a
   let second
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const base = await acceptBuilt(git, {
@@ -183,7 +183,7 @@ test('committed qmd build version emits terminal card despite enrichment failure
   let second
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const base = await acceptBuilt(git, {
@@ -276,7 +276,7 @@ test('qmd scope derivation falls back to declared book membership on empty manif
   const name = 'scopebook'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
     const store = await import('./project-store.mjs')
     const src = store.sourceDir(name)
     mkdirSync(join(src, 'lectures'), { recursive: true })
@@ -333,7 +333,7 @@ test('unchanged qmd build version emits no build-card', async t => {
   let second
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const base = await acceptBuilt(git, {

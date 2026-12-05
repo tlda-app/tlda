@@ -78,7 +78,7 @@ test('historical DVI and existing source route use the named input of that versi
   const dir = temporary(t), name = 'reading-example'
   await initProjectStore(dir)
   t.after(closeProjectStore)
-  createProject({ name, mainFile: 'main.tex', title: 'Reader test' })
+  createProject({ name, documentRoots: ['main.tex'], title: 'Reader test' })
   await updateProject(name, { targets: [{ mainFile: 'main.tex', texBase: 'main' }] })
   const repo = join(projectDir(name), 'shadow-repo')
   mkdirSync(repo, { recursive: true })
@@ -149,8 +149,8 @@ test('ordinary current TeX adapter emits reader metadata only on its owned targe
   const reporter = getBuildReporter()
   setBuildReporter(new Proxy({ updateProject }, { get: (target, prop) => target[prop] ?? (() => {}) }))
   t.after(() => setBuildReporter(reporter))
-  createProject({ name, mainFile: 'main.tex', title: 'Current reader test', format: 'svg',
-    documentRoots: [{ path: 'main.tex' }, { path: 'sibling.tex' }] })
+  createProject({ name, title: 'Current reader test',
+    documentRoots: [{ path: 'main.tex', format: 'svg' }, { path: 'sibling.tex' }] })
   writeSources(sourceDir(name))
   writeFileSync(join(sourceDir(name), 'sibling.tex'), paper.replace('eq:step', 'eq:sibling'))
   const git = (...args) => execFileSync('git', args, { cwd: sourceDir(name), encoding: 'utf8' }).trim()

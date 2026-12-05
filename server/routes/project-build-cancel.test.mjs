@@ -22,7 +22,7 @@ test('operator cancel route and actual CLI report queue records, no-op, and refu
   const { initProjectStore, createProject, closeProjectStore } = await import('../lib/project-store.mjs')
   const { initAuth } = await import('../lib/auth.mjs')
   await initProjectStore(join(root, 'projects'))
-  await createProject({ name: 'paper', mainFile: 'index.qmd', format: 'qmd' })
+  await createProject({ name: 'paper', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   initAuth({ tokenGating: false })
   const queue = initBuildDispatcher()
   const app = express()

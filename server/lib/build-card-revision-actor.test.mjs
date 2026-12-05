@@ -26,7 +26,7 @@ test("a failed build's card names the saver from the revision it built", async t
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'paper', mainFile: 'main.tex' })
+  createProject({ name: 'paper', documentRoots: ['main.tex'] })
   const git = await (await sourceLifecycleStore('paper')).gitRepository()
   const revision = await git.acceptRevision({
     project: 'paper', files: [{ path: 'main.tex', content: '\\undefined' }],

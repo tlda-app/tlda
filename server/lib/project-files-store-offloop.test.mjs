@@ -128,7 +128,7 @@ test('createProject preserves files written before project metadata exists', asy
     mkdirSync(recordings, { recursive: true })
     writeFileSync(join(recordings, 'lecture.json'), '{"id":"lecture"}\n')
 
-    createProject({ name: 'course', title: 'Course', mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name: 'course', title: 'Course', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
 
     assert.deepEqual((await readProject('course')).documentRoots, [{ path: 'index.qmd', format: 'qmd' }])
     assert.equal(readFileSync(join(recordings, 'lecture.json'), 'utf8'), '{"id":"lecture"}\n')

@@ -77,7 +77,7 @@ test('remote reader uses the named origin and export credential and rejects ever
 
 test('authenticated issued endpoint returns verified immutable bytes and refuses missing or wrong credentials', async t => {
   await initProjectStore(join(root, 'projects'))
-  await createProject({ name: tuple.templateDocKey, format: 'qmd', mainFile: 'homework/master.qmd' })
+  await createProject({ name: tuple.templateDocKey, documentRoots: [{ path: 'homework/master.qmd', format: 'qmd' }] })
   const lifecycle = await sourceLifecycleStore(tuple.templateDocKey)
   const git = await lifecycle.gitRepository()
   const archive = Buffer.from(zipSync({ [tuple.templateFile]: content }))

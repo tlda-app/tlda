@@ -15,7 +15,7 @@ test('pickers derive grouping from bindings, filter mint targets, and preserve r
   const server = createServer(app)
   try {
     await initProjectStore(root)
-    for (const name of ['course', 'chapter', 'outside']) createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    for (const name of ['course', 'chapter', 'outside']) createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     let canReadParent = true
     app.locals.classroomStore = {
       documentAccess: name => ({ submission: name === 'course', allowed: name !== 'course' || canReadParent }),

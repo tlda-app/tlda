@@ -2,7 +2,7 @@
  * Project metadata storage.
  *
  * Projects live in server/projects/{name}/:
- *   project.json  — metadata (name, title, mainFile, pages, buildStatus, ...)
+ *   project.json  — metadata (name, title, documentRoots, pages, buildStatus, ...)
  *   source/       — uploaded tex/bib/sty/cls files
  *   output/       — build output (SVGs, lookup.json, macros.json, proof-info.json)
  *   build.log     — last build log
@@ -222,14 +222,11 @@ export async function readQuartoConfigAtRevision(project, revision) {
   return null
 }
 
-// No default for mainFile. A caller that does not name one does not know one,
-// and stamping `main.tex` on it invents a fact: `project link --format slides`
-// created every deck with a declared TeX main it has never had, which is how
-// both imagined-randomization projects got a mainFile that does not exist.
-// Undeclared is a state the build tolerates; declared-and-absent is an error.
-// Readers that need a LaTeX name still fall back to `main.tex` at read time.
-
-export function createProject({ name, title, mainFile, format = null, documentRoots = null }) {
+// A project is its declared document roots, each with its own format. There is
+// no default root: a caller that names none does not know one, and an invented
+// one is a fact the build would then trust. Undeclared is a state the build
+// tolerates; declared-and-absent is an error.
+export function createProject({ name, title, documentRoots = null }) {
   const dir = join(projectsDir, name)
   if (projectStoreReservations.has(name) || existsSync(join(dir, 'project.json'))) {
     throw new Error(`Project "${name}" already exists`)
@@ -237,19 +234,10 @@ export function createProject({ name, title, mainFile, format = null, documentRo
   const holder = formerNameHolder(name)
   if (holder) throw new Error(`Project name "${name}" is reserved: it is a former name of project "${holder}", and its links lead there`)
 
-  // `mainFile` names a root: the one root when a caller declares none (the dev
-  // bot's probes, and in-process callers), else the root `format` applies to.
-  const roots = Array.isArray(documentRoots) ? documentRoots
-    : typeof mainFile === 'string' && mainFile.trim() ? [mainFile] : []
-  const declaredRoots = normalizeDocumentRoots(roots, {
-    mainFile: Array.isArray(documentRoots) && documentRoots.length === 0 ? null : mainFile,
-    mainFormat: format,
-  })
+  const declaredRoots = normalizeDocumentRoots(Array.isArray(documentRoots) ? documentRoots : [])
   mkdirSync(join(dir, 'source'), { recursive: true })
   mkdirSync(join(dir, 'output'), { recursive: true })
 
-  // A project is its declared roots: `mainFile` and `format` only name a root
-  // and its format, as above.
   const project = {
     name,
     title: title || name,

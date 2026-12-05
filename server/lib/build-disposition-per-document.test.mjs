@@ -61,7 +61,7 @@ async function setupProject(t, tag) {
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'book', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'book', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   return { root }
 }
 

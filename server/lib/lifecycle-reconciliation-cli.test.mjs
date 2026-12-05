@@ -54,8 +54,8 @@ test('the real CLI plans, refuses an unrecorded apply, then restores and reports
   const root = mkdtempSync(join(tmpdir(), 'tlda-reconcile-cli-'))
   const evidenceDir = mkdtempSync(join(tmpdir(), 'tlda-reconcile-cli-evidence-'))
   await initProjectStore(root)
-  createProject({ name: 'paper', mainFile: 'index.qmd', format: 'qmd' })
-  createProject({ name: 'deck', mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name: 'paper', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
+  createProject({ name: 'deck', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
 
   // The queue store at the path the server's own dispatcher opens, so the route
   // and this test are looking at one set of rows rather than two.

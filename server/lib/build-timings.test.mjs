@@ -305,7 +305,7 @@ test('finalizeBuildVersion, buildCardMetadata, and convertChatEvent carry metada
   let third = null
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const base = await git.acceptRevision({
@@ -415,7 +415,7 @@ test('end-to-end dispatcher + forked worker + GET /api/projects/:name/build/stat
   const store = new BuildQueueStore(':memory:')
   await initProjectStore(root)
   initSyncRooms(root)
-  createProject({ name: 'paper', mainFile: 'main.md', format: 'markdown' })
+  createProject({ name: 'paper', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
 
   const cards = []
   let releaseGate = null

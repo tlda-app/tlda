@@ -58,7 +58,7 @@ function harness(t, prefix) {
     worker: () => worker,
     async start() {
       await initProjectStore(root)
-      createProject({ name: 'paper', mainFile: 'index.qmd', format: 'qmd' })
+      createProject({ name: 'paper', documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
       return createDispatcherWithOptions({
         start(_job, handlers) { worker = handlers; return { cancel() {} } },
       }, { store: queueStore })

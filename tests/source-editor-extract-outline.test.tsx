@@ -36,7 +36,7 @@ test('a selection in the source editor extracts exactly that passage to an outli
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  assert.equal((await fetch(`${base}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'paper', mainFile: 'main.tex', format: 'svg' }) })).status, 201)
+  assert.equal((await fetch(`${base}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'paper', documentRoots: [{ path: 'main.tex', format: 'svg' }] }) })).status, 201)
   const git = await (await sourceLifecycleStore('paper')).gitRepository()
   await git.advanceHead('paper', await git.acceptRevision({ project: 'paper', files: Object.entries(STRUCTURED_PAPER).map(([path, content]) => ({ path, content })) }), null)
   for (const [path, content] of Object.entries(STRUCTURED_PAPER)) {

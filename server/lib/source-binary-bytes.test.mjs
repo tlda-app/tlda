@@ -122,7 +122,7 @@ test('GET /:name/source/:file?revision= serves accepted revisions from sourceLif
     rmSync(dir, { recursive: true, force: true })
   })
 
-  createProject({ name: 'classroom-workflow-check', mainFile: 'decks/conditioning-nov12.qmd', format: 'slides' })
+  createProject({ name: 'classroom-workflow-check', documentRoots: [{ path: 'decks/conditioning-nov12.qmd', format: 'slides' }] })
   const lifecycle = await sourceLifecycleStore('classroom-workflow-check')
   const gitStore = await lifecycle.gitRepository()
   const acceptedRev = await gitStore.acceptRevision({

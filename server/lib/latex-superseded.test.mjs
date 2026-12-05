@@ -18,7 +18,7 @@ test('a discarded LaTeX build reaches the boundary as superseded', { timeout: 12
   try {
     await initProjectStore(join(root, 'projects'))
     initSyncRooms(join(root, 'projects'))
-    createProject({ name: 'paper', mainFile: 'main.tex', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
+    createProject({ name: 'paper', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
     mkdirSync(sourceDir('paper'), { recursive: true })
     writeFileSync(join(sourceDir('paper'), 'main.tex'), '\\documentclass{article}\\begin{document}Paper.\\end{document}\n')
     mkdirSync(outputDir('paper'), { recursive: true })

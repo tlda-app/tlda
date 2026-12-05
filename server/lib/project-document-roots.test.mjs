@@ -23,7 +23,7 @@ import { closeProjectStore, createProject, initProjectStore, projectDocumentRoot
 async function project(name, files, documentRoots = ['main.tex']) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-docroots-'))
   await initProjectStore(root)
-  createProject({ name, title: name, mainFile: documentRoots[0], format: 'svg', documentRoots })
+  createProject({ name, title: name, documentRoots })
   for (const [file, content] of Object.entries(files)) {
     const path = join(sourceDir(name), file)
     mkdirSync(join(path, '..'), { recursive: true })

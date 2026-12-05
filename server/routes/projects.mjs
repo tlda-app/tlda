@@ -543,16 +543,25 @@ function isDevbotHealthProbe(body) {
 // Create project
 router.post('/', requireOperatorWrite, async (req, res) => {
   try {
-    const { name, title, mainFile, format, documentRoots, expectedDocumentRoots, relink, restore } = req.body
+    const { name, title, documentRoots, expectedDocumentRoots, relink, restore } = req.body
     if (!name) return res.status(400).json({ error: 'name is required' })
+    // A project is its document roots, each carrying its format. A sender still
+    // naming a main file or a project format would otherwise get a project with
+    // no document, and no word of why.
+    const retired = ['mainFile', 'format'].filter(key => Object.hasOwn(req.body, key))
+    if (retired.length) {
+      return res.status(400).json({
+        error: `${name}: a project is its document roots; send documentRoots [{ path, format }]. This request also sent ${retired.map(key => `${key} ${JSON.stringify(req.body[key])}`).join(' and ')}, which no longer name a root or a format (documentRoots ${JSON.stringify(documentRoots ?? null)}). Nothing was created or changed.`,
+      })
+    }
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
       return res.status(400).json({ error: 'name must be lowercase alphanumeric with hyphens' })
     }
     // `tlda project link` names an existing project and a different document,
-    // and the stored main file, format and roots are written only here, at
-    // creation. Without this a relink to another file left the server building
-    // the one it was first linked with. Only a caller that says it is relinking
-    // gets this; a plain create of a taken name is still refused.
+    // and the roots are written only here, at creation. Without this a relink
+    // to another file left the server building the one it was first linked
+    // with. Only a caller that says it is relinking gets this; a plain create
+    // of a taken name is still refused.
     const existing = await readProject(name)
     if (existing && relink !== true && restore !== true) return res.status(409).json({ error: `Project ${name} already exists` })
     if (restore === true) {
@@ -570,13 +579,7 @@ router.post('/', requireOperatorWrite, async (req, res) => {
       const { project, removedRoots } = await serializeProjectStoreOperation(name, async () => {
         const current = await readProject(name)
         if (!current) throw new Error(`Project ${name} disappeared while relinking`)
-        // A body format is the named root's own format, as at creation; the
-        // record's format is the one its roots' build is owned by.
-        const nextRoots = normalizeDocumentRoots(documentRoots, {
-          mainFile: Array.isArray(documentRoots) && documentRoots.length === 0 ? null : mainFile,
-          mainFormat: format || null,
-          existing: current.documentRoots,
-        })
+        const nextRoots = normalizeDocumentRoots(documentRoots, { existing: current.documentRoots })
         const kept = new Set(nextRoots.map(root => root.path))
         const removedRoots = (current.documentRoots || [])
           .map(root => typeof root === 'string' ? root : root?.path)
@@ -598,7 +601,7 @@ router.post('/', requireOperatorWrite, async (req, res) => {
       return res.status(200).json({ ...project, relinked: true, removedRoots })
     }
     const devbotProbe = isDevbotHealthProbe(req.body)
-    const created = createProject({ name, title, mainFile, format, documentRoots })
+    const created = createProject({ name, title, documentRoots })
     const project = devbotProbe ? await updateProject(created.name, { archived: true }) : created
     await (await sourceLifecycleStore(project.name)).gitRepository()
     emitGlobalEvent('project-changed', { name: project.name })

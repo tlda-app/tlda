@@ -31,7 +31,7 @@ test('TeX draft passes between CLI and stdio MCP, commits exact bytes, and rejec
     assert.ok(response.ok, JSON.stringify(body))
     return body
   }
-  await post(url + '/api/projects', { name: 'paper', mainFile: 'main.tex', format: 'svg' })
+  await post(url + '/api/projects', { name: 'paper', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
   const source = process.env.OUTLINE_TEST_PAPER ? await readFile(process.env.OUTLINE_TEST_PAPER, 'utf8') : CHOSEN_DEPTH_PAPER['main.tex']
   const title = process.env.OUTLINE_TEST_SECTION || 'Bias'
   const first = await post(api + '/source-room/files', { files: [{ path: 'main.tex', content: source }], expectedRevision: null })

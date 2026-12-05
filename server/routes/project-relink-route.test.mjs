@@ -32,14 +32,14 @@ test('a relink rewrites the roots; a plain create of a taken name is refused', a
     const { updateProject } = await import('../lib/project-store.mjs')
 
     const created = await post({
-      name: 'topics', title: 'Topics', mainFile: 'scratchpad/topics-doc.md', format: 'markdown',
+      name: 'topics', title: 'Topics',
       documentRoots: [{ path: 'scratchpad/topics-doc.md', format: 'markdown' }],
     })
     assert.equal(created.status, 201)
     await updateProject('topics', { sourceFormat: 'md', renderer: 'markdown', documentFormat: 'html' })
 
     const relinkBody = {
-      name: 'topics', title: 'Topics', mainFile: 'supplemental/final-project-topics.qmd', format: 'qmd',
+      name: 'topics', title: 'Topics',
       documentRoots: [{ path: 'supplemental/final-project-topics.qmd', format: 'qmd' }],
     }
 
@@ -86,7 +86,7 @@ test('a relink rewrites the roots; a plain create of a taken name is refused', a
 // A project is its document roots. A create or relink that sends only roots
 // records the format their build is owned by; a body format is the named
 // root's own format, not the record's.
-test('roots alone create and relink a project; a body format is the named root\'s', async () => {
+test('roots alone create and relink a project; a main file or project format is refused', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-project-roots-route-'))
   const app = express()
   app.use(express.json())
@@ -113,12 +113,24 @@ test('roots alone create and relink a project; a body format is the named root\'
     assert.equal(relinked.status, 200)
     assert.equal((await read()).renderer, 'quarto', 'the deck owns the build')
 
-    // `--format qmd` on a .md names that root's format: a note rendered by Quarto.
+    // A root's own format is how a .md is rendered by Quarto; the others keep theirs.
     const formatted = await post({ name: 'notes', relink: true, expectedDocumentRoots: (await read()).documentRoots,
-      mainFile: 'a.md', format: 'qmd', documentRoots: ['a.md', 'b.md', 'talk.qmd'] })
+      documentRoots: [{ path: 'a.md', format: 'qmd' }, 'b.md', 'talk.qmd'] })
     assert.equal(formatted.status, 200)
     const roots = (await read()).documentRoots
     assert.deepEqual(roots.map(r => [r.path, r.format]), [['a.md', 'qmd'], ['b.md', 'markdown'], ['talk.qmd', 'qmd']])
+
+    // A sender still naming a main file and a project format is refused with what
+    // it sent, and nothing is created: it would otherwise get a project with no document.
+    const stale = await post({ name: 'stale', mainFile: 'main.tex', format: 'svg' })
+    assert.equal(stale.status, 400)
+    assert.match((await stale.json()).error, /mainFile "main\.tex" and format "svg".*documentRoots null.*Nothing was created/)
+    assert.equal((await fetch(`${base}/stale`)).status, 404)
+    // Nor is a relink changed by one.
+    const staleRelink = await post({ name: 'notes', relink: true, expectedDocumentRoots: (await read()).documentRoots,
+      mainFile: 'b.md', documentRoots: ['b.md'] })
+    assert.equal(staleRelink.status, 400)
+    assert.deepEqual((await read()).documentRoots.map(r => r.path), ['a.md', 'b.md', 'talk.qmd'])
   } finally {
     await new Promise(resolve => server.close(resolve))
     await closeProjectStore()

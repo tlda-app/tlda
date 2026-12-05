@@ -32,7 +32,7 @@ function harness(t, prefix) {
     worker: name => workers[name],
     async start(projects = ['paper']) {
       await initProjectStore(root)
-      for (const name of projects) createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+      for (const name of projects) createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
       return createDispatcherWithOptions({
         start(job, handlers) { workers[job.name] = handlers; return { cancel() {} } },
       }, { store: queueStore, maxConcurrency: 1 })

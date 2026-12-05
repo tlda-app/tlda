@@ -22,7 +22,7 @@ test('private build error extraction cannot read the stale live project log or s
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'paper', mainFile: 'main.tex' })
+  createProject({ name: 'paper', documentRoots: ['main.tex'] })
   writeFileSync(join(root, 'paper', 'latex.log'), '! Stale live error.\nl.1 live\n')
   writeFileSync(join(root, 'paper', 'source', 'main.tex'), 'live source\n')
 
@@ -44,7 +44,7 @@ test('an absent log is reported as absent, not as a clean build', async t => {
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'paper', mainFile: 'main.tex' })
+  createProject({ name: 'paper', documentRoots: ['main.tex'] })
   // No latex.log written at all — a failed build whose log never reached the
   // live project. Before `logMissing` this returned exactly what a clean build
   // returns, which is how `tlda project errors` answered `Clean.` about a build
@@ -77,7 +77,7 @@ test('a build error keeps the output its first line promises', async t => {
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'homework', mainFile: 'week1-homework.qmd' })
+  createProject({ name: 'homework', documentRoots: ['week1-homework.qmd'] })
   writeFileSync(join(root, 'homework', 'build.log'), [
     '[qmd] homework: quarto render week1-homework.qmd',
     '[build] quarto render failed for week1-homework.qmd: exited with status 1. Its last output was:',
@@ -104,7 +104,7 @@ test('an unmarked line before any build error is not an error', async t => {
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'homework', mainFile: 'week1-homework.qmd' })
+  createProject({ name: 'homework', documentRoots: ['week1-homework.qmd'] })
   writeFileSync(join(root, 'homework', 'build.log'), 'starting up\nnothing marked here\n')
 
   assert.deepEqual(await extractBuildErrors('homework'), { errors: [], warnings: [], logMissing: false })
@@ -124,7 +124,7 @@ test('a long build error keeps its end, where the reason is', async t => {
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'homework', mainFile: 'week1-homework.qmd' })
+  createProject({ name: 'homework', documentRoots: ['week1-homework.qmd'] })
   const chatter = Array.from({ length: 66 }, (_, i) => `${i + 1}/33 [unnamed-chunk-${i}]`)
   writeFileSync(join(root, 'homework', 'build.log'), [
     '[build] quarto render failed for week1-homework.qmd: exited with status 1. Its last output was:',
@@ -152,7 +152,7 @@ test('a failed R chunk carries its file and line range, in both knitr forms', as
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: 'deck', mainFile: 'chapter-telephone-slides.qmd' })
+  createProject({ name: 'deck', documentRoots: ['chapter-telephone-slides.qmd'] })
   // The shape a real render printed, 2026-10-31, on the telephone deck.
   writeFileSync(join(root, 'deck', 'build.log'), [
     '[build] quarto render failed for chapter-telephone-slides.qmd: exited with status 1. Its last output was:',

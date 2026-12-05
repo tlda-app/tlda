@@ -75,7 +75,7 @@ test('content-off retains authorized private outputs and refuses public course o
   const servers = []
   try {
     const rendered = JSON.parse(readFileSync(renderResult, 'utf8'))
-    createProject({ name: 'render', mainFile: rendered.solutionOutput, format: 'html', documentRoots: [rendered.solutionOutput] })
+    createProject({ name: 'render', documentRoots: [rendered.solutionOutput] })
     const staged = join(root, 'staged')
     const output = join(root, 'render', 'output')
     const assemble = async (mixed, declaredRoot = rendered.solutionOutput) => {

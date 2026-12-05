@@ -31,7 +31,7 @@ test('nonowner-first click adopts the original file and native edits refresh its
   initSyncRooms(projects, { evictIdleRooms: false })
   try {
     await initProjectStore(projects)
-    createProject({ name: 'paper', mainFile: 'main.md', format: 'markdown' })
+    createProject({ name: 'paper', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore('paper')
     const repository = await lifecycle.gitRepository()
     git(root, 'init', '-b', 'tlda/paper', checkout)

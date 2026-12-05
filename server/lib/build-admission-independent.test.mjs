@@ -29,7 +29,7 @@ test('admission resolves to pending despite an unsettled publication op', async 
   const root = mkdtempSync(join(tmpdir(), 'tlda-admission-independent-'))
   await initProjectStore(root)
   try {
-    createProject({ name: 'doc', mainFile: 'main.tex', format: 'svg' })
+    createProject({ name: 'doc', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
     const dispatcher = createDispatcherWithOptions(fakeTransport, {
       store: new BuildQueueStore(':memory:'),
     })

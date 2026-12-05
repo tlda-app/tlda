@@ -21,7 +21,7 @@ async function withQueue(t, projects) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-saves-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  for (const name of projects) createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+  for (const name of projects) createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const workers = []
   const dispatcher = dispatch.createDispatcherWithOptions({
     start(job, handlers) { workers.push({ job, handlers }); return { cancel() {} } },
@@ -74,7 +74,7 @@ test('every finished save is a wheel row at its accept time: none renamed by its
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-saves-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'paper', mainFile: 'main.tex', format: 'svg' })
+  createProject({ name: 'paper', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
   const workers = []
   const dispatcher = dispatch.createDispatcherWithOptions({
     start(job, handlers) { workers.push({ job, handlers }); return { cancel() {} } },
@@ -141,7 +141,7 @@ async function concurrentHarness(t) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-saves-'))
   await initProjectStore(root)
   t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'paper', mainFile: 'main.tex', format: 'svg' })
+  createProject({ name: 'paper', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
   const workers = []
   const dispatcher = dispatch.createDispatcherWithOptions({
     start(job, handlers) { workers.push({ job, handlers }); return { cancel() {} } },

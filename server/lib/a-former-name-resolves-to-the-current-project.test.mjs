@@ -35,8 +35,8 @@ async function store(t) {
 
 test('a current name is itself, a former one is its holder, an unknown one is nothing', async t => {
   const root = await store(t)
-  createProject({ name: 'deck-a', title: 'Deck', mainFile: 'main.md' })
-  createProject({ name: 'other', title: 'Other', mainFile: 'main.md' })
+  createProject({ name: 'deck-a', title: 'Deck', documentRoots: ['main.md'] })
+  createProject({ name: 'other', title: 'Other', documentRoots: ['main.md'] })
   assert.deepEqual(await resolveProjectName('deck-a'), { current: 'deck-a', former: false }, 'positive control: before the rename')
   // The directory moves with the name (S3); stand in for it.
   const { renameSync, mkdirSync } = await import('node:fs')
@@ -58,16 +58,16 @@ test('a current name is itself, a former one is its holder, an unknown one is no
 
 test('a former name is reserved: creating a project under it is refused, naming the holder', async t => {
   await store(t)
-  createProject({ name: 'deck-a', title: 'Deck', mainFile: 'main.md' })
-  createProject({ name: 'deck-b', title: 'Placeholder', mainFile: 'main.md' })
+  createProject({ name: 'deck-a', title: 'Deck', documentRoots: ['main.md'] })
+  createProject({ name: 'deck-b', title: 'Placeholder', documentRoots: ['main.md'] })
   rmSync(projectDir('deck-b'), { recursive: true })
   const { mkdirSync } = await import('node:fs')
   mkdirSync(projectDir('deck-b'))
   renamedOnDisk('deck-a', 'deck-b')
-  assert.throws(() => createProject({ name: 'deck-a', title: 'Again', mainFile: 'main.md' }),
+  assert.throws(() => createProject({ name: 'deck-a', title: 'Again', documentRoots: ['main.md'] }),
     /Project name "deck-a" is reserved: it is a former name of project "deck-b"/)
   assert.equal(existsSync(join(projectDir('deck-a'), 'project.json')), false, 'nothing was created')
-  assert.doesNotThrow(() => createProject({ name: 'deck-z', title: 'New', mainFile: 'main.md' }), 'positive control: an unreserved name is created')
+  assert.doesNotThrow(() => createProject({ name: 'deck-z', title: 'New', documentRoots: ['main.md'] }), 'positive control: an unreserved name is created')
 })
 
 test('a former name held by two projects resolves to neither', () => {

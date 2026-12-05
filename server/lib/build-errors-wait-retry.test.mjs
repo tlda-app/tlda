@@ -35,7 +35,7 @@ test('real CLI errors --wait polls a re-admitted revision until its new attempt 
   const dispatcher = createDispatcherWithOptions({
     start(_job, handlers) { worker = handlers; return { cancel() {} } },
   }, { store: queueStore })
-  createProject({ name: 'paper', mainFile: 'main.tex' })
+  createProject({ name: 'paper', documentRoots: ['main.tex'] })
   const first = await dispatcher.admitBuild('paper', { revision: 'r1', daemonId: 'd1' })
   await worker.onExit(8, null, 'old attempt failed')
   const retry = await dispatcher.admitBuild('paper', { revision: 'r1', daemonId: 'd1' }, { retryTerminal: true })

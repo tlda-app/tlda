@@ -29,13 +29,13 @@ async function store(t) {
   return dir
 }
 
-// A project has no format of its own: a main file given at creation names
-// the one root, and the root carries the format. The record stores neither.
+// A project has no format of its own: each declared root carries one, from
+// the caller or from its file. The record stores no format or main file.
 const rootsOf = async name => (await readProject(name)).documentRoots.map(root => [root.path, root.format])
 
-test('a PDF main file makes a PDF root, and the record has no format', async t => {
+test('a PDF root is a PDF document, and the record has no format', async t => {
   await store(t)
-  createProject({ name: 'a-pdf', mainFile: 'paper.pdf' })
+  createProject({ name: 'a-pdf', documentRoots: ['paper.pdf'] })
   assert.deepEqual(await rootsOf('a-pdf'), [['paper.pdf', 'pdf']])
   const record = await readProject('a-pdf')
   assert.equal(record.format, undefined)
@@ -49,19 +49,19 @@ test('a root derives its format from its file', async t => {
     ['page.html', 'html'], ['scan.pdf', 'pdf'],
   ]) {
     const name = `derive-${expected}-${file.replace(/\W/g, '')}`
-    createProject({ name, mainFile: file })
+    createProject({ name, documentRoots: [file] })
     assert.deepEqual(await rootsOf(name), [[file, expected]], `${file} should derive ${expected}`)
   }
 })
 
-test('an explicit format is the named root\'s, over its extension', async t => {
+test('a root\'s explicit format wins over its extension', async t => {
   await store(t)
   // A deck is `.html` on disk and `slides` as a document, and only the caller knows.
-  createProject({ name: 'a-deck', mainFile: 'index.html', format: 'slides' })
+  createProject({ name: 'a-deck', documentRoots: [{ path: 'index.html', format: 'slides' }] })
   assert.deepEqual(await rootsOf('a-deck'), [['index.html', 'slides']])
 })
 
-test('a project with no main file and no roots declares no documents', async t => {
+test('a project created with no roots declares no documents', async t => {
   await store(t)
   createProject({ name: 'no-main', title: 'No Main' })
   assert.deepEqual(await rootsOf('no-main'), [])
@@ -70,5 +70,5 @@ test('a project with no main file and no roots declares no documents', async t =
 
 test('a file that is no kind of document is refused, not guessed', async t => {
   await store(t)
-  assert.throws(() => createProject({ name: 'odd', mainFile: 'data.csv' }), /data\.csv.*cannot be inferred/)
+  assert.throws(() => createProject({ name: 'odd', documentRoots: ['data.csv'] }), /data\.csv.*cannot be inferred/)
 })

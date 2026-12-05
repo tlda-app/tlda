@@ -25,7 +25,7 @@ const { documentRootsIn } = await import('../shared/document-roots.mjs')
 const { renderLeanDocumentHtml } = await import('../server/lib/lean-source-page.mjs')
 
 const PROJECT = 'lean-live-probe'
-createProject({ name: PROJECT, title: 'lean live probe', mainFile: 'main.md', format: 'markdown' })
+createProject({ name: PROJECT, title: 'lean live probe', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
 mkdirSync(join(projectsDir, PROJECT, 'source'), { recursive: true })
 writeFileSync(join(projectsDir, PROJECT, 'source', 'main.md'), '# Main\n')
 

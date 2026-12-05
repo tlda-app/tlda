@@ -38,7 +38,7 @@ test('publication advances the shared head monotonically and a late ancestor pub
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name, { context: { referencedRoots: ['main.md'] } })
     const git = await lifecycle.gitRepository()
     const oldRevision = await git.acceptRevision({
@@ -118,7 +118,7 @@ test('a source-only publication advances the head without touching the published
   initSyncRooms(root, { evictIdleRooms: false })
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
 
@@ -251,7 +251,7 @@ test('an instance missing source or output refuses to publish rather than deleti
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const first = await git.acceptRevision({
@@ -295,7 +295,7 @@ test('first publication installs public source and records its authoritative rev
   const name = 'new-paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const revision = await git.acceptRevision({
@@ -329,7 +329,7 @@ test('publication keeps relative source and output symlinks relative', async () 
   const name = 'course'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const revision = await git.acceptRevision({
@@ -373,7 +373,7 @@ test('a publication refused as stale records that it was superseded, and why', a
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name, { context: { referencedRoots: ['main.md'] } })
     const git = await lifecycle.gitRepository()
     const older = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'old' }], message: 'base' })
@@ -403,7 +403,7 @@ test('a publication that throws mid-swap records the failure, its reason and its
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name, { context: { referencedRoots: ['main.md'] } })
     const git = await lifecycle.gitRepository()
     const revision = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'only' }], message: 'base' })
@@ -433,7 +433,7 @@ test('publication carries the revision actor from commit trailers into the journ
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name, { context: { referencedRoots: ['main.md'] } })
     const git = await lifecycle.gitRepository()
     const revision = await git.acceptRevision({
@@ -464,7 +464,7 @@ test('publication marks a trailerless revision as predating recording', async ()
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name, { context: { referencedRoots: ['main.md'] } })
     const git = await lifecycle.gitRepository()
     const revision = await git.acceptRevision({
@@ -500,7 +500,7 @@ test('per-unit partial publications progress one revision and refuse once supers
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const base = await git.acceptRevision({
@@ -561,7 +561,7 @@ test('a full publish that would remove the end-assembly marker refuses and leave
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const base = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'base' }], message: 'base' })
@@ -602,7 +602,7 @@ test('a full publish after a change to LaTeX publishes without the marker', asyn
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const base = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'base' }], message: 'base' })
@@ -637,7 +637,7 @@ test('a unit publish without the marker still succeeds', async () => {
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const base = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'base' }], message: 'base' })
@@ -668,7 +668,7 @@ test('a unit publish overlays its document and leaves live-only files standing',
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const base = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'base' }], message: 'base' })
@@ -708,7 +708,7 @@ test('a publish preserves live _assets trees newer than its own seed', async () 
   const name = 'paper'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const revA = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'a' }], message: 'a' })
@@ -764,7 +764,7 @@ async function carryFixture(t, label) {
   })
   const name = 'deck'
   await initProjectStore(root)
-  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   const git = await (await sourceLifecycleStore(name)).gitRepository()
   let parent = null
   let count = 0
@@ -961,7 +961,7 @@ test('a publish that fails after the move puts every held tree back into the liv
   })
   const name = 'deck'
   await initProjectStore(root)
-  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   const git = await (await sourceLifecycleStore(name)).gitRepository()
   const first = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'one' }], message: 'one' })
   await git.advanceHead(name, first, null)
@@ -1004,7 +1004,7 @@ async function failingAfterMove(t, label) {
   initSyncRooms(root, { evictIdleRooms: false })
   await writeSentinel(`doc-${name}`, { commitHash: 'one', acceptSeq: 1 })
   await initProjectStore(root)
-  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   const git = await (await sourceLifecycleStore(name)).gitRepository()
   const first = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'one' }], message: 'one' })
   await git.advanceHead(name, first, null)
@@ -1078,7 +1078,7 @@ test('a staging failure removes its unpublished copies and preserves the live do
     rmSync(stagedRoot, { recursive: true, force: true })
   })
   await initProjectStore(root)
-  createProject({ name: 'deck', mainFile: 'main.md', format: 'markdown' })
+  createProject({ name: 'deck', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   const git = await (await sourceLifecycleStore('deck')).gitRepository()
   const head = await git.acceptRevision({ project: 'deck', files: [{ path: 'main.md', content: 'old' }], message: 'old' })
   await git.advanceHead('deck', head, null)
@@ -1114,7 +1114,7 @@ test('recovery removes interrupted staging but preserves unmarked previous outpu
     rmSync(root, { recursive: true, force: true })
   })
   await initProjectStore(root)
-  createProject({ name: 'deck', mainFile: 'main.md', format: 'markdown' })
+  createProject({ name: 'deck', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   const live = instance(root, 'deck', 'live')
   const abandoned = join(live, '.build-publish-before-marker')
   mkdirSync(join(abandoned, 'new-source'), { recursive: true })
@@ -1174,7 +1174,7 @@ test('recovery after a crash at any point of the move restores the old output wi
   })
   const name = 'deck'
   await initProjectStore(root)
-  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  createProject({ name, documentRoots: [{ path: 'main.md', format: 'markdown' }] })
   const git = await (await sourceLifecycleStore(name)).gitRepository()
   const head = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'one' }], message: 'one' })
   await git.advanceHead(name, head, null)

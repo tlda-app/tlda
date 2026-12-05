@@ -144,9 +144,9 @@ test('attaching a built solutions project to an assignment over the bearer makes
   const store = new ClassroomStore(path.join(dir, 'classroom.db'))
   store.upsertCourse({ id: 'qtm285', title: 'QTM 285', preferredName: 'Instructor' })
   store.upsertAssignment({ id: 'hw3', courseId: 'qtm285', title: 'Homework 3', dueAt: '2026-10-01T20:00:00Z', sourceDocKey: 'hw3-source' })
-  createProject({ name: 'hw3-solutions', title: 'HW3 solutions', mainFile: 'homework/hw3.qmd' })
+  createProject({ name: 'hw3-solutions', title: 'HW3 solutions', documentRoots: ['homework/hw3.qmd'] })
   await updateProject('hw3-solutions', { pageFiles: ['homework/hw3.html'] })
-  createProject({ name: 'two-pages', title: 'Two pages', mainFile: 'index.qmd' })
+  createProject({ name: 'two-pages', title: 'Two pages', documentRoots: ['index.qmd'] })
   await updateProject('two-pages', { pageFiles: ['a.html', 'b.html'] })
   const { server, base } = await serve(store)
   try {

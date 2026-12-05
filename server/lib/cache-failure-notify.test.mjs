@@ -16,7 +16,7 @@ Execution halted`
 async function fixture(t, name) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-cache-failure-notify-'))
   await initProjectStore(root)
-  createProject({ name, mainFile: 'deck.qmd' })
+  createProject({ name, documentRoots: ['deck.qmd'] })
   mkdirSync(projectDir(name), { recursive: true })
   writeFileSync(join(projectDir(name), 'build.log'), '[build] quarto failed\n')
   setBuildReporter({

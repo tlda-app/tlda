@@ -25,8 +25,8 @@ test('a text highlight on a document with no source lookup is refused at once, n
   try {
     await initProjectStore(projectsDir)
     initSyncRooms(projectsDir, { evictIdleRooms: false })
-    createProject({ name: 'quarto-deck', title: 'Quarto deck', format: 'qmd', renderer: 'quarto', mainFile: 'decks/deck.qmd' })
-    createProject({ name: 'latex-paper', title: 'LaTeX paper', format: 'svg', renderer: 'latex', mainFile: 'main.tex' })
+    createProject({ name: 'quarto-deck', title: 'Quarto deck', renderer: 'quarto', documentRoots: [{ path: 'decks/deck.qmd', format: 'qmd' }] })
+    createProject({ name: 'latex-paper', title: 'LaTeX paper', renderer: 'latex', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${server.address().port}`
     const highlight = (project) => fetch(`${base}/api/projects/${project}/highlight`, {

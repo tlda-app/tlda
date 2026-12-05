@@ -37,7 +37,7 @@ test('the outline model survives the build its apply starts: the next preview re
   }
 
   const src = CHOSEN_DEPTH_PAPER['main.tex']
-  assert.equal((await post(`${server.origin}/api/projects`, { name: 'paper', mainFile: 'main.tex', format: 'svg' })).status, 201)
+  assert.equal((await post(`${server.origin}/api/projects`, { name: 'paper', documentRoots: [{ path: 'main.tex', format: 'svg' }] })).status, 201)
   const pushed = await json(await post(`${api}/source-room/files`, { sourceManifest: ['main.tex'], expectedRevision: null, files: [{ path: 'main.tex', content: src }], editedBy: 'outline-test' }))
   assert.ok(pushed.body.ok && pushed.body.revision, JSON.stringify(pushed))
   await built(pushed.body.revision)

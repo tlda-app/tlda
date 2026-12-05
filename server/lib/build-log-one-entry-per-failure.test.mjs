@@ -31,7 +31,7 @@ async function errorsFor(diagnostic) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-one-entry-'))
   await initProjectStore(root)
   try {
-    createProject({ name: 'probe', mainFile: 'probe.qmd', format: 'qmd' })
+    createProject({ name: 'probe', documentRoots: [{ path: 'probe.qmd', format: 'qmd' }] })
     const instance = join(root, 'private-instance', 'probe')
     mkdirSync(instance, { recursive: true })
     writeFileSync(join(instance, 'build.log'),

@@ -156,7 +156,7 @@ test('ordinary whole-document request uses the published source and each pane’
   await store.initProjectStore(projects)
   rooms.initSyncRooms(projects)
   const name = 'glyph-control', file = 'notes.tex'
-  await store.createProject({name,mainFile:file,format:'svg'})
+  await store.createProject({ name, documentRoots: [{ path: file, format: 'svg' }] })
   await store.updateProject(name,{targets:[{texBase:'notes',mainFile:file,pages:1}]})
   const src = store.sourceDir(name), out = store.outputDir(name), dir = store.projectDir(name)
   const repo = join(dir,'shadow-repo'), bin = join(root,'bin')
@@ -355,7 +355,7 @@ test('a change mixing prose and math marks the verified prose and lists the math
   await store.initProjectStore(projects)
   rooms.initSyncRooms(projects)
   const name = 'glyph-mixed', file = 'notes.tex'
-  await store.createProject({name,mainFile:file,format:'svg'})
+  await store.createProject({ name, documentRoots: [{ path: file, format: 'svg' }] })
   await store.updateProject(name,{targets:[{texBase:'notes',mainFile:file,pages:1}]})
   const src = store.sourceDir(name), out = store.outputDir(name), dir = store.projectDir(name)
   const repo = join(dir,'shadow-repo'), bin = join(root,'bin')

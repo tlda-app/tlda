@@ -13,7 +13,7 @@ test('concurrent same-project instances read immutable revisions and cannot shar
   const instances = []
   try {
     await initProjectStore(root)
-    createProject({ name: 'paper', mainFile: 'main.md', format: 'markdown' })
+    createProject({ name: 'paper', documentRoots: [{ path: 'main.md', format: 'markdown' }] })
     const lifecycle = await sourceLifecycleStore('paper', { context: { referencedRoots: ['main.md'] } })
     const git = await lifecycle.gitRepository()
     const oldRev = await git.acceptRevision({
@@ -130,7 +130,7 @@ test('version snapshots keep a build instance relative symlink relative', async 
   const name = 'course'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const revision = await git.acceptRevision({
@@ -165,7 +165,7 @@ test('version snapshots copy a scoped directory recursively', async () => {
   const name = 'course-directory'
   try {
     await initProjectStore(root)
-    createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+    createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
     const revision = await git.acceptRevision({

@@ -38,7 +38,7 @@ const git = (cwd, ...args) => execFileSync('git', args, {
 async function projectWithBothHistories(name) {
   const store = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-two-histories-'))
   await initProjectStore(store)
-  createProject({ name, title: name, mainFile: 'main.tex' })
+  createProject({ name, title: name, documentRoots: ['main.tex'] })
 
   // Build history: one shadow commit holding what a build rendered.
   const shadowDir = path.join(projectDir(name), 'shadow-repo')

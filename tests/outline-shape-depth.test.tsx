@@ -72,7 +72,7 @@ async function mount(t: TestContext, files: Record<string, string>, sp: Scenario
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
   })
-  assert.equal((await realFetch(`${base}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'paper', mainFile: 'main.tex', format: 'svg' }) })).status, 201)
+  assert.equal((await realFetch(`${base}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'paper', documentRoots: [{ path: 'main.tex', format: 'svg' }] }) })).status, 201)
   const git = await (await sourceLifecycleStore('paper')).gitRepository()
   const first = await git.acceptRevision({ project: 'paper', files: Object.entries(files).map(([path, content]) => ({ path, content })) })
   await git.advanceHead('paper', first, null)

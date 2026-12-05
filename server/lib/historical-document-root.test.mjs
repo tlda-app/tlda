@@ -36,7 +36,7 @@ const git = (cwd, ...args) => execFileSync('git', args, {
 async function projectWithARenamedRoot(name) {
   const store = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-renamed-root-'))
   await initProjectStore(store)
-  createProject({ name, title: name, mainFile: 'main.tex', format: 'latex' })
+  createProject({ name, title: name, documentRoots: [{ path: 'main.tex', format: 'latex' }] })
 
   const lifecycle = await sourceLifecycleStore(name)
   const sourceGit = await lifecycle.gitRepository()

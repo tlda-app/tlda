@@ -26,7 +26,7 @@ test('a failed TeX compile leaves no scratch build directory in TMPDIR', { skip:
     rmSync(root, { recursive: true, force: true })
   })
   await initProjectStore(join(root, 'projects'))
-  createProject({ name: 'broken-paper', mainFile: 'main.tex' })
+  createProject({ name: 'broken-paper', documentRoots: ['main.tex'] })
   mkdirSync(sourceDir('broken-paper'), { recursive: true })
   writeFileSync(join(sourceDir('broken-paper'), 'main.tex'), '\\documentclass{article}\\begin{document}\\undefinedcontrolsequence\\end{document}\n')
 

@@ -45,11 +45,11 @@ test('readShadowChangelog omits -U0 when no lookup table exists and passes -U0 w
   try {
     await initProjectStore(join(root, 'projects'))
 
-    await createProject({ name: 'qmd-doc', mainFile: 'chapters/intro.qmd', format: 'qmd' })
+    await createProject({ name: 'qmd-doc', documentRoots: [{ path: 'chapters/intro.qmd', format: 'qmd' }] })
     await updateProject('qmd-doc', { pages: 1 })
     const qmdHead = initShadowGitRepo(getShadowRepoDir('qmd-doc'), 'intro.qmd')
 
-    await createProject({ name: 'tex-doc', mainFile: 'main.tex', format: 'svg' })
+    await createProject({ name: 'tex-doc', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
     await updateProject('tex-doc', { pages: 3 })
     const texHead = initShadowGitRepo(getShadowRepoDir('tex-doc'), 'main.tex')
     mkdirSync(outputDir('tex-doc'), { recursive: true })
@@ -107,7 +107,7 @@ test('readShadowChangelog maps hunks in every root to global pages', async () =>
   const root = mkdtempSync(join(tmpdir(), 'shadow-changelog-multi-'))
   try {
     await initProjectStore(join(root, 'projects'))
-    await createProject({ name: 'two-root', mainFile: 'manuscript.tex', format: 'svg' })
+    await createProject({ name: 'two-root', documentRoots: [{ path: 'manuscript.tex', format: 'svg' }] })
     await updateProject('two-root', {
       pages: 8,
       targets: [

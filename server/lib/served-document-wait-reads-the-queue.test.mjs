@@ -37,7 +37,7 @@ async function project(t) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-served-wait-'))
   await initProjectStore(root)
   t.after(async () => { setBuildSubmissionReader(null); await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
-  createProject({ name: 'notes', mainFile: 'notes.md', format: 'markdown' })
+  createProject({ name: 'notes', documentRoots: [{ path: 'notes.md', format: 'markdown' }] })
   ;(await sourceLifecycleStore('notes')).recordRevisionAdmission('notes', revision, 41)
 }
 

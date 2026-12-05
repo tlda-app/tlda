@@ -58,7 +58,7 @@ test('real link CLI restores a local clone without a source transaction; ordinar
   const before = snapshot()
   const store = path.join(root, 'store')
   await initProjectStore(store)
-  createProject({ name: 'existing', mainFile: 'README.md', format: 'markdown', title: 'Original title' })
+  createProject({ name: 'existing', documentRoots: [{ path: 'README.md', format: 'markdown' }], title: 'Original title' })
   await updateProject('existing', { sourceRevision: 'a'.repeat(40), lastBuild: '2026-01-01T00:00:00Z' })
   const originalProject = await readProject('existing')
   const app = express()

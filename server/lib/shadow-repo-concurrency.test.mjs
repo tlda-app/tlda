@@ -47,7 +47,7 @@ function writeLinkRevision(gitDir, files, links) {
 }
 
 async function fixture(name) {
-  createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+  createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
   const lifecycle = await sourceLifecycleStore(name)
   await lifecycle.gitRepository()
   const gitDir = join(projectsRoot, name, '.source-lifecycle', 'git')

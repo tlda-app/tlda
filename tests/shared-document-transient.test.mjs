@@ -25,7 +25,7 @@ const { listProjectPartColumns } = await import('../server/lib/document-columns.
 
 const PAPER = 'paper-copy'
 const PAPER_ROOTS = [{ path: 'main.tex', format: 'svg' }]
-createProject({ name: PAPER, mainFile: 'main.tex', format: 'svg', documentRoots: PAPER_ROOTS })
+createProject({ name: PAPER, documentRoots: PAPER_ROOTS })
 writeFileSync(join(projectsDir, PAPER, 'source', 'main.tex'), '\\documentclass{article}\\begin{document}Paper\\end{document}\n')
 
 // The daemon's submission, as clicked-upload-branch.test.mjs stubs it: accept,
@@ -130,7 +130,7 @@ test('Parts lists a servable legacy Markdown root tagged svg once, without listi
     { path: 'main.tex', format: 'svg' }, { path: 'notes.markdown', format: 'svg' },
     { path: 'included.md', format: 'markdown' }, { path: 'slides.md', format: 'slides' },
   ]
-  createProject({ name, mainFile: 'main.tex', format: 'svg', documentRoots: roots })
+  createProject({ name, documentRoots: roots })
   const source = join(projectsDir, name, 'source')
   writeFileSync(join(source, 'main.tex'), '\\documentclass{article}\n')
   writeFileSync(join(source, 'notes.markdown'), '# Filed notes\n\n[Details](included.md)\n')
@@ -157,7 +157,7 @@ test('another project\'s Markdown document opens as a source Part: no copy, no r
   // the shared document's head bytes under `<project>/<path>` and declare it.
   // It now records one source Part naming {project, path}; nothing is copied.
   const NOTES = 'lecture-notes'
-  createProject({ name: NOTES, mainFile: 'index.md', format: 'markdown' })
+  createProject({ name: NOTES, documentRoots: [{ path: 'index.md', format: 'markdown' }] })
   const { app: instance, submissions } = app()
   await instance.locals.sourceRoomDaemon.submitFiles(NOTES, { files: [{ path: 'notes/week-1.md', content: '# Week 1\n', encoding: 'utf8' }], expectedRevision: null })
   submissions.length = 0
@@ -177,7 +177,7 @@ test('another project\'s Markdown document opens as a source Part: no copy, no r
 
 test('a transient write prunes day-old transient parts of other sources, and nothing else', async () => {
   const name = 'prune-probe'
-  createProject({ name, mainFile: 'main.tex', format: 'svg', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
+  createProject({ name, documentRoots: [{ path: 'main.tex', format: 'svg' }] })
   const { app: instance } = app()
   const partsRoot = projectPartsRoot(name)
   const upload = file => {
@@ -219,7 +219,7 @@ test('a transient write prunes day-old transient parts of other sources, and not
 
 // The transient parts are a bounded LRU cache per project: 50 parts, 2 MiB.
 async function lruProject(name) {
-  createProject({ name, mainFile: 'main.tex', format: 'svg', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
+  createProject({ name, documentRoots: [{ path: 'main.tex', format: 'svg' }] })
   const { app: instance, submissions } = app()
   const partsRoot = projectPartsRoot(name)
   const upload = (file, content = `# ${file}\n`) => {

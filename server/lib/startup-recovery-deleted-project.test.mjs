@@ -42,7 +42,7 @@ test('a project deleted during the recovery pass is skipped, not reported as fai
   })
   await initProjectStore(root)
   const names = ['first-project', 'second-project']
-  for (const name of names) createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
+  for (const name of names) createProject({ name, documentRoots: [{ path: 'index.qmd', format: 'qmd' }] })
 
   // Whichever project recovery reaches first, the other is deleted then,
   // after the pass has listed both: the deletion lands mid-pass.

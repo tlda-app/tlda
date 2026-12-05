@@ -11,7 +11,7 @@ import { closeProjectStore, createProject, initProjectStore, projectDir, updateP
 test('failed-build reporting reaches the reader signal and conversation event', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-failure-report-'))
   await initProjectStore(root)
-  createProject({ name: 'failed-project', mainFile: 'main.tex' })
+  createProject({ name: 'failed-project', documentRoots: ['main.tex'] })
   const priorSuccess = '2026-01-01T10:00:00.000Z'
   const failedAttempt = '2026-01-01T11:00:00.000Z'
   await updateProject('failed-project', { lastBuild: failedAttempt, lastBuildSuccess: priorSuccess })
