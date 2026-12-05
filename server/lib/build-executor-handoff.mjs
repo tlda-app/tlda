@@ -67,6 +67,9 @@ export function rsyncInstanceName(rsyncParent, instanceProject) {
  * instance trees back out.
  */
 export function rsyncDaemonModuleConfig({ module, path, secretsFile }) {
+  const uid = process.geteuid()
+  // An unprivileged daemon already has the executor's identity and groups.
+  const identity = uid === 0 ? [`  uid = ${uid}`, `  gid = ${process.getegid()}`] : []
   return [
     `[${module}]`,
     `  path = ${path}`,
@@ -75,8 +78,7 @@ export function rsyncDaemonModuleConfig({ module, path, secretsFile }) {
     '  auth users = build',
     `  secrets file = ${secretsFile}`,
     '  hosts allow = *',
-    '  uid = root',
-    '  gid = root',
+    ...identity,
     '',
   ].join('\n')
 }

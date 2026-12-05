@@ -268,7 +268,9 @@ test('a failure done envelope keeps its diagnostics acknowledgment across the ha
   assert.deepEqual(sent, [done])
 })
 
-test('the rsync module transfers as root against 0700 instance dirs', () => {
+test('a root-run rsync module keeps the executor identity for 0700 instance dirs', (t) => {
+  t.mock.method(process, 'geteuid', () => 0)
+  t.mock.method(process, 'getegid', () => 1002)
   const conf = rsyncDaemonModuleConfig({ module: 'instances', path: '/srv/instances', secretsFile: '/srv/rsyncd.secrets' })
   assert.match(conf, /^\[instances\]$/m)
   assert.match(conf, /^  path = \/srv\/instances$/m)
@@ -276,12 +278,18 @@ test('the rsync module transfers as root against 0700 instance dirs', () => {
   // every remote publish fails with change_dir permission-denied (measured
   // on pic-dev 2026-09-29; the suite cannot run a daemon as root, so the
   // lines themselves are the assertion).
-  assert.match(conf, /^  uid = root$/m)
-  assert.match(conf, /^  gid = root$/m)
+  assert.match(conf, /^  uid = 0$/m)
+  assert.match(conf, /^  gid = 1002$/m)
   // And the module stays read-only and secret-gated: root reads instance
   // trees back out, nothing more.
   assert.match(conf, /^  read only = yes$/m)
   assert.match(conf, /^  auth users = build$/m)
+})
+
+test('an unprivileged rsync module keeps its inherited user and groups', (t) => {
+  t.mock.method(process, 'geteuid', () => 1001)
+  const conf = rsyncDaemonModuleConfig({ module: 'instances', path: '/srv/instances', secretsFile: '/srv/rsyncd.secrets' })
+  assert.doesNotMatch(conf, /^\s*(uid|gid)\s*=/m)
 })
 
 test('an async onCache completes before releasing the worker, and still replies on async cache failure', async () => {

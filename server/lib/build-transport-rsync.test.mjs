@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { rsyncDaemonModuleConfig } from './build-executor-handoff.mjs'
 import {
   assertSafeRsyncName,
   createRemoteTransport,
@@ -24,21 +25,12 @@ const NEED_RSYNC = { skip: !HAS_RSYNC }
 // A real rsync daemon over a module dir, on an ephemeral loopback port. The
 // port comes from a closed probe socket — the standard test race, small and
 // retried by the readiness poll below rather than asserted once.
-async function startDaemon(moduleDir, { user = 'build', password = 'secret' } = {}) {
+async function startDaemon(moduleDir) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-rsync-daemon-'))
   const secrets = join(root, 'secrets')
   const conf = join(root, 'rsyncd.conf')
-  writeFileSync(secrets, `${user}:${password}\n`, { mode: 0o600 })
-  writeFileSync(conf, [
-    '[testmod]',
-    `  path = ${moduleDir}`,
-    '  read only = yes',
-    '  list = no',
-    `  auth users = ${user}`,
-    `  secrets file = ${secrets}`,
-    '  hosts allow = *',
-    '',
-  ].join('\n'))
+  writeFileSync(secrets, 'build:secret\n', { mode: 0o600 })
+  writeFileSync(conf, rsyncDaemonModuleConfig({ module: 'testmod', path: moduleDir, secretsFile: secrets }))
   const port = await new Promise((resolve, reject) => {
     const probe = net.createServer()
     probe.on('error', reject)
