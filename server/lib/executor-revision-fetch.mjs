@@ -46,7 +46,7 @@ export async function gitObjectBytes(gitDir, run) {
 }
 
 /**
- * Fetch, into `gitDir`, the server's `refs/tlda/*` and the job's revision and
+ * Fetch, into `gitDir`, the server's `refs/tlda/source/*` and the job's revision and
  * scope heads, each two deep. Returns `{ reset }` with the bytes the git held
  * when it was reset for exceeding the bound, or null.
  */
@@ -65,7 +65,11 @@ export async function fetchJobRevision({ gitDir, remote, job, run, mark = () => 
   }
   const depth = `--depth=${FETCH_DEPTH}`
   mark('refsFetchStart')
-  await run('git', ['--git-dir', gitDir, 'fetch', '--quiet', depth, remote, '+refs/tlda/*:refs/tlda/*'])
+  // Only the published source ref. Every other server ref (proposals, history
+  // seeds) names a tree no build reads, and two deep each one brings that whole
+  // tree: measured on a course item, 27 MB for the source ref against 177 MB
+  // for all of refs/tlda/*.
+  await run('git', ['--git-dir', gitDir, 'fetch', '--quiet', depth, remote, '+refs/tlda/source/*:refs/tlda/source/*'])
   mark('refsFetchEnd')
   // Each named commit gets a ref here, so this repository's own gc keeps it.
   const named = [[job.sourceRevision, `refs/tlda/executor-building/${encodeURIComponent(job.name)}`]]

@@ -40,6 +40,11 @@ function serverHistory(root, count) {
     buildTrees.push(buildTree); revisions.push(revision)
   }
   git(dir, ['update-ref', 'refs/tlda/source/paper', revisions[count - 3]])
+  // A stale proposal on an unrelated tree: no build reads it.
+  files['stale.dat'] = 'an old proposal\n'.repeat(20000)
+  const stale = git(dir, ['commit-tree', tree(), '-m', 'stale proposal'])
+  delete files['stale.dat']
+  git(dir, ['update-ref', 'refs/tlda/proposals/paper/old', stale])
   return { dir, url: pathToFileURL(dir).toString(), revisions, buildTrees }
 }
 
@@ -92,6 +97,8 @@ test('a workspace fetched two deep by name builds from the same inputs as a full
   assert.ok(existsSync(join(shallowGit, 'shallow')))
   assert.equal(has(shallowGit, at(1)), false)
   assert.equal(has(fullGit, at(1)), true)
+  assert.equal(has(shallowGit, git(server.dir, ['rev-parse', 'refs/tlda/proposals/paper/old'])), false, 'a proposal no build reads is not fetched')
+  assert.equal(git(shallowGit, ['rev-parse', 'refs/tlda/source/paper']), at(12))
   const [fullBytes, shallowBytes] = [await gitObjectBytes(fullGit, run), await gitObjectBytes(shallowGit, run)]
   t.diagnostic(`full ${fullBytes} bytes, shallow ${shallowBytes} bytes`)
   assert.ok(shallowBytes < fullBytes / 2, `${shallowBytes} < ${fullBytes} / 2`)

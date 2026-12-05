@@ -295,10 +295,9 @@ async function materializeRevision(projectWorkspace, job, mark = () => {}) {
   remote.pathname = `${remote.pathname.replace(/\/$/, '')}/git/${encodeURIComponent(job.name)}`
   // TWO FETCHES, and the second one is not belt-and-braces.
   //
-  // The refs first: `head`, `isAncestor` and `diffRevisions` all read refs this
-  // build did not name, and without them the render-relevance decision fails
-  // into "render everything" on every build — a filter that always says yes,
-  // which is the same as no filter.
+  // The published source ref first. The render-relevance decision diffs
+  // against the job's scope heads, which the second fetch brings by name; no
+  // reader on this git reads any other server ref (proposals, history seeds).
   //
   // Then the revision ITSELF, by sha, because no ref points at it. Measured:
   // `acceptRevision` writes a commit and no ref, and the revision becomes
