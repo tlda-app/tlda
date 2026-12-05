@@ -815,9 +815,20 @@ export function createGitProjectSync({
 
       const closures = new Map()
       const requiredButNotMember = new Set()
+      // A path below a symlink or a file in this tree is reached through that
+      // entry, never carried from the base: a base that held the prefix as a
+      // directory (a standalone layout turned into a course's symlinked one)
+      // would put a file beneath a non-directory, which no index can hold.
+      const belowNonDirectory = file => {
+        for (let slash = file.indexOf('/'); slash > 0; slash = file.indexOf('/', slash + 1)) {
+          const entry = treeEntries.get(file.slice(0, slash))
+          if (entry && entry.type !== 'tree') return true
+        }
+        return false
+      }
       const missingDependencyMessage = (candidate, item) => {
         const baseEntry = baseTreeEntries.get(item.path)
-        const baseFile = baseEntry && baseEntry.type !== 'tree'
+        const baseFile = baseEntry && baseEntry.type !== 'tree' && !belowNonDirectory(item.path)
         if (fs.existsSync(path.join(sourceDir, item.path))) {
           return baseFile
             ? `${project}: ${candidate} references ${item.path}, which is present but untracked — carrying the base version until it is staged`
@@ -1017,7 +1028,7 @@ export function createGitProjectSync({
         if (entry.type !== 'tree' && isBookLevelPath(file)) revisionEntries.set(file, entry)
       }
       for (const file of requiredButNotMember) {
-        if (treeEntries.has(file)) continue
+        if (treeEntries.has(file) || belowNonDirectory(file)) continue
         const entry = baseTreeEntries.get(file)
         if (entry && entry.type !== 'tree') revisionEntries.set(file, entry)
       }
