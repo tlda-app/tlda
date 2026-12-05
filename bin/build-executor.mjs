@@ -67,6 +67,7 @@ import { cacheFromInstanceAsync, reconcileCache } from '../server/lib/build-exec
 import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-executor-handoff.mjs'
 import { readBuildInfo } from '../server/lib/build-info.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
+import { createStagingSweep } from '../server/lib/staging-sweep-schedule.mjs'
 import { createContinuousProfiler } from '../server/lib/continuous-profiler.mjs'
 
 const TOKEN = process.env.TLDA_BUILD_EXECUTOR_TOKEN || ''
@@ -332,10 +333,15 @@ async function changedFileCount(gitDir, revision) {
   }
 }
 
+// What a killed build leaves in rsync-instances is swept by the staging rule,
+// on a schedule (server/lib/staging-sweep-schedule.mjs).
+const stagingSweep = createStagingSweep({ executorRoot: ROOT, executorPort: PORT })
+
 function handleJob(socket, frame) {
   const receivedAt = new Date().toISOString()
   const receivedClock = process.hrtime.bigint()
   const job = frame.job || {}
+  if (job.git?.url) stagingSweep.noteServer(job.git.url)
   const offsetsMs = {
     jobReceipt: 0, fetchLockStart: null, fetchLockAcquired: null,
     cacheReconcileStart: null, cacheReconcileEnd: null,
@@ -616,6 +622,7 @@ startRsyncDaemon()
 const listenArgs = HOST ? [PORT, HOST] : [PORT]
 httpServer.listen(...listenArgs, () => {
   console.log(`[build-executor] listening on ${HOST || 'every interface'}:${PORT}, workspace root ${ROOT}`)
+  stagingSweep.start()
   console.log(rsyncState.alive
     ? `[build-executor] rsync serving ${RSYNC_PARENT} as ${RSYNC_MODULE} on ${HOST || 'every interface'}:${RSYNC_PORT}`
     : '[build-executor] rsync unavailable; network transfers will fail fast, co-located builds unaffected')
