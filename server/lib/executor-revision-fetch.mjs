@@ -27,13 +27,21 @@
 // cannot be reused and the paper renders in full (lean-reading-refresh.mjs).
 //
 // GROWTH. Shallow fetches only add objects, so a workspace grows by each
-// build's new objects. When its git exceeds `boundBytes` it is deleted and
-// fetched afresh, under the caller's fetch lock.
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+// build's new objects. When its git exceeds `boundBytes`, or twice what its
+// last fresh fetch held if that is larger, it is deleted and fetched afresh,
+// under the caller's fetch lock. The fresh size is the floor because a fresh
+// fetch is not bounded by `boundBytes`: scope heads far back each bring their
+// own tree (measured on a course item: 89 MB with heads 1 and 25 back, 190 MB
+// with heads 100 and 130 back), and a bound below that would refetch on every
+// build. A git with no recorded fresh size (one fetched with whole history
+// before this) is measured against `boundBytes` alone.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const WORKSPACE_GIT_BOUND_BYTES = 200 * 1024 * 1024
 export const FETCH_DEPTH = 2
+// Inside the git directory, so it goes when the git does.
+const FRESH_BYTES_FILE = 'tlda-fresh-bytes'
 
 const SCOPE_HEADS = ['publishedHead', 'scopeHead', 'successfulBuildHead']
 const SHA = /^[0-9a-f]{40}$/i
@@ -52,14 +60,17 @@ export async function gitObjectBytes(gitDir, run) {
  */
 export async function fetchJobRevision({ gitDir, remote, job, run, mark = () => {}, boundBytes = WORKSPACE_GIT_BOUND_BYTES }) {
   let reset = null
+  const freshFile = join(gitDir, FRESH_BYTES_FILE)
   if (existsSync(join(gitDir, 'HEAD'))) {
     const bytes = await gitObjectBytes(gitDir, run)
-    if (bytes > boundBytes) {
+    const fresh = existsSync(freshFile) ? Number(readFileSync(freshFile, 'utf8')) || 0 : 0
+    if (bytes > Math.max(boundBytes, 2 * fresh)) {
       rmSync(gitDir, { recursive: true, force: true })
       reset = bytes
     }
   }
-  if (!existsSync(join(gitDir, 'HEAD'))) {
+  const created = !existsSync(join(gitDir, 'HEAD'))
+  if (created) {
     mkdirSync(gitDir, { recursive: true })
     await run('git', ['init', '--bare', '--quiet', gitDir])
   }
@@ -88,5 +99,6 @@ export async function fetchJobRevision({ gitDir, remote, job, run, mark = () => 
   if (missing.length) {
     throw new Error(`fetched ${job.name} from the server but ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in the result (named: revision ${job.sourceRevision}${named.length > 1 ? `, scope heads ${named.slice(1).map(([sha]) => sha.slice(0, 12)).join(', ')}` : ''})`)
   }
+  if (created) writeFileSync(freshFile, String(await gitObjectBytes(gitDir, run)))
   return { reset }
 }

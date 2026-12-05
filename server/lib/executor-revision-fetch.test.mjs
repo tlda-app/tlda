@@ -148,6 +148,9 @@ test('a revision git over its bound is fetched afresh, and still holds every nam
   assert.ok(reset >= before, 'over the bound: reset, reporting what it held')
   assert.ok(existsSync(join(gitDir, 'shallow')))
   for (const sha of [server.revisions[5], server.revisions[1]]) assert.equal(git(gitDir, ['cat-file', '-t', sha]), 'commit')
+  // A fresh fetch larger than the bound does not refetch on every build: the
+  // floor is twice the fresh size.
+  assert.equal((await fetchJobRevision({ gitDir, remote: server.url, job, run, boundBytes: 1 })).reset, null, 'fresh and over the bound: kept')
 })
 
 test('a reading map whose recorded input is not in the git is not reusable, rather than failing the build', async t => {
