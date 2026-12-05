@@ -3115,6 +3115,10 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const sensorTopRef = useRef(ANCHORED_SENSOR_MID)
   const tailModeRef = useRef(true)
   const lastWheelRef = useRef<{ at: number, deltaY: number, deltaMode: number } | null>(null)
+  // Touch and keys move the scroller without a wheel. Recorded like the wheel
+  // so a follow-off snapshot shows whether any input preceded it.
+  const lastTouchRef = useRef<{ at: number } | null>(null)
+  const lastKeyRef = useRef<{ at: number, key: string } | null>(null)
   const followOffSettleTimerRef = useRef(0)
   // True while a departure is armed but not yet committed. The geometry/
   // resize effects and the new-content effect below re-sync modelTopRef to
@@ -3205,6 +3209,8 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     const lastRow = lastKey ? rowElsRef.current.get(lastKey) : null
     const slice = sliceRef.current
     const wheel = lastWheelRef.current
+    const touch = lastTouchRef.current
+    const key = lastKeyRef.current
     const now = Date.now()
     return {
       requestedTop,
@@ -3228,6 +3234,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       wheelDeltaY: wheel?.deltaY ?? null,
       wheelDeltaMode: wheel?.deltaMode ?? null,
       wheelAgeMs: wheel ? now - wheel.at : null,
+      touchAgeMs: touch ? now - touch.at : null,
+      key: key?.key ?? null,
+      keyAgeMs: key ? now - key.at : null,
     }
   }, [itemKeys, tailTop, viewportHeight])
 
@@ -4274,6 +4283,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       onWheel={(event) => {
         lastWheelRef.current = { at: Date.now(), deltaY: event.deltaY, deltaMode: event.deltaMode }
       }}
+      onTouchStartCapture={() => { lastTouchRef.current = { at: Date.now() } }}
+      onTouchMoveCapture={() => { lastTouchRef.current = { at: Date.now() } }}
+      onKeyDownCapture={(event) => { lastKeyRef.current = { at: Date.now(), key: event.key } }}
       onPointerDownCapture={event => noteRowAction(event.target)}
       onClickCapture={event => {
         // The remnant landing already positions this row. Keyboard activation

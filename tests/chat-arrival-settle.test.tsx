@@ -219,6 +219,11 @@ async function mountList({ rowCount = 50 } = {}) {
       el.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
     })
   }
+  const fireOnScroller = async (type, init = {}) => {
+    await act(async () => {
+      scroller().dispatchEvent(Object.assign(new dom.window.Event(type, { bubbles: true }), init))
+    })
+  }
   const appendRow = async (key, h = ROW_H) => {
     items = [...items, { key }]
     heights.set(key, h)
@@ -303,7 +308,7 @@ async function mountList({ rowCount = 50 } = {}) {
     await act(async () => root.unmount())
     dom.window.close()
   }
-  return { listRef, transitions, readModelTop, scrollBy, appendRow, setItems, resizeRowAndFlush, growViewport, quiet, unmount }
+  return { listRef, transitions, readModelTop, scrollBy, fireOnScroller, appendRow, setItems, resizeRowAndFlush, growViewport, quiet, unmount }
 }
 
 test('an arrival inside the follow-off settle window holds position', async () => {
@@ -504,3 +509,26 @@ for (const order of ['browser', 'scroll-first']) {
     }
   })
 }
+
+test('a follow-off snapshot says whether touch or key input preceded it', async () => {
+  const list = await mountList()
+  try {
+    await list.scrollBy(-100)
+    await list.quiet(SETTLE_MS)
+    const bare = list.transitions.at(-1)?.detail
+    assert.equal(bare?.touchAgeMs, null, 'no touch recorded')
+    assert.equal(bare?.keyAgeMs, null, 'no key recorded')
+    list.listRef.current.scrollToTail()
+    await list.fireOnScroller('touchstart')
+    await list.fireOnScroller('keydown', { key: 'PageUp' })
+    await list.scrollBy(-100)
+    await list.quiet(SETTLE_MS)
+    const detail = list.transitions.at(-1)?.detail
+    assert.equal(list.transitions.at(-1)?.following, false)
+    assert.ok(Number.isFinite(detail?.touchAgeMs) && detail.touchAgeMs >= 0, 'touch age recorded')
+    assert.ok(Number.isFinite(detail?.keyAgeMs) && detail.keyAgeMs >= 0, 'key age recorded')
+    assert.equal(detail?.key, 'PageUp')
+  } finally {
+    await list.unmount()
+  }
+})
