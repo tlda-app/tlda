@@ -1,12 +1,10 @@
 import path from 'node:path'
 import { scanMarkdownDeps } from './markdown-deps.mjs'
 import { scanTexDeps } from './tex-deps.mjs'
+import { BUILD_OWNER_ORDER, DOCUMENT_EXTENSION_FORMATS, DOCUMENT_FORMATS, formatForDocumentPath } from './root-formats.mjs'
 
-// `lean` is a declared format only: a Lean file a person files as a document
-// (an upload with no live source gets one) is declared with it. It is not in
-// DOCUMENT_EXTENSION_FORMATS below, so a `.lean` file is never inferred to be
-// a document -- the Lean companions beside a paper stay source, not documents.
-const DOCUMENT_FORMATS = new Set(['svg', 'png', 'html', 'diff', 'slides', 'markdown', 'qmd', 'pdf', 'lean'])
+export { formatForDocumentPath }
+
 
 export function normalizeDocumentRoots(documentRoots, { mainFile = null, mainFormat = null, existing = [] } = {}) {
   const roots = Array.isArray(documentRoots) ? documentRoots : []
@@ -55,7 +53,6 @@ export function normalizeDocumentRoots(documentRoots, { mainFile = null, mainFor
  * page of its own (pdf-root-page.mjs). Null when the project declares no
  * document.
  */
-const BUILD_OWNER_ORDER = ['qmd', 'html', 'slides', 'svg', 'markdown', 'pdf']
 
 export function buildFormatOf(project) {
   const formats = new Set(normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null }).map(root => root.format))
@@ -156,52 +153,10 @@ export function quartoDocumentRootPaths(paths, project = {}) {
 
 
 
-/**
- * Extensions that can BE a document. Everything else in the tree -- images,
- * `.sty`, `.bib`, `.cls` -- is only ever something a document points at.
- *
- * Kept as a map rather than a list because the format is the other half of what
- * a caller needs, and deriving it separately is how two places end up
- * disagreeing about what a `.qmd` is.
- */
-const DOCUMENT_EXTENSION_FORMATS = new Map([
-  ['.tex', 'svg'],
-  ['.md', 'markdown'],
-  ['.markdown', 'markdown'],
-  ['.qmd', 'qmd'],
-  ['.html', 'html'],
-  ['.htm', 'html'],
-  // A PDF is a document in its own right, and it is the one entry here whose
-  // document needs no toolchain to render -- poppler reads its pages, sizes and
-  // word geometry straight out of the file. That is what makes a paper readable
-  // on a machine with no TeX.
-  //
-  // It is NOT in SCANNABLE below: a PDF points at nothing, so it is always a
-  // root and never an edge. Note the asymmetry with the source rules -- a `.pdf`
-  // sitting beside a `.tex` is that paper's OUTPUT and must not become a
-  // document, which `shared/source-manifest.mjs` and `server/lib/shadow-repo.mjs`
-  // each decide by their own test. This map only says what a `.pdf` IS once
-  // something has already decided it is a document root.
-  ['.pdf', 'pdf'],
-])
 
 /** Extensions whose contents can point at other files. */
 const SCANNABLE = new Set(['.tex', '.md', '.markdown', '.qmd'])
 
-/**
- * The format of a document, from the file itself.
- *
- * Exported so the one place that still *stores* a root does not have to invent
- * its own answer. The chat click-adopt path appended `format: 'markdown'`
- * literally, whatever was clicked, so a `.tex` adopted as a root was recorded as
- * markdown -- which then selected the markdown closure for it and lost its
- * figures by a second route.
- *
- * Null for a path that is not a document at all.
- */
-export function formatForDocumentPath(file) {
-  return DOCUMENT_EXTENSION_FORMATS.get(path.extname(String(file || '')).toLowerCase()) || null
-}
 
 const normalize = value => String(value || '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
 

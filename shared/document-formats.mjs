@@ -1,4 +1,6 @@
-import { buildFormatOf } from './document-roots.mjs'
+// Browser-safe: the viewer imports this module, so it must not reach Node-only
+// modules through document-roots.mjs.
+import { ownerFormatOfRoots } from './root-formats.mjs'
 
 /**
  * document-formats.mjs — which document formats own their own page-info.json.
@@ -177,11 +179,7 @@ const declaresRoots = project => Array.isArray(project?.documentRoots) && projec
 export function owningFormat(project) {
   // A record that declares no roots predates them, and keeps its own answer.
   if (!declaresRoots(project)) return project?.format ?? null
-  try {
-    return buildFormatOf(project)
-  } catch {
-    return null
-  }
+  return ownerFormatOfRoots(project)
 }
 
 export const sourceFormat = project => documentAxes(project).sourceFormat
