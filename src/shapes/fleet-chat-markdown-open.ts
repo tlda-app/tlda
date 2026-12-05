@@ -22,6 +22,7 @@ import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-
 import { documentPreviewTarget, loadDocumentLinkPreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
 import { firstTypesetLine, resolveSourcePlace } from '../sourceMap'
+import { navigateToSourcePage } from '../panels/helpers'
 import { updateReferenceDocviews } from '../docviewReference'
 import { pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from '../synctexAnchor'
 import { PDF_HEIGHT } from '../layoutConstants'
@@ -366,7 +367,7 @@ export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: 
   return true
 }
 
-type SourcePlace = { reached: true; projectPath: string; page: string | null; reason?: string } | { reached: false; reason?: string }
+type SourcePlace = { reached: true; projectPath: string; page: string | null; pageSource?: string | null; reason?: string } | { reached: false; reason?: string }
 
 async function readSourcePlace(project: string, path: string, eventId: string | null): Promise<SourcePlace> {
   const params = new URLSearchParams({ path })
@@ -430,6 +431,8 @@ export function openSourcePlaceChip(editor: Editor, target: HTMLElement, beside?
     } else if (place.reached && !place.page) {
       note = `${place.projectPath} is part of ${project}: ${place.reason}. Shown as text; nothing was added.`
     } else if (place.reached) {
+      // This project's own page: go to it in the workspace, where it is live.
+      if (place.pageSource && navigateToSourcePage(mainEditor, place.pageSource)) return
       const rect = (beside || element).getBoundingClientRect()
       mainEditor.markHistoryStoppingPoint()
       await openChatDocument(mainEditor, { x: rect.right + 16, y: element.getBoundingClientRect().top }, `/docs/${project}/${place.page}`, title, undefined, 'click')

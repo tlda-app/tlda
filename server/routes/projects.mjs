@@ -1162,18 +1162,21 @@ router.get('/:name/source-place', requireRead, async (req, res) => {
     // included fragment opens at the one page there is, and with several pages
     // has none of its own.
     let page = null
+    let pageSource = projectPath
     if (/\.tex$/i.test(projectPath)) {
       page = `${String(project.mainFile || projectPath).replace(/\.tex$/i, '')}.html`
     } else {
       const manifest = await readFile(join(getOutputDir(name), 'document-manifest.json'), 'utf8').then(JSON.parse, () => null)
       const pages = Array.isArray(manifest?.pages) ? manifest.pages.filter(entry => typeof entry?.file === 'string') : []
-      page = (pages.find(entry => entry.source?.file === projectPath) || (pages.length === 1 ? pages[0] : null))?.file || null
+      const entry = pages.find(item => item.source?.file === projectPath) || (pages.length === 1 ? pages[0] : null)
+      page = entry?.file || null
+      pageSource = typeof entry?.source?.file === 'string' ? entry.source.file : null
       if (!page) {
         return res.json({ reached: true, projectPath, page: null, revision,
           reason: pages.length ? `${projectPath} is included by one of ${name}'s ${pages.length} pages and has no page of its own` : `${name} has no built page yet` })
       }
     }
-    res.json({ reached: true, projectPath, page, revision })
+    res.json({ reached: true, projectPath, page, pageSource, revision })
   } catch (error) {
     res.status(error.status || 500).json({ error: error?.message || String(error) })
   }

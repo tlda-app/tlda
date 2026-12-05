@@ -79,6 +79,45 @@ export function navigateTo(editor: Editor, canvasX: number, canvasY: number, pag
   editor.centerOnPoint({ x, y: canvasY }, { animation: { duration: 300 } })
 }
 
+// Multipage HTML: switch TLDraw page and center on the shape.
+function centerHtmlPage(editor: Editor, tlPageId: TLPageId, pageShape: HtmlPageNavShape | undefined) {
+  recordAnnotationViewerNavigationStart()
+  const pageChanged = tlPageId !== editor.getCurrentPageId()
+  const fromShape = !pageChanged ? currentHtmlPageShape(editor) : undefined
+  if (pageChanged) editor.setCurrentPage(tlPageId)
+  const centerTarget = () => {
+    const shape = pageShape || currentHtmlPageShape(editor)
+    if (!shape) return
+    if (!pageChanged) wrapHudBetweenShapes(editor, fromShape, shape)
+    const vpH = editor.getViewportPageBounds().h
+    editor.centerOnPoint(
+      { x: shape.x + shape.props.w / 2, y: shape.y + vpH * 0.3 },
+      { animation: { duration: 300 } },
+    )
+  }
+  // TLDraw restores a page's saved camera during the page switch. Centering
+  // in that same tick is overwritten by the restore.
+  if (pageChanged) setTimeout(centerTarget, 100)
+  else centerTarget()
+}
+
+/**
+ * Go to the project page rendered from `source` (its `html-page` shape's
+ * `props.source`), on whichever TLDraw page holds it. False when the workspace
+ * has no such page.
+ */
+export function navigateToSourcePage(editor: Editor, source: string): boolean {
+  const shape = editor.store.allRecords()
+    .map(record => htmlPageNavShape(record))
+    .find(candidate => {
+      const raw = candidate as (HtmlPageNavShape & { props: { source?: string }; meta?: Record<string, unknown> }) | undefined
+      return raw && raw.props.source === source && !raw.meta?.temporaryMarkdownColumn && !raw.meta?.spatialWorldDocument
+    })
+  if (!shape) return false
+  centerHtmlPage(editor, shape.parentId, shape)
+  return true
+}
+
 export function navigateToPage(editor: Editor, doc: Pick<ProjectContextValue, 'pages'>, pageNum: number) {
   const pageIndex = pageNum - 1
   if (pageIndex < 0 || pageIndex >= doc.pages.length) return
@@ -87,25 +126,7 @@ export function navigateToPage(editor: Editor, doc: Pick<ProjectContextValue, 'p
   const tlPageId = (pageShape?.parentId as TLPageId | undefined) || existingDocumentPageId(editor, page.tldrawPageId, pageNum)
 
   if (tlPageId) {
-    recordAnnotationViewerNavigationStart()
-    // Multipage HTML: switch TLDraw page and center on the shape
-    const pageChanged = tlPageId !== editor.getCurrentPageId()
-    const fromShape = !pageChanged ? currentHtmlPageShape(editor) : undefined
-    if (pageChanged) editor.setCurrentPage(tlPageId)
-    const centerTarget = () => {
-      const shape = pageShape || currentHtmlPageShape(editor)
-      if (!shape) return
-      if (!pageChanged) wrapHudBetweenShapes(editor, fromShape, shape)
-      const vpH = editor.getViewportPageBounds().h
-      editor.centerOnPoint(
-        { x: shape.x + shape.props.w / 2, y: shape.y + vpH * 0.3 },
-        { animation: { duration: 300 } },
-      )
-    }
-    // TLDraw restores a page's saved camera during the page switch. Centering
-    // in that same tick is overwritten by the restore.
-    if (pageChanged) setTimeout(centerTarget, 100)
-    else centerTarget()
+    centerHtmlPage(editor, tlPageId, pageShape)
   } else {
     // SVG/slides: center the slide in the viewport
     navigateTo(editor, page.bounds.x + page.bounds.width / 2, page.bounds.y + page.bounds.height / 2)

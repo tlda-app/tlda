@@ -100,7 +100,9 @@ test('a Quarto file opens at the page the build made from it, not one named afte
     assert.deepEqual([fragment.reached, fragment.page], [true, null], 'an included fragment has no page of its own among several')
     assert.match(fragment.reason, /included by one of paper's 2 pages/)
     writePages([{ file: 'chapters/one-solutions.html', source: { file: 'chapters/one.qmd' } }])
-    assert.equal((await place(`${CHECKOUT}/chapters/_shared.qmd`)).body.page, 'chapters/one-solutions.html', 'with one page, the fragment is in it')
+    const single = (await place(`${CHECKOUT}/chapters/_shared.qmd`)).body
+    assert.equal(single.page, 'chapters/one-solutions.html', 'with one page, the fragment is in it')
+    assert.equal(single.pageSource, 'chapters/one.qmd', 'the page is named by the source the workspace shows it from')
   })
 })
 
