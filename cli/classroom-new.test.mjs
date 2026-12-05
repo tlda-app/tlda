@@ -191,12 +191,14 @@ test('a course that has its R helpers on main gets their setup chunk in every ne
   assert.equal(chapter.code, 0, chapter.stderr)
   const chText = readFileSync(join(course, '_projects', 'chapter-point-and-interval-estimates', 'chapters', 'chapter-point-and-interval-estimates.qmd'), 'utf8')
   assert.match(chText, /^```\{r\}\n#\| label: class-library\n#\| cache: false\n#\| include: false\n/m)
+  assert.match(chText, /if \(!length\(library\.files\)\) stop\("class library missing at shared\/qtm285base\/R"\)/)
   assert.doesNotMatch(chText.split('---')[1], /\bcache\s*:/)
 
   const deck = await run(course, server, 'deck', 'chapter-sampling-slides')
   assert.equal(deck.code, 0, deck.stderr)
   const deckText = readFileSync(join(course, '_projects', 'chapter-sampling-slides', 'decks', 'chapter-sampling-slides.qmd'), 'utf8')
   assert.match(deckText, /::: \{\.hidden\}\n\n```\{r\}\n#\| label: class-library\n#\| cache: false\n#\| include: false\n/)
+  assert.match(deckText, /if \(!length\(library\.files\)\) stop\("class library missing at shared\/qtm285base\/R"\)/)
   assert.doesNotMatch(deckText.split('---')[1], /\bcache\s*:/)
 })
 

@@ -189,15 +189,18 @@ export function withBookChapter(configText, path) {
 // The course's own setup chunk for its R helpers, as its `bin/new-item.py`
 // writes it for each kind. Without it a new item's first chunk that calls a
 // course helper fails, in tlda and in Positron alike.
+// Loud when the library is missing: the silent `for (f in list.files(...))`
+// sources nothing and lets the document fail later, at its first helper call.
+const LOAD_CLASS_LIBRARY = [
+  'library.files = sort(list.files("shared/qtm285base/R", pattern = "[.][Rr]$", full.names = TRUE))',
+  'if (!length(library.files)) stop("class library missing at shared/qtm285base/R")',
+  'for (f in library.files) source(f)',
+]
+const CLASS_LIBRARY_CHUNK = ['```{r}', '#| label: class-library', '#| cache: false', '#| include: false', ...LOAD_CLASS_LIBRARY, '```']
 const CLASS_LIBRARY = {
-  chapter: ['```{r}', '#| label: class-library', '#| cache: false', '#| include: false',
-    'for (f in sort(list.files("shared/qtm285base/R", pattern = "[.][Rr]$", full.names = TRUE))) source(f)', '```'],
-  deck: ['::: {.hidden}', '', '```{r}', '#| label: class-library', '#| cache: false', '#| include: false',
-    'for (f in sort(list.files("shared/qtm285base/R", pattern = "[.][Rr]$", full.names = TRUE))) source(f)', '```', '', ':::'],
-  homework: ['```{r}', '#| label: class-library', '#| cache: false', '#| include: false',
-    'library.files = sort(list.files("shared/qtm285base/R", pattern = "[.][Rr]$", full.names = TRUE))',
-    'if (!length(library.files)) stop("class library missing at shared/qtm285base/R")',
-    'for (f in library.files) source(f)', '```'],
+  chapter: CLASS_LIBRARY_CHUNK,
+  deck: ['::: {.hidden}', '', ...CLASS_LIBRARY_CHUNK, '', ':::'],
+  homework: CLASS_LIBRARY_CHUNK,
 }
 
 /**
