@@ -15,7 +15,8 @@ contributor architecture notes (see `.github/workflows/release.yml`).
 - [Start here](start-here.md) and [setting up tlda from a Claude Code
   session](claude-cloud-setup.md) — a private Fly.io + Tailscale server with
   Claude Code on the web agents, set up by talking to Claude: the chat half
-  guides the accounts and keys, the code half deploys and links a paper
+  guides the accounts and keys, the code half deploys and links a paper;
+  [the clean-run test](selfhost-clean-run.md) checks that path with new accounts
 - [Fleet agent guide](fleet-agents.md) — how agents log in, communicate, and work an obligation
 - [Cloud agent setup](cloud-fleet-workers.md) — dot/ChatGPT, Codex cloud/Work,
   and Claude cloud: connection, identity, notifications, and verification
