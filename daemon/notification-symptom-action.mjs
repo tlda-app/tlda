@@ -72,43 +72,6 @@ export function suggestRestartDue(lastSuggestMs, nowMs, cooldownMs) {
   return (nowMs - lastSuggestMs) >= cooldownMs
 }
 
-/**
- * After a notification's wake is refused at the agent cap, the next wake for
- * the same agent is skipped for `WAKE_CAP_COOLDOWN_MS`, unless a census since
- * the refusal found fewer agents awake. Each notification to a sleeping agent
- * asks for a wake, so a burst of notifications at a full cap was a burst of
- * refused wakes, each paying for a census of the box. A skipped wake loses
- * nothing: the mail is in the inbox, and the next notification after the
- * cooldown, or after a slot frees, asks again.
- */
-export const WAKE_CAP_COOLDOWN_MS = 60_000
-
-export function wakeCapCooldownActive(refusal, { nowMs, census = null, cooldownMs = WAKE_CAP_COOLDOWN_MS }) {
-  if (!refusal) return false
-  if (nowMs - refusal.atMs >= cooldownMs) return false
-  if (census && census.atMs > refusal.atMs && Number.isFinite(refusal.awake) && census.awake < refusal.awake) return false
-  return true
-}
-
-// Per-agent memory of cap-refused notification wakes, read against the cap
-// gate's last census. In memory by design: a daemon restart clears it, and the
-// bounded worst case is one refused wake per agent after a restart.
-export function createWakeCapCooldown({ census, now = Date.now, cooldownMs = WAKE_CAP_COOLDOWN_MS }) {
-  const refusals = new Map()
-  return {
-    // The refusal that still holds this agent's wake back, or null.
-    skip(agentId) {
-      const refusal = refusals.get(agentId)
-      if (wakeCapCooldownActive(refusal, { nowMs: now(), census: census(), cooldownMs })) return refusal
-      refusals.delete(agentId)
-      return null
-    },
-    noteFailure(agentId, error) {
-      if (error?.code === 'cap-refused') refusals.set(agentId, { atMs: now(), awake: census()?.awake ?? NaN })
-    },
-  }
-}
-
 export async function performNotificationSymptomAction({ symptom, ensureProcess, suggestRestart }) {
   const action = actionForSymptom(symptom)
   if (!action) return null
