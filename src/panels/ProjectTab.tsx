@@ -8,10 +8,7 @@ import {
   currentSpatialDocument,
   getSavedSpatialMapView,
   openSpatialDocument,
-  placeSpatialDocument,
   saveSpatialMapView,
-  spatialDocumentIdentity,
-  spatialDocumentShapeId,
   spatialWorldBounds,
   spatialWorldDocuments,
   spatialMapActivationSource,
@@ -24,8 +21,8 @@ import { keepDeckPresentation } from '../deckNavHandshake'
 import { htmlIframeElements } from '../htmlIframeRegistry'
 import { htmlDocHealth } from '../shapes/HtmlPageShape'
 import type { DocHealthReport } from '../shapes/HtmlPageShape'
+import { placeProjectDocument, placedProjectPaths, unplacedProjectDocuments, type ProjectDocument } from '../projectDocumentPlacement'
 
-type ProjectDocument = { sourceFile: string; outputFile: string; title: string; format: string }
 export function ProjectTab({ query = '' }: { query?: string }) {
   const editor = useEditor()
   const project = useContext(ProjectContext)
@@ -75,32 +72,13 @@ export function ProjectTab({ query = '' }: { query?: string }) {
     if (node.documentRef.kind !== 'primary' && !node.documentRef.path) continue
     mapRows.push({ key: node.id, title: node.title, nodeId: node.id })
   }
-  // A declared root that is not on the map yet -- a lazy Markdown note beside
-  // a deck -- is still one of the project's documents, and this panel is the
-  // way onto it. Removing these rows (237ee9836) left such a document with no
-  // way onto the canvas at all. An SVG output is a TeX target the primary
-  // build places itself, so it has no unplaced path here.
-  // The primary document's map node carries no path; its pages' URLs do.
-  const primaryPaths = useValue('project-tab-primary-paths', () => {
-    const prefix = `/docs/${encodeURIComponent(project?.projectName ?? '')}/`
-    return editor.getCurrentPageShapes().flatMap(anyShape => {
-      const shape = anyShape as { type: string, meta?: Record<string, unknown>, props: unknown }
-      if (shape.type !== 'html-page' || shape.meta?.spatialWorldDocument || shape.meta?.temporaryMarkdownColumn) return []
-      const url = String((shape.props as { url?: unknown }).url || '')
-      const pathname = url ? new URL(url, window.location.href).pathname : ''
-      return pathname.startsWith(prefix) ? [decodeURIComponent(pathname.slice(prefix.length))] : []
-    })
-  }, [editor, project?.projectName])
-  const placedPaths = new Set([
-    ...primaryPaths,
-    ...nodes.flatMap(node => node.documentRef.path ? [node.documentRef.path] : []),
-  ].flatMap(path => [path, path.replace(/^_book\//, '')]))
-  const unplacedDocuments = projectDocuments.filter(document =>
-    document.format !== 'svg' &&
-    !placedPaths.has(document.outputFile) &&
-    !placedPaths.has(document.outputFile.replace(/^_book\//, '')) &&
-    (!normalizedQuery || document.title.toLowerCase().includes(normalizedQuery)),
-  )
+  // A declared root that is not on the map yet is still one of the project's
+  // documents, and this panel is a way onto it. The editor places every one on
+  // load (projectDocumentPlacement); a row stays here until that has happened.
+  const placedPaths = useValue('project-tab-placed-paths',
+    () => placedProjectPaths(editor, project?.projectName ?? '', nodes), [editor, project?.projectName, nodes])
+  const unplacedDocuments = unplacedProjectDocuments(projectDocuments, placedPaths)
+    .filter(document => !normalizedQuery || document.title.toLowerCase().includes(normalizedQuery))
   const visibleProjectRows = mapRows
     .filter(row => !normalizedQuery || row.title.toLowerCase().includes(normalizedQuery))
     .sort((a, b) => {
@@ -153,34 +131,7 @@ export function ProjectTab({ query = '' }: { query?: string }) {
     if (!project?.projectName) return
     const source = spatialMapActivationSource(editor, nodes)
     if (!source) return
-    const url = `/docs/${encodeURIComponent(project.projectName)}/${document.outputFile}`
-    const identity = spatialDocumentIdentity(document.title, url, { materializedFile: document.outputFile })
-    const shapeId = spatialDocumentShapeId(identity)
-    // The page names its source file, as every other document page does: notes
-    // anchored to source read it (annotationSourceAnchor). A page opened before
-    // it was set gets it now.
-    const existing = editor.getShape(shapeId) as { props?: { source?: string } } | undefined
-    if (existing && document.sourceFile && !existing.props?.source) {
-      editor.run(() => editor.updateShape({ id: shapeId, type: 'html-page', props: { source: document.sourceFile } } as never), { ignoreShapeLock: true })
-    }
-    if (!existing) {
-      const bounds = placeSpatialDocument(editor, identity, source, { w: 800, h: 1200 }, editor.getViewportPageBounds().center)
-      editor.createShape({
-        id: shapeId,
-        type: 'html-page',
-        x: bounds.x,
-        y: bounds.y,
-        isLocked: true,
-        props: { w: 800, h: 1200, url, ...(document.sourceFile ? { source: document.sourceFile } : {}) },
-        meta: {
-          spatialWorldDocument: true,
-          spatialWorldIdentity: identity,
-          spatialWorldTitle: document.title,
-          materializedDoc: project.projectName,
-          materializedFile: document.outputFile,
-        },
-      } as never)
-    }
+    const shapeId = placeProjectDocument(editor, project.projectName, document, source)
     const target = spatialWorldDocuments(editor, project.projectName, project.title).find(node => node.id === shapeId)
     if (!target) return
     recordPlaceDeparture(editor)

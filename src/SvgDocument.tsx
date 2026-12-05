@@ -58,6 +58,8 @@ import { dispatchFleetHudReset } from './wm/editor-host-bridge'
 import { installTldaShapeLayers } from './wm/tlda-shape-layers'
 import { installProjectLayerModel } from './wm/project-layer-model'
 import { log } from './logger'
+import { firstDeclaredRootNode, placeEveryProjectDocument } from './projectDocumentPlacement'
+import { focusSpatialDocument } from './spatialDocumentWorld'
 import { dispatchShapeRenderError } from './shape-error-surface'
 import { ClusterShapeUtil } from './shapes/ClusterShape'
 import { EditCardShapeUtil } from './shapes/EditCardShape'
@@ -1810,6 +1812,18 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                 // again discards pans made to reveal the HUD band above it.
                 // Explicit slide/camera links still own their landing.
                 editor.setCamera(session.camera)
+              }
+              // Every document of the project is a column beside the built one
+              // (projectDocumentPlacement). A first visit -- no link naming a
+              // place, no saved view -- lands on the first declared root. The
+              // writing app only: a published reader neither lists nor writes.
+              const firstVisit = !(initialCamera && !resumeEntry) && !session?.camera
+              if (PAGES_FROM !== 'files' && !editor.getIsReadonly()) {
+                placeEveryProjectDocument(editor, document.name).then(({ documents, roots, nodes }) => {
+                  if (!firstVisit || isPresentation) return
+                  const first = firstDeclaredRootNode(roots, documents, nodes)
+                  if (first && first.documentRef.kind !== 'primary') focusSpatialDocument(editor, first)
+                }).catch(error => log.warn('documents', `${document.name}: its documents were not placed`, { error: String(error) }))
               }
               if (initialCamera && !isPresentation) {
                 try { window.history.replaceState({ ...window.history.state, tldaReaderRoom: roomId }, '') } catch { /* restricted history */ }

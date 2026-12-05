@@ -86,7 +86,7 @@ import { isManagedSourcePath, normalizeSourceManifest, referencedRootsFromPaths,
 import historyRoutes from './history.mjs'
 import { getRoomRecords, getRecord, putShape, updateShape, deleteShape, onShapeChange, getOrCreateRoom, broadcastSignal, getLastSignal, onSignal, replaceRoomSnapshot, getShapesAt, emitGlobalEvent, onGlobalEvent, UntypedRoomRecordError, LockedSourceCardError } from '../lib/sync-rooms.mjs'
 import { getActiveEnvName, getFleetServerUrl, getServerUrl } from '../../shared/config.mjs'
-import { FORMATS_WITH_OWN_PAGE_INFO, documentAxes } from '../../shared/document-formats.mjs'
+import { FORMATS_WITH_OWN_PAGE_INFO } from '../../shared/document-formats.mjs'
 import { gitBlobId } from '../../shared/git-blob-id.mjs'
 import { writeSentinel } from '../lib/sentinel.mjs'
 import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
@@ -1842,7 +1842,8 @@ router.get('/:name/files', requireRead, async (req, res) => {
   const rootDocuments = await projectDocumentRoots(req.params.name)
   // A TeX root in a project whose build does not compile TeX is listed at its
   // source page (unbuiltTexColumns), not at pages that will never exist.
-  const texUnbuilt = documentAxes(project).renderer !== 'latex'
+  // A TeX root is unbuilt here when TeX does not own the build (other-documents.mjs).
+  const texUnbuilt = buildFormatOf(project) !== 'svg'
   const documents = []
   for (const root of rootDocuments) {
     if (root.format === 'markdown') {
