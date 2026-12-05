@@ -49,7 +49,9 @@ process.stdin.setRawMode(true)
 const received = []
 let buf = ''
 function draw() {
-  const status = mode === 'busy' ? ['• Working (7s • esc to interrupt)', ''] : ['■ Conversation interrupted - use /feedback if something went wrong', '']
+  const status = mode === 'busy' ? ['• Working (7s • esc to interrupt)', '']
+    : mode === 'background' ? ['■ Conversation interrupted - use /feedback if something went wrong', '\\x1b[2m  1 background terminal running · /ps to view · /stop to close\\x1b[0m']
+    : ['■ Conversation interrupted - use /feedback if something went wrong', '']
   const composer = buf ? '\\x1b[1m›\\x1b[0m ' + buf : '\\x1b[1m›\\x1b[0m \\x1b[2mAsk Codex to do anything\\x1b[0m'
   const lines = [...received.map(line => '${MARKER}' + line), ...status, composer, '', '  GPT-6.2-Sol low · /example/work · Run sleep command', '  ← for agents · ? for shortcuts']
   process.stdout.write('\\x1b[2J\\x1b[H' + lines.join('\\r\\n'))
@@ -97,6 +99,18 @@ test('a notice to an interrupted, idle Codex is typed past the stranded doorbell
   assert.equal(await deliverChannelNotice(NOTICE, { fromBroker: true, priority: 'normal', unread: 1, eventIds: [501] }), true)
   assert.deepEqual(received(session), [NOTICE])
   assert.deepEqual(codexCalls(), [], 'no second doorbell is queued behind the stranded one')
+})
+
+// codex-stranded-probe, 2026-12-05: the interrupted turn left its `sleep` in a
+// background terminal, and Codex drew that status row between the
+// interruption and the composer.
+test('a notice to an interrupted Codex with a background terminal running is typed', { skip }, async () => {
+  __resetTerminalNoticeGateForTest()
+  const session = startPane('background')
+  process.env.FLEET_TMUX_SESSION = session
+  assert.equal(await deliverChannelNotice(NOTICE, { fromBroker: true, priority: 'normal', unread: 1, eventIds: [503] }), true)
+  assert.deepEqual(received(session), [NOTICE])
+  assert.deepEqual(codexCalls(), [])
 })
 
 // The control: mid-turn, Codex will pop the queued doorbell when the turn

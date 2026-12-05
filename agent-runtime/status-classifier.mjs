@@ -336,7 +336,11 @@ export function codexIdleFooter(footer) {
 // that agent is waiting for input. Before this, such an agent read `unknown`
 // indefinitely, and nothing read it as idle.
 const CODEX_INTERRUPTED_RE = /^■ Conversation interrupted\b/
-function codexInterruptedAtEmptyComposer(pane) {
+// A command the interrupted turn left running in a background terminal adds a
+// status row between the interruption and the composer (captured 2026-12-05):
+// `  1 background terminal running · /ps to view · /stop to close`.
+const CODEX_BACKGROUND_TERMINAL_RE = /^\d+ background terminals? running · \/ps to view · \/stop to close$/
+function codexInterruptedAtEmptyComposer(pane, { backgroundTerminal = false } = {}) {
   // Ghost spans are stripped from the composer alone: Codex draws its live
   // status line dim too, and stripping it everywhere would delete a `Working`
   // line sitting between the interruption and the composer.
@@ -344,7 +348,18 @@ function codexInterruptedAtEmptyComposer(pane) {
     .map(line => (line.replace(ANSI_RE, '').trimStart().startsWith('›') ? stripGhostSpans(line) : line.replace(ANSI_RE, '')).trim())
     .filter(line => line && !/^─+$/.test(line))
   const at = lines.findLastIndex(line => line.startsWith('›'))
-  return at >= 1 && lines[at] === '›' && CODEX_INTERRUPTED_RE.test(lines[at - 1]) && codexIdleFooter(lines.slice(at + 1))
+  const above = backgroundTerminal && at >= 2 && CODEX_BACKGROUND_TERMINAL_RE.test(lines[at - 1]) ? at - 2 : at - 1
+  return above >= 0 && lines[at] === '›' && CODEX_INTERRUPTED_RE.test(lines[above]) && codexIdleFooter(lines.slice(at + 1))
+}
+
+// Whether an interrupted Codex is waiting for input, for delivering a notice.
+// Unlike paneReadyForInput, a command still running in a background terminal
+// does not count against it: no turn is running, so a typed notice starts
+// one. paneReadyForInput keeps that row as not idle, because it feeds the
+// hibernation decision, and hibernating would stop the background command.
+export function codexAwaitingInputAfterInterrupt(pane = '') {
+  if (dialogAwaitingKeypress(pane)) return false
+  return codexInterruptedAtEmptyComposer(pane, { backgroundTerminal: true })
 }
 
 export function paneReadyForInput(harnessKind, pane = '') {

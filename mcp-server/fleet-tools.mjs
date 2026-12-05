@@ -130,7 +130,7 @@ import {
 } from '../shared/fleet-transport.mjs';
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs';
 import { formatLoginMarker } from '../agent-runtime/daemon-jsonl-hot-path.mjs';
-import { codexFooterContent, codexIdleFooter, dialogAwaitingKeypress, paneReadyForInput, stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
+import { codexAwaitingInputAfterInterrupt, codexFooterContent, codexIdleFooter, dialogAwaitingKeypress, stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
 import { resolveMintFacts } from '../daemon/mint-store.mjs';
 import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHaveNativeChildren, subagentForToolUse } from './lib/native-parent-thread.mjs';
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
@@ -7979,7 +7979,7 @@ async function deliverCodexInboxNotice(content, meta) {
     const resolvedThreadId = process.env.CODEX_THREAD_ID || parentMintFacts().sessionId || undefined;
     const stranded = findPendingCodexInboxDoorbell({ threadId: resolvedThreadId });
     // An unreadable pane is not idle evidence: keep the queued doorbell's dedup.
-    if (stranded && paneReadyForInput('codex', await tmuxCapturePaneStyled(session).catch(() => ''))) {
+    if (stranded && codexAwaitingInputAfterInterrupt(await tmuxCapturePaneStyled(session).catch(() => ''))) {
       process.stderr.write(`[fleet-channel] codex inbox queue holds doorbell ${stranded.queueId} behind an interrupted turn; typing this notice instead\n`);
       return CODEX_TYPE_INSTEAD;
     }
