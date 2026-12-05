@@ -406,64 +406,77 @@ async function decoratePublishedSitePages(root, pages, courseId) {
 }
 
 /**
- * Rewrite the posted book manifest from the book's declared entries, so the
- * book's membership and order are the current `book.chapters` on every post,
- * not whatever the last full render left. `entries` is
- * `declaredEntriesOfRevision`'s answer: `{ path }` per declared `.qmd`, in
- * declaration order.
+ * Rewrite the posted book manifest so each member is titled by its own posted
+ * page and, given the book's declared entries, so its membership and order
+ * are the current `book.chapters` rather than whatever the last full render
+ * left. `entries` is `declaredEntriesOfRevision`'s answer: `{ path }` per
+ * declared `.qmd`, in declaration order.
  *
- * A declared root is listed when its page is posted (`static/book/<root>.html`),
- * with any other pages the existing manifest attributes to the same source (a
- * homework's solutions page) kept beside it in their existing order. An entry
- * the existing manifest already titles keeps its title; a new one is titled
- * from its own page by the extension's rule (`shared/page-title.mjs`). A
- * declared root with no posted page is left out, and a posted page no root
- * declares is no longer a member: it stays on the site, reachable by its link,
- * outside the book's order.
+ * Titles are always re-read from the posted pages by the extension's rule
+ * (`shared/page-title.mjs`), never carried over: a title a render once got
+ * wrong would otherwise stay wrong through every later post.
+ *
+ * With entries, a declared root is listed when its page is posted
+ * (`static/book/<root>.html`), with any other pages the existing manifest
+ * attributes to the same source (a homework's solutions page) beside it in
+ * their existing order. A declared root with no posted page is left out, and
+ * a posted page no root declares is no longer a member: it stays on the site,
+ * reachable by its link, outside the book's order. Without entries the order
+ * and membership stay as they were.
  */
-async function writeBookManifest(root, entries) {
+async function writeBookManifest(root, entries = null) {
   const path = join(root, BOOK_MANIFEST)
-  const existing = existsSync(path) ? JSON.parse(await readFile(path, 'utf8')) : null
+  if (!existsSync(path)) return
+  const existing = JSON.parse(await readFile(path, 'utf8'))
   const previous = Array.isArray(existing?.pages) ? existing.pages : []
   const pages = []
   const listed = new Set()
   const add = async (file, sourceFile) => {
-    if (listed.has(file) || !existsSync(join(root, 'static/book', file))) return
-    listed.add(file)
+    if (listed.has(file)) return
     const kept = previous.find(page => page?.file === file)
-    if (kept) return pages.push(kept)
+    const posted = join(root, 'static/book', file)
+    if (!existsSync(posted)) {
+      // Not posted: an old entry stays as it was (the reader skips it); a
+      // declared root with no page is not listed.
+      if (kept && !entries) { listed.add(file); pages.push(kept) }
+      return
+    }
+    listed.add(file)
+    const html = await readFile(posted, 'utf8')
     // A deck is marked as one, so the reader gives it the same deck treatment
     // a page found by the scan gets (`readPublishedSitePages`).
-    const html = await readFile(join(root, 'static/book', file), 'utf8')
     pages.push({
-      file,
+      ...(kept || { file, ...(isRevealDeck(html) ? { variant: 'slides' } : {}), source: { type: 'project-source', format: 'qmd', file: sourceFile } }),
       title: pageTitle(html, file),
-      ...(isRevealDeck(html) ? { variant: 'slides' } : {}),
-      source: { type: 'project-source', format: 'qmd', file: sourceFile },
     })
   }
-  for (const { path: sourceFile } of entries) {
-    await add(sourceFile.replace(/\.qmd$/i, '.html'), sourceFile)
-    for (const page of previous) {
-      if (page?.source?.file === sourceFile && typeof page.file === 'string') await add(page.file, sourceFile)
+  if (entries) {
+    for (const { path: sourceFile } of entries) {
+      await add(sourceFile.replace(/\.qmd$/i, '.html'), sourceFile)
+      for (const page of previous) {
+        if (page?.source?.file === sourceFile && typeof page.file === 'string') await add(page.file, sourceFile)
+      }
     }
+    if (!pages.length) throw new Error(`None of the book's ${entries.length} declared entries has a posted page under static/book; ${BOOK_MANIFEST} left as it was`)
+  } else {
+    for (const page of previous) if (typeof page?.file === 'string') await add(page.file, page.source?.file)
   }
-  if (!pages.length) throw new Error(`None of the book's ${entries.length} declared entries has a posted page under static/book; ${BOOK_MANIFEST} left as it was`)
-  await writeFile(path, `${JSON.stringify({ version: 1, kind: 'tlda', pages }, null, 2)}\n`)
+  const text = `${JSON.stringify({ ...existing, pages }, null, 2)}\n`
+  if (text !== await readFile(path, 'utf8')) await writeFile(path, text)
 }
 
 /**
  * The normal per-item publisher calls the SAME metadata/link step after
- * placement. Given the book's declared entries, it first rewrites the posted
- * book manifest in that order (`writeBookManifest`).
+ * placement. It first rewrites the posted book manifest (`writeBookManifest`):
+ * titles from the posted pages always, and the book's order when its declared
+ * entries are given.
  */
 export async function refreshPublishedSiteReader(siteDir, { decorateFiles = null, bookEntries = null } = {}) {
   const root = resolve(siteDir)
   if (!existsSync(join(root, 'app.html'))) return { files: [], pages: 0, skipped: [] }
   const manifestBefore = existsSync(join(root, BOOK_MANIFEST)) ? await readFile(join(root, BOOK_MANIFEST), 'utf8') : null
-  if (bookEntries) await writeBookManifest(root, bookEntries)
-  const manifestChanged = Boolean(bookEntries)
-    && manifestBefore !== (existsSync(join(root, BOOK_MANIFEST)) ? await readFile(join(root, BOOK_MANIFEST), 'utf8') : null)
+  await writeBookManifest(root, bookEntries)
+  const manifestChanged = manifestBefore !== (existsSync(join(root, BOOK_MANIFEST)) ? await readFile(join(root, BOOK_MANIFEST), 'utf8') : null)
   const current = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'))
   const entries = Object.entries(current.documents || {})
   if (entries.length !== 1) throw new Error('Published-site reader must name exactly one existing document')

@@ -52,15 +52,25 @@ export function committedBookEntries(allBindings, bindings) {
   if (!book) throw new Error(`${bindings[0].name}'s bound checkout ${bindings[0].sourceDir} is not a readable Git checkout on this machine, so the book's chapter order cannot be read; nothing placed`)
   const declaresIndex = row => row.documentRoots.some(root => (typeof root === 'string' ? root : root?.path) === 'index.qmd')
   const index = allBindings.find(row => declaresIndex(row) && repository(row) === book)
-  const sourceDir = localMountedPath((index || bindings[0]).sourceDir)
-  const revision = bookGit(sourceDir, ['rev-parse', '--verify', `${index ? 'HEAD' : 'main'}^{commit}`]).trim()
+  const { entries, revision } = declaredBookEntriesAt(localMountedPath((index || bindings[0]).sourceDir), index ? 'HEAD' : 'main')
+  return { entries, revision, from: index ? index.name : 'main' }
+}
+
+/**
+ * `book.chapters` as committed at `ref` in the checkout `sourceDir`, walked by
+ * `declaredEntriesOfRevision`: what `refreshPublishedSiteReader` takes as
+ * `bookEntries`. Any publisher that knows the book's index checkout can pass
+ * it this way.
+ */
+export function declaredBookEntriesAt(sourceDir, ref = 'HEAD') {
+  const revision = bookGit(sourceDir, ['rev-parse', '--verify', `${ref}^{commit}`]).trim()
   const configDir = mkdtempSync(join(tmpdir(), 'book-order-'))
   try {
     const present = bookGit(sourceDir, ['ls-tree', '--name-only', revision, '--', ...QUARTO_CONFIG_NAMES]).split('\n').filter(Boolean)
     for (const name of present) writeFileSync(join(configDir, name), bookGit(sourceDir, ['show', `${revision}:${name}`]))
     const entries = declaredEntriesOfRevision(configDir)
-    if (!entries.length) throw new Error(`${index ? index.name : 'the book main branch'} at ${revision.slice(0, 12)} declares no book.chapters entries in ${present.join(', ') || 'any Quarto config'}; the book manifest cannot be ordered`)
-    return { entries, revision, from: index ? index.name : 'main' }
+    if (!entries.length) throw new Error(`${sourceDir} at ${revision.slice(0, 12)} declares no book.chapters entries in ${present.join(', ') || 'any Quarto config'}; the book manifest cannot be ordered`)
+    return { entries, revision }
   } finally {
     rmSync(configDir, { recursive: true, force: true })
   }

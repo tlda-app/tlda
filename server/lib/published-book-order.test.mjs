@@ -40,9 +40,10 @@ const files = {
   'static/book/homework/hw6-solutions.html': page('HW6'),
   'static/book/decks/nov03.html': deck('Why Randomization Works'),
   'static/book/chapters/retired.html': page('A Retired Chapter', '<span class="chapter-number">4</span>&nbsp; <span class="chapter-title">A Retired Chapter</span>'),
-  // The last full render's manifest: an old order, a retired chapter, no WRW.
+  // The last full render's manifest: an old order, a retired chapter, no WRW,
+  // and the index titled with a chapter's name by a render that got it wrong.
   'static/book/tlda-manifest.json': JSON.stringify({ version: 1, kind: 'tlda', pages: [
-    { file: 'index.html', title: 'The Course', source: source('index.qmd') },
+    { file: 'index.html', title: 'Comparing Two Groups', source: source('index.qmd') },
     { file: 'chapters/retired.html', title: 'A Retired Chapter', source: source('chapters/retired.qmd') },
     { file: 'chapters/precision.html', title: 'Precision and Power', source: source('chapters/precision.qmd') },
     { file: 'homework/hw6.html', title: 'HW6', source: source('homework/hw6.qmd') },
@@ -73,8 +74,10 @@ test('a post rewrites the book manifest in declared order and keeps retired page
       'homework/hw6.html', 'homework/hw6-solutions.html', 'decks/nov03.html',
     ])
     const byFile = Object.fromEntries(manifest.pages.map(entry => [entry.file, entry]))
-    // Existing entries are kept as they were; new ones are titled from their own title block.
-    assert.deepEqual(byFile['homework/hw6-solutions.html'], { file: 'homework/hw6-solutions.html', title: 'HW6 solutions', variant: 'solutions', source: source('homework/hw6.qmd') })
+    // Every member is titled by its own posted page; an existing entry keeps
+    // its other fields.
+    assert.equal(byFile['index.html'].title, 'The Course')
+    assert.deepEqual(byFile['homework/hw6-solutions.html'], { file: 'homework/hw6-solutions.html', title: 'HW6', variant: 'solutions', source: source('homework/hw6.qmd') })
     assert.equal(byFile['chapters/comparing.html'].title, 'Comparing Two Groups')
     assert.deepEqual(byFile['chapters/why.html'], { file: 'chapters/why.html', title: 'Why Randomization Works', source: source('chapters/why.qmd') })
     assert.equal(byFile['decks/nov03.html'].variant, 'slides')
@@ -90,12 +93,18 @@ test('a post rewrites the book manifest in declared order and keeps retired page
   }
 })
 
-test('without the book entries the manifest is left as the last render wrote it', async () => {
+test('without the book entries the manifest keeps its order and membership and is retitled from the posted pages', async () => {
   const root = await site(files)
   try {
     const refreshed = await refreshPublishedSiteReader(root, { decorateFiles: ['static/book/chapters/why.html'] })
-    assert.ok(!refreshed.files.includes('static/book/tlda-manifest.json'))
-    assert.equal(await readFile(join(root, 'static/book/tlda-manifest.json'), 'utf8'), files['static/book/tlda-manifest.json'])
+    assert.ok(refreshed.files.includes('static/book/tlda-manifest.json'))
+    const before = JSON.parse(files['static/book/tlda-manifest.json'])
+    const after = JSON.parse(await readFile(join(root, 'static/book/tlda-manifest.json'), 'utf8'))
+    assert.deepEqual(after.pages.map(entry => entry.file), before.pages.map(entry => entry.file))
+    assert.equal(after.pages[0].title, 'The Course')
+    // A second refresh with nothing to correct leaves the manifest untouched.
+    const again = await refreshPublishedSiteReader(root, { decorateFiles: [] })
+    assert.ok(!again.files.includes('static/book/tlda-manifest.json'))
   } finally {
     await rm(root, { recursive: true, force: true })
   }
