@@ -832,6 +832,8 @@ function HtmlPageBackground({ shape: _shape }: { shape: any }) {
 
 export { applyIframeDarkMode } from '../iframeTheme'
 import { applyIframeDarkMode } from '../iframeTheme'
+import { applyIframeCueTrigger } from '../iframeCueTrigger'
+import { subscribePref } from '../preferences'
 
 // The deck's mid-zoom look: the bridge draws text as bars and keeps figures,
 // so the whole deck reads at a glance (html-injector.mjs, tlda-gestalt).
@@ -1119,6 +1121,14 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     applyIframeDarkMode(iframe, isDark)
   }, [isDark])
 
+  // How this viewer's cues step, for this page's format; a change applies at once.
+  const cueFormat = isSlide ? 'slides' : 'chapters'
+  useEffect(() => {
+    const apply = () => { if (iframeRef.current) applyIframeCueTrigger(iframeRef.current, cueFormat) }
+    apply()
+    return subscribePref(apply)
+  }, [cueFormat])
+
   const gestaltRef = useRef(gestalt)
   gestaltRef.current = gestalt
   useEffect(() => {
@@ -1162,6 +1172,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     layoutReadyCleanupRef.current = noteHtmlIframeLoaded(shape.id, iframe, ownsPageLayoutRef.current)
     readPageInert(iframe)
     applyIframeDarkMode(iframe, isDark)
+    applyIframeCueTrigger(iframe, isSlide ? 'slides' : 'chapters')
     applyIframeGestalt(iframe, gestaltRef.current)
     // Bind any rgl WebGL figures in this deck to the shared orientation props.
     // Runs on every load, including the remount that follows the viewport-gated

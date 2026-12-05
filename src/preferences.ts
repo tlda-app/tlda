@@ -40,6 +40,12 @@ const DEFAULTS = {
   // Quarto/Reveal speaker notes (`::: {.notes}` -> `<aside class="notes">`).
   // Pure boolean toggle controlled from the deck toolbar (`chat#10410013`, `chat#10410015`).
   'deck-speaker-notes': false as boolean,
+  // What steps a step cue for this viewer, one choice per format. Slides step
+  // on a click; a chapter's own sequence script steps on hover. Each rendered
+  // page gets its format's value as data-cue-trigger on <html>
+  // (src/iframeCueTrigger.ts).
+  'cue-trigger-slides': 'click' as 'click' | 'hover',
+  'cue-trigger-chapters': 'hover' as 'click' | 'hover',
   // Default OFF (Skip, 2026-06-21): voice is opt-in, so a fresh/anonymous client
   // (incl. automated/Playwright tabs) never opens the paid Deepgram path on
   // defaults — that default was the source of the Deepgram cost. The user selects

@@ -247,6 +247,8 @@ function readAll() {
     sourceEditorVoiceTarget: getPref('source-editor-voice-target'),
     voicePcmBacklogMb: getPref('voice-pcm-backlog-mb'),
     penToolWheel: getPref('pen-tool-wheel'),
+    cueTriggerSlides: getPref('cue-trigger-slides'),
+    cueTriggerChapters: getPref('cue-trigger-chapters'),
     radioSubtitlesEnabled: getPref('radio-subtitles-enabled'),
     radioSubtitleDwellSec: normalizeRadioSubtitleDwellSec(getPref('radio-subtitle-dwell-sec')),
     webNotificationsEnabled: getPref('web-notifications-enabled'),
@@ -581,6 +583,25 @@ export function PrefsTab({
               </button>
             ))}
           </div>
+        </PrefSubsection>
+
+        <PrefSubsection title="Step cues">
+          {([['cue-trigger-slides', 'Slides', prefs.cueTriggerSlides], ['cue-trigger-chapters', 'Chapters', prefs.cueTriggerChapters]] as const).map(([key, format, current]) => (
+            <div key={key} className="prefs-segment-row" role="group" aria-label={`${format}: step cues by`}>
+              <span>{format}</span>
+              {([['click', 'Click'], ['hover', 'Hover']] as const).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`prefs-segment${current === mode ? ' active' : ''}`}
+                  aria-pressed={current === mode}
+                  onClick={() => setPref(key, mode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ))}
         </PrefSubsection>
 
         <PrefSubsection title="Document panel">

@@ -689,3 +689,41 @@ test('a margin cue inside a fragment that is not shown has no label or arrow', (
   assert.equal(x.__tldaMarginLabel.getAttribute('data-cue-offstage'), 'true')
   assert.equal(y.__tldaMarginLabel.hasAttribute('data-cue-offstage'), false)
 })
+
+test('a viewer who steps slides by hover steps a cue on entering its words or label; click is the default; a touch is never a hover', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body><div class="reveal"><div class="slides"><section>
+    <p>We <span id="w" class="step-cue" data-label="sample">take</span> some.</p>
+    <div class="fragment">one</div>
+  </section></div></div></body></html>`)
+  const { document } = dom.window
+  const section = document.querySelector('section')
+  const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height })
+  Object.defineProperty(section, 'offsetWidth', { value: 1000 })
+  section.getBoundingClientRect = () => box(0, 0, 1000, 600)
+  document.getElementById('w').getClientRects = () => [box(50, 50, 40, 20)]
+  const moves = []
+  const reveal = { ...makeRevealStub(), getIndices: () => ({ h: 0, v: 0 }), slide: (h, v, f) => moves.push(f) }
+  installDeckStepCues(document, reveal)
+  const words = document.getElementById('w')
+  const label = words.__tldaMarginLabel
+  const enter = (el, pointerType) => el.dispatchEvent(new dom.window.PointerEvent('pointerenter', { pointerType }))
+  // No setting on the page: a slide steps on click, so hovering does nothing.
+  enter(words, 'mouse')
+  enter(label, 'mouse')
+  assert.deepEqual(moves, [])
+  document.documentElement.setAttribute('data-cue-trigger', 'click')
+  enter(words, 'mouse')
+  assert.deepEqual(moves, [])
+  // Hover: entering the words, or the label, steps to the cue's place.
+  document.documentElement.setAttribute('data-cue-trigger', 'hover')
+  enter(words, 'mouse')
+  assert.deepEqual(moves, [0])
+  enter(label, 'pen')
+  assert.deepEqual(moves, [0, 0])
+  // A touch has no hover: its tap is the click.
+  enter(words, 'touch')
+  assert.deepEqual(moves, [0, 0])
+  // Clicking still steps.
+  words.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  assert.deepEqual(moves, [0, 0, 0])
+})

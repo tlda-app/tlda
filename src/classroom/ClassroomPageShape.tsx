@@ -5,6 +5,8 @@ import { customShapeSchemas } from '../../shared/document-shape-schemas.mjs'
 import { HtmlPageFrame } from '../shapes/HtmlPageFrame'
 import { htmlIframeElements, noteHtmlIframeLoaded } from '../htmlIframeRegistry'
 import { applyIframeDarkMode } from '../iframeTheme'
+import { applyIframeCueTrigger } from '../iframeCueTrigger'
+import { subscribePref } from '../preferences'
 import { ClassroomNavigation } from './ClassroomNavigation'
 import { isDeckNavActive } from '../deckNavHandshake'
 import { chapterHeadingInView } from './chapterHeadingInView'
@@ -84,6 +86,7 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
     }
   }, [navigation, shape.id])
   useEffect(() => { if (frame.current) applyIframeDarkMode(frame.current, dark) }, [dark])
+  useEffect(() => subscribePref(() => { if (frame.current) applyIframeCueTrigger(frame.current, 'from-document') }), [])
   // A chapter's address follows the heading being read, as a deck's follows
   // its slide (ClassroomDeck), so the Static link and a copied URL open there.
   const readingAt = useValue('Classroom chapter heading in view', () => {
@@ -154,7 +157,7 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
   return <HTMLContainer style={{ width: shape.props.w, height: shape.props.h, pointerEvents: active ? 'auto' : 'none' }}>
     <HtmlPageFrame url={source.href} title="Classroom document" active={active} frameRef={frame}
       onCommit={() => { if (frame.current) {
-        noteHtmlIframeLoaded(shape.id, frame.current); applyIframeDarkMode(frame.current, dark); setError('')
+        noteHtmlIframeLoaded(shape.id, frame.current); applyIframeDarkMode(frame.current, dark); applyIframeCueTrigger(frame.current, 'from-document'); setError('')
         showFooter()
         if (navigation?.initializeChapterCamera && navigation.addressShape === shape.id) {
           const { left, width } = chapterColumn(frame.current, shape)

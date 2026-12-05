@@ -479,6 +479,9 @@ export function initStepCues(root, reveal) {
         if (typeof cue.addEventListener === 'function') {
           cue.addEventListener('pointerdown', stopOnly)
           cue.addEventListener('touchstart', stopOnly, { passive: true })
+          // On a viewer who steps cues by hover, entering the cue's words is
+          // its click (a touch has no hover, and its tap is the click).
+          if (cue.getAttribute('data-step-cue-words') === '1') cue.addEventListener('pointerenter', function (ev) { stepCueOnHover(cue, ev) })
           cue.addEventListener('click', function (ev) {
             if (cue.getAttribute('data-cue-satisfied') === 'true') return
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault()
@@ -496,6 +499,19 @@ export function initStepCues(root, reveal) {
   placeDisplayMathCues(scope)
   syncStepCues(scope)
   layoutStepCueMargins(scope, reveal)
+}
+
+/**
+ * How this viewer steps cues: `data-cue-trigger` on the page's <html>, set by
+ * the app per format (src/iframeCueTrigger.ts). Absent, a slide steps on click.
+ * On hover, entering a cue's words or its label is a click on the cue, so the
+ * page and the canvas both handle it as they handle the click.
+ */
+export function stepCueOnHover(cue, ev) {
+  if (!ev || ev.pointerType === 'touch') return
+  var doc = cue.ownerDocument
+  if (!doc || doc.documentElement.getAttribute('data-cue-trigger') !== 'hover') return
+  cue.click()
 }
 
 /**
@@ -639,6 +655,7 @@ export function layoutStepCueMargins(scope, reveal) {
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault()
             cue.click()
           })
+          label.addEventListener('pointerenter', function (ev) { stepCueOnHover(cue, ev) })
         })(item.cue)
         item.cue.__tldaMarginLabel = label
         layer.appendChild(label)
@@ -760,6 +777,7 @@ export const DECK_STEP_CUE_RUNTIME_JS = [
   syncStepCues.toString(),
   placeDisplayMathCues.toString(),
   initStepCues.toString(),
+  stepCueOnHover.toString(),
   buildStepCueArrows.toString(),
   layoutStepCueMargins.toString(),
   installDeckStepCues.toString(),

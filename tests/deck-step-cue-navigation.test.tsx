@@ -162,6 +162,44 @@ test('on the canvas, a step cue asks the navigator for its own place, not the ne
   }
 })
 
+test('on the canvas, hovering a cue on a hover viewer asks the navigator for its place, as a click does', async () => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/' })
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  const root = createRoot(document.getElementById('root')!)
+  const holder = document.createElement('div')
+  holder.dataset.shapeId = 'shape:deck'
+  const frame = document.createElement('iframe')
+  holder.append(frame)
+  document.body.append(holder)
+  const doc = frame.contentDocument!
+  doc.body.innerHTML = '<div class="reveal"><div class="slides"><section><p>We <span class="step-cue" data-label="sample">take</span> some.</p><div class="fragment">one</div><div class="fragment">two</div></section></div></div>'
+  const moved: number[] = []
+  installDeckStepCues(doc, { next: () => {}, slide: (_h: number, _v: number, f: number) => { moved.push(f) }, getIndices: () => ({ h: 2, v: 0 }) })
+  const calls: string[] = []
+  function Navigator() {
+    useDeckKeys({
+      advance: () => calls.push('advance'),
+      retreat: () => {},
+      cue: (at, step) => calls.push(`cue ${at.indexh},${at.indexv} step ${step}`),
+    }, () => 'shape:deck', 'shape:deck:0')
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(Navigator)))
+    const words = doc.querySelector<HTMLElement>('.step-cue')!
+    const enter = () => words.dispatchEvent(new dom.window.PointerEvent('pointerenter', { pointerType: 'mouse' }))
+    await act(async () => enter())
+    assert.deepEqual(calls, [], 'a click viewer steps nothing on hover')
+    doc.documentElement.setAttribute('data-cue-trigger', 'hover')
+    await act(async () => enter())
+    assert.deepEqual(calls, ['cue 2,0 step 1'])
+    assert.deepEqual(moved, [], 'the navigator moves the deck, not the page')
+  } finally {
+    await act(async () => root.unmount())
+    dom.window.close()
+  }
+})
+
 // The Dec 1 spaghetti slide, in shape: six figure states as fragments --
 // sample, sample, sample + mean, then flip, flip, flip + mean -- and two cues
 // that each run through three of them (Skip: "sample sample sample+add mean;
