@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 // production module as a counterfactual; it changes no implementation state.
 const { createGitProjectSync } = await import(process.env.TLDA_SYNC_TEST_MODULE || './git-project-sync.mjs')
 const run = promisify(execFile)
-async function project(t, baseFiles = {}) {
+async function project(t, baseFiles = {}, { accepted = false } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'tlda-disk-deps-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const sourceDir = path.join(dir, 'source')
@@ -31,6 +31,13 @@ async function project(t, baseFiles = {}) {
   for (const [file, body] of Object.entries(baseFiles)) await write(file, body)
   await git('add', '.')
   await git('commit', '-m', 'base')
+  if (accepted) {
+    // The server accepted a revision whose build tree is this base, as a
+    // book item has: its book-owned paths are carried from those inputs.
+    const base = await git('rev-parse', 'HEAD')
+    const revision = await git('commit-tree', `${base}^{tree}`, '-p', base, '-m', 'tlda project revision', '-m', `Tlda-Build-Tree: ${base}`)
+    await git('update-ref', 'refs/tlda/fetched/lesson', revision)
+  }
   const sync = createGitProjectSync({ sourceDir, project: 'lesson', daemonId: 'control', bindingId: 'control', documentRoots: ['decks/lesson.qmd'], log: { info() {}, warn() {} } })
   await sync.standOnWorkBranch()
   return { dir, sourceDir, git, write, sync }
@@ -124,7 +131,7 @@ for (const directory of ['shared', 'bin', '_extensions']) {
   })
 
   test(`ordinary submit preserves base ${directory} files against an explicitly staged replacement symlink`, async t => {
-    const { sourceDir, git, write, sync } = await project(t, { [`${directory}/base.qmd`]: 'book-owned original\n' })
+    const { sourceDir, git, write, sync } = await project(t, { [`${directory}/base.qmd`]: 'book-owned original\n' }, { accepted: true })
     await write('decks/lesson.qmd', `# Lesson\n{{< include /${directory}/new.qmd >}}\n`)
     await write('authored/new.qmd', 'item source\n')
     await rm(path.join(sourceDir, directory), { recursive: true })

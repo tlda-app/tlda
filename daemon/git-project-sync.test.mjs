@@ -11,6 +11,16 @@ import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 const execFile = promisify(execFileCb)
 async function git(cwd, args) { return execFile('git', args, { cwd, encoding: 'utf8', timeout: 30000 }) }
 
+// An accepted revision of `project` whose build tree is `inputs`, recorded where
+// the daemon reads acceptance (refs/tlda/fetched/<project>). A book item's
+// book-owned paths are carried from these accepted inputs.
+async function acceptInputs(checkout, project, inputs) {
+  const tree = (await git(checkout, ['rev-parse', `${inputs}^{tree}`])).stdout.trim()
+  const revision = (await git(checkout, ['commit-tree', tree, '-p', inputs, '-m', 'tlda project revision', '-m', `Tlda-Build-Tree: ${inputs}`])).stdout.trim()
+  await git(checkout, ['update-ref', `refs/tlda/fetched/${project}`, revision])
+  return revision
+}
+
 test('configured inputs enter the full build tree without capturing unrelated untracked files', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-configured-inputs-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -46,7 +56,9 @@ test('configured inputs enter the full build tree without capturing unrelated un
   const files = (await git(remote, ['ls-tree', '-r', '--name-only', buildTree])).stdout
   assert.doesNotMatch(files, /private.txt/)
   const filteredFiles = (await git(remote, ['ls-tree', '-r', '--name-only', settled.revision])).stdout
-  assert.doesNotMatch(filteredFiles, /bin\/generate homework.py/, 'the book-owned revision rule remains intact')
+  // Nothing is accepted yet, so there is no base to carry book-owned paths
+  // from: the project's own files are its book-level files.
+  assert.match(filteredFiles, /bin\/generate homework.py/, 'with no accepted inputs, the project\'s own book-level files are in its revision')
 })
 
 test('a main merge completed during settle keeps its history and index, then the next settle publishes it', async () => {
@@ -458,6 +470,7 @@ test('project revisions carry base build requirements while filtering ordinary c
   await git(checkout, ['add', '.'])
   await git(checkout, ['commit', '-m', 'base project tree'])
   const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  await acceptInputs(checkout, 'book-item', base)
   const sync = createGitProjectSync({
     sourceDir: checkout,
     project: 'book-item',
@@ -551,8 +564,9 @@ test('an item settle carries missing book-owned paths from its base into the sub
   await git(checkout, ['add', '.'])
   await git(checkout, ['commit', '-m', 'base item tree'])
   const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
-  await git(checkout, ['push', 'tlda', `${base}:refs/tlda/source/book-item`])
-  await git(checkout, ['update-ref', 'refs/tlda/applied/binding-a', base])
+  const acceptedRevision = await acceptInputs(checkout, 'book-item', base)
+  await git(checkout, ['push', 'tlda', `${acceptedRevision}:refs/tlda/source/book-item`])
+  await git(checkout, ['update-ref', 'refs/tlda/applied/binding-a', acceptedRevision])
   await git(checkout, ['fetch', 'tlda', '+refs/tlda/source/book-item:refs/tlda/fetched/book-item'])
 
   const sync = createGitProjectSync({
@@ -1052,4 +1066,89 @@ test('a configured root the branch no longer holds is left out of the settle, an
     documentRoots: ['notes.md'], log: { info() {}, warn() {}, error() {} },
   })
   await assert.rejects(orphan.submitCurrent(), /none of its documents is on the branch \(notes\.md not found\)/)
+})
+
+// chapter-why-randomization-works, 2026-12-05: a standalone project whose first
+// commit had an invalid `_quarto.yml`. The tip fixed it, but the settle carried
+// book-owned paths from its working commit's first parent, so the revision kept
+// the invalid file and the server refused it. Nothing was accepted, so there is
+// no base to carry from: the revision takes the project's own config.
+test('a project with nothing accepted carries its own fixed config, not the previous commit', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-settle-own-config-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const remote = join(root, 'server.git')
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  await git(checkout, ['remote', 'add', 'tlda', remote])
+  writeFileSync(join(checkout, '_quarto.yml'), 'project:\n  type: default\nformat: [broken\n')
+  writeFileSync(join(checkout, 'chapter.qmd'), '# Chapter\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'first state, invalid config'])
+  const sync = createGitProjectSync({
+    sourceDir: checkout,
+    project: 'standalone',
+    daemonId: 'daemon-a',
+    bindingId: 'binding-a',
+    remote: 'tlda',
+    documentRoots: ['chapter.qmd'],
+  })
+  await sync.standOnWorkBranch()
+
+  writeFileSync(join(checkout, '_quarto.yml'), 'project:\n  type: default\n')
+  const settled = await sync.editClusterSettled()
+  assert.equal(settled.status, 'SubmittedToBuildQueue')
+  assert.equal(
+    (await git(remote, ['show', `${settled.revision}:_quarto.yml`])).stdout, 'project:\n  type: default\n',
+    'the revision carries the config the project now has',
+  )
+  assert.ok(!settled.dropped?.includes('_quarto.yml'), 'the config edit is not reported as dropped')
+})
+
+test('a book item still carries book-owned paths from its accepted inputs, not its own edit', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-settle-item-accepted-base-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const remote = join(root, 'server.git')
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  await git(checkout, ['remote', 'add', 'tlda', remote])
+  writeFileSync(join(checkout, '_quarto.yml'), 'project:\n  type: book\n')
+  writeFileSync(join(checkout, 'chapter.qmd'), '# Chapter\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'book base'])
+  const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  const accepted = await acceptInputs(checkout, 'book-item', base)
+  await git(checkout, ['push', 'tlda', `${accepted}:refs/tlda/source/book-item`])
+  await git(checkout, ['update-ref', 'refs/tlda/applied/binding-a', accepted])
+  const sync = createGitProjectSync({
+    sourceDir: checkout,
+    project: 'book-item',
+    daemonId: 'daemon-a',
+    bindingId: 'binding-a',
+    remote: 'tlda',
+    documentRoots: ['chapter.qmd'],
+  })
+  await sync.standOnWorkBranch()
+
+  // Two commits of local config edits: the second's first parent already holds
+  // the first edit, which the previous-commit rule would have carried.
+  writeFileSync(join(checkout, '_quarto.yml'), 'project:\n  type: website\n')
+  writeFileSync(join(checkout, 'chapter.qmd'), '# Chapter\n\nmore\n')
+  const first = await sync.editClusterSettled()
+  assert.equal(first.status, 'SubmittedToBuildQueue')
+  writeFileSync(join(checkout, 'chapter.qmd'), '# Chapter\n\nmore\n\nagain\n')
+  const second = await sync.editClusterSettled()
+  assert.equal(second.status, 'SubmittedToBuildQueue')
+  for (const revision of [first.revision, second.revision]) {
+    assert.equal(
+      (await git(remote, ['show', `${revision}:_quarto.yml`])).stdout, 'project:\n  type: book\n',
+      'the item revision keeps the accepted book config',
+    )
+  }
+  assert.ok(first.dropped.includes('_quarto.yml'), 'the item\'s config edit is reported as dropped')
 })

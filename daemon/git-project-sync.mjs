@@ -577,10 +577,21 @@ export function createGitProjectSync({
       // Item worktrees receive book-level files from their accepted base by
       // rebase. A settle is not allowed to add or edit those files, even when
       // the room tree omits them or carries a local edit. Room submissions
-      // pass their pre-request build tree; an ordinary settle uses the first
-      // parent of its full-tree commit.
-      const carryBase = baseTreeCommit || await rev(`${workingCommit}^`)
-      const baseTreeEntries = new Map()
+      // pass their pre-request build tree; an ordinary settle carries them
+      // from its project's accepted revision.
+      //
+      // The accepted revision, not the settled commit's first parent. The
+      // parent is only the previous commit of this branch, so a project that
+      // is not a book item could never edit its own `_quarto.yml`: the edit
+      // was replaced by the version before it, and that version is what the
+      // server refused (chapter-why-randomization-works, 2026-12-05, invalid
+      // YAML the tip had already fixed). And not the accepted build tree: for
+      // a source room that is the full input tree, whose build-only files would
+      // become revision members. The accepted revision holds exactly the
+      // book-level files that were accepted. A project with nothing accepted
+      // has no base to carry from, so its own files are its book-level files.
+      const carryBase = baseTreeCommit || await rev(fetchedRef)
+      const baseTreeEntries = new Map(carryBase ? [] : treeEntries)
       if (carryBase) {
         for (const record of (await git(['ls-tree', '-r', '-t', '-z', carryBase])).stdout.split('\0').filter(Boolean)) {
           const tab = record.indexOf('\t')
