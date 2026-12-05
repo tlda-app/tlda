@@ -15,6 +15,8 @@ import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { pageTitle } from '../../shared/page-title.mjs'
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const quarto = ['/Applications/quarto/bin/quarto', '/usr/local/bin/quarto', '/opt/homebrew/bin/quarto'].find(existsSync)
 const options = { skip: quarto ? false : 'Quarto is not installed on this machine', timeout: 180_000 }
@@ -52,6 +54,11 @@ test('index, part and chapter pages keep their own titles in a book with a sideb
     }
     const manifest = JSON.parse(readFileSync(join(project, '_book/tlda-manifest.json'), 'utf8'))
     const titles = Object.fromEntries(manifest.pages.map(page => [page.file, page.title]))
+    // The publisher titles a newly posted book member with `pageTitle`; it
+    // must name every rendered page exactly as the extension does.
+    for (const page of manifest.pages) {
+      assert.equal(pageTitle(readFileSync(join(project, '_book', page.file), 'utf8'), page.file), page.title, page.file)
+    }
     assert.deepEqual(titles, {
       'index.html': 'Prediction, Inference, and Causality I',
       'part1-one-sample.html': 'One-Sample Problems',

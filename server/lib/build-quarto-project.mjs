@@ -927,7 +927,7 @@ export async function generateSharedCode(projectDir, name, log) {
  * same order as `qmd-doc-closure.findBookConfig`, which is the app's own
  * resolver -- not a second one invented beside it.
  */
-const QUARTO_CONFIG_NAMES = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
+export const QUARTO_CONFIG_NAMES = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
 
 export function isEligibleQuartoConfig(parsed) {
   return parsed?.project?.type === 'tlda' || parsed?.project?.type === 'book' || Boolean(parsed?.book)

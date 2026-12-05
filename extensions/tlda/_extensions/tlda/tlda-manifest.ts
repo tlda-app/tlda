@@ -63,6 +63,8 @@ for (const renderedFile of renderedFiles) {
   // (the index, a part page) would otherwise take the first chapter's title.
   // The class must be exactly `title`, not e.g. `quarto-secondary-nav-title`.
   // Inside the title block, the `chapter-title` span drops the chapter number.
+  // tlda's publisher applies the same rule (`shared/page-title.mjs` in tlda);
+  // a test there renders a book and requires the two to agree.
   const titleBlock = html.match(/<h1\b[^>]*\bclass=["'](?:[^"']*\s)?title(?:\s[^"']*)?["'][^>]*>([\s\S]*?)<\/h1>/i)?.[1];
   const heading = titleBlock
     ?.match(/<span[^>]*\bclass=["'][^"']*\bchapter-title\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)?.[1]

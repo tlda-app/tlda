@@ -8,6 +8,7 @@ import { publicationNeedsApproval } from '../shared/protected-sites.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CONFIG_DIR, getActiveEnvName, getReadToken, getServerUrl } from '../shared/config.mjs'
@@ -17,6 +18,7 @@ import { bookGit, bookSourceBindings, localMountedPath } from '../cli/lib/book-p
 import { acquireDestinationCheckoutLock, isPendingPublicationAhead, stagePublishedTree } from '../cli/lib/publish-class-site.mjs'
 import { injectPublicationBridge } from '../server/lib/html-injector.mjs'
 import { refreshPublishedSiteReader } from '../server/lib/publish-copy.mjs'
+import { QUARTO_CONFIG_NAMES, declaredEntriesOfRevision } from '../server/lib/build-quarto-project.mjs'
 import { assertCleanHandoutArchive } from '../server/lib/student-companions.mjs'
 import { assertNoTeachingNotes, stripTeachingNotes } from '../shared/teaching-notes-strip.mjs'
 import { classroomDeliveryCache, isHomeworkMaster, readClassroomDelivery, startClassroomDelivery } from '../server/lib/classroom-delivery.mjs'
@@ -28,6 +30,40 @@ export function resolveQmdProjectRoots(bindings, project) {
   const qmdRoots = [...rawRoots].filter(root => typeof root === 'string' && /\.qmd$/i.test(root))
   if (!qmdRoots.length) throw new Error(`${project} has no declared QMD roots`)
   return { matched, roots: new Set(qmdRoots) }
+}
+
+/**
+ * The book's declared membership and order: `book.chapters`, walked by
+ * `declaredEntriesOfRevision`, at a committed revision so an unsettled edit
+ * cannot reorder the published book. The bound index item's HEAD while it is
+ * active; otherwise the book's `main`, where completing the index merged it.
+ */
+export function committedBookEntries(allBindings, bindings) {
+  // The same book: an item's checkout is `<book>/_projects/<item>`, so items
+  // under one `_projects/` belong to one book; outside that layout, the same
+  // repository.
+  const repository = row => {
+    let dir
+    try { dir = realpathSync(localMountedPath(row.sourceDir)) } catch { return null }
+    if (basename(dirname(dir)) === '_projects') return dirname(dirname(dir))
+    try { return realpathSync(resolve(dir, bookGit(dir, ['rev-parse', '--git-common-dir']).trim())) } catch { return null }
+  }
+  const book = repository(bindings[0])
+  if (!book) throw new Error(`${bindings[0].name}'s bound checkout ${bindings[0].sourceDir} is not a readable Git checkout on this machine, so the book's chapter order cannot be read; nothing placed`)
+  const declaresIndex = row => row.documentRoots.some(root => (typeof root === 'string' ? root : root?.path) === 'index.qmd')
+  const index = allBindings.find(row => declaresIndex(row) && repository(row) === book)
+  const sourceDir = localMountedPath((index || bindings[0]).sourceDir)
+  const revision = bookGit(sourceDir, ['rev-parse', '--verify', `${index ? 'HEAD' : 'main'}^{commit}`]).trim()
+  const configDir = mkdtempSync(join(tmpdir(), 'book-order-'))
+  try {
+    const present = bookGit(sourceDir, ['ls-tree', '--name-only', revision, '--', ...QUARTO_CONFIG_NAMES]).split('\n').filter(Boolean)
+    for (const name of present) writeFileSync(join(configDir, name), bookGit(sourceDir, ['show', `${revision}:${name}`]))
+    const entries = declaredEntriesOfRevision(configDir)
+    if (!entries.length) throw new Error(`${index ? index.name : 'the book main branch'} at ${revision.slice(0, 12)} declares no book.chapters entries in ${present.join(', ') || 'any Quarto config'}; the book manifest cannot be ordered`)
+    return { entries, revision, from: index ? index.name : 'main' }
+  } finally {
+    rmSync(configDir, { recursive: true, force: true })
+  }
 }
 
 const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], {
@@ -120,6 +156,9 @@ export async function runServedPublish(argv) {
   }
   const allBindings = bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment))
   const { matched: bindings, roots } = resolveQmdProjectRoots(allBindings, project)
+  // Every post republishes the book's order, so read it before anything is fetched.
+  const book = committedBookEntries(allBindings, bindings)
+  console.log(`book order: ${book.entries.length} declared entries from ${book.from} at ${book.revision.slice(0, 12)}`)
   const base = getServerUrl(environment).replace(/\/$/, '')
   const headers = { authorization: `Bearer ${getReadToken()}` }
   const read = async path => {
@@ -256,7 +295,7 @@ export async function runServedPublish(argv) {
       }
       git(target, 'add', '--', ...placed)
       phase('place')
-      const reader = await refreshPublishedSiteReader(target, { decorateFiles: pages })
+      const reader = await refreshPublishedSiteReader(target, { decorateFiles: pages, bookEntries: book.entries })
       phase('reader')
       const stripScript = process.env.CLASS_PUBLISH_STRIP
       const placedPages = placed.filter(path => /\.html?$/i.test(path))

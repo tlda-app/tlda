@@ -16,6 +16,7 @@ import { markAppReaderShell } from './app-link-access.mjs'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
 import { assertNoSolutionLeak, isHomeworkHandoutPage } from '../../shared/solution-pages.mjs'
 import { assertNoTeachingNotes, stripTeachingNotes } from '../../shared/teaching-notes-strip.mjs'
+import { pageTitle } from '../../shared/page-title.mjs'
 import { assertPreviewCourseDeclarationsUnchanged } from './classroom-publication-course.mjs'
 
 
@@ -310,6 +311,10 @@ async function enrichPublishedDeckPage(root, page, knownHtml = null) {
   return { ...page, ...info, title: page.title || info.title, variant: 'slides', map: page.map || page.file }
 }
 
+const BOOK_MANIFEST = 'static/book/tlda-manifest.json'
+
+const isRevealDeck = html => /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(html)
+
 /** Reader metadata comes from the publication's actual files, never a render twin. */
 async function readPublishedSitePages(root, files) {
   const manifest = JSON.parse(await readFile(join(root, 'static/book/tlda-manifest.json'), 'utf8'))
@@ -348,8 +353,10 @@ async function readPublishedSitePages(root, files) {
     if (!(await lstat(join(root, file))).isFile()) throw new Error(`Published page is not an ordinary file: ${file}`)
     const html = await readFile(join(root, file), 'utf8')
     if (!/<meta\b[^>]*\bname=["']generator["'][^>]*\bcontent=["']quarto-/i.test(html)) continue
-    const slides = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(html)
-    const title = decodeHtmlEntities(html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '')
+    const slides = isRevealDeck(html)
+    // The page's own title block, as a book member is titled: the `<title>`
+    // tag carries the chapter number and the book's name.
+    const title = pageTitle(html, file.replace(/^static\/(?:book\/)?/, ''))
     available.push(slides
       ? await enrichPublishedDeckPage(root, { width: 1041, height: 1000, file, title }, html)
       : { width: 1041, height: 1000, file, title })
@@ -398,10 +405,65 @@ async function decoratePublishedSitePages(root, pages, courseId) {
   }
 }
 
-/** The normal per-item publisher calls the SAME metadata/link step after placement. */
-export async function refreshPublishedSiteReader(siteDir, { decorateFiles = null } = {}) {
+/**
+ * Rewrite the posted book manifest from the book's declared entries, so the
+ * book's membership and order are the current `book.chapters` on every post,
+ * not whatever the last full render left. `entries` is
+ * `declaredEntriesOfRevision`'s answer: `{ path }` per declared `.qmd`, in
+ * declaration order.
+ *
+ * A declared root is listed when its page is posted (`static/book/<root>.html`),
+ * with any other pages the existing manifest attributes to the same source (a
+ * homework's solutions page) kept beside it in their existing order. An entry
+ * the existing manifest already titles keeps its title; a new one is titled
+ * from its own page by the extension's rule (`shared/page-title.mjs`). A
+ * declared root with no posted page is left out, and a posted page no root
+ * declares is no longer a member: it stays on the site, reachable by its link,
+ * outside the book's order.
+ */
+async function writeBookManifest(root, entries) {
+  const path = join(root, BOOK_MANIFEST)
+  const existing = existsSync(path) ? JSON.parse(await readFile(path, 'utf8')) : null
+  const previous = Array.isArray(existing?.pages) ? existing.pages : []
+  const pages = []
+  const listed = new Set()
+  const add = async (file, sourceFile) => {
+    if (listed.has(file) || !existsSync(join(root, 'static/book', file))) return
+    listed.add(file)
+    const kept = previous.find(page => page?.file === file)
+    if (kept) return pages.push(kept)
+    // A deck is marked as one, so the reader gives it the same deck treatment
+    // a page found by the scan gets (`readPublishedSitePages`).
+    const html = await readFile(join(root, 'static/book', file), 'utf8')
+    pages.push({
+      file,
+      title: pageTitle(html, file),
+      ...(isRevealDeck(html) ? { variant: 'slides' } : {}),
+      source: { type: 'project-source', format: 'qmd', file: sourceFile },
+    })
+  }
+  for (const { path: sourceFile } of entries) {
+    await add(sourceFile.replace(/\.qmd$/i, '.html'), sourceFile)
+    for (const page of previous) {
+      if (page?.source?.file === sourceFile && typeof page.file === 'string') await add(page.file, sourceFile)
+    }
+  }
+  if (!pages.length) throw new Error(`None of the book's ${entries.length} declared entries has a posted page under static/book; ${BOOK_MANIFEST} left as it was`)
+  await writeFile(path, `${JSON.stringify({ version: 1, kind: 'tlda', pages }, null, 2)}\n`)
+}
+
+/**
+ * The normal per-item publisher calls the SAME metadata/link step after
+ * placement. Given the book's declared entries, it first rewrites the posted
+ * book manifest in that order (`writeBookManifest`).
+ */
+export async function refreshPublishedSiteReader(siteDir, { decorateFiles = null, bookEntries = null } = {}) {
   const root = resolve(siteDir)
   if (!existsSync(join(root, 'app.html'))) return { files: [], pages: 0, skipped: [] }
+  const manifestBefore = existsSync(join(root, BOOK_MANIFEST)) ? await readFile(join(root, BOOK_MANIFEST), 'utf8') : null
+  if (bookEntries) await writeBookManifest(root, bookEntries)
+  const manifestChanged = Boolean(bookEntries)
+    && manifestBefore !== (existsSync(join(root, BOOK_MANIFEST)) ? await readFile(join(root, BOOK_MANIFEST), 'utf8') : null)
   const current = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'))
   const entries = Object.entries(current.documents || {})
   if (entries.length !== 1) throw new Error('Published-site reader must name exactly one existing document')
@@ -418,7 +480,7 @@ export async function refreshPublishedSiteReader(siteDir, { decorateFiles = null
     : available.filter(page => decorateFiles.includes(page.file)), courseId)
   await writePublishedSiteReader(root, document, courseId, available)
   const changed = await Promise.all(candidates.map(async file => before.get(file) !== await digest(file) ? file : null))
-  return { files: changed.filter(Boolean), pages: available.length, skipped }
+  return { files: [...(manifestChanged ? [BOOK_MANIFEST] : []), ...changed.filter(Boolean)], pages: available.length, skipped }
 }
 
 /** Prepare already-published bytes through the ordinary file-copy pipeline. */

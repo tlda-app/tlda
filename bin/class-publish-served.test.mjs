@@ -137,9 +137,15 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
     `      store: http://127.0.0.1:${port}`,
     '      licenseKey: ""',
   ].join('\n'))
+  // The book's source, whose committed `book.chapters` orders the posted book.
+  const project = join(scratch, 'project')
+  execFileSync('git', ['init', '--quiet', '--initial-branch', 'main', project])
+  writeFileSync(join(project, '_quarto.yml'), 'project:\n  type: tlda\nbook:\n  chapters:\n    - index.qmd\n    - decks/ordinary-sampling-ii-nov17.qmd\n')
+  execFileSync('git', ['-C', project, 'add', '_quarto.yml'])
+  execFileSync('git', ['-C', project, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', 'book'])
   writeFileSync(join(configDir, 'source-bindings.testing.json'), JSON.stringify({
     'ordinary-sampling-ii-nov17': {
-      sourceDir: join(scratch, 'project'),
+      sourceDir: project,
       documentRoots: ['decks/ordinary-sampling-ii-nov17.qmd', 'notes/scratch.md'],
     },
   }))
