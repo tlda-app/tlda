@@ -503,3 +503,23 @@ test('a launch the launcher declined owns nothing and frees its slot', async () 
   const after = await gate.reserve('mint', { name: 'after' })
   await after.release()
 })
+
+// 2026-12-05T05:11Z on mini:testing: 21 runtime sessions and three in-flight
+// wakes of classroom-deputy-sol made 24, and the cap refused every other launch.
+test('a second launch of an agent already in flight takes no slot', async () => {
+  const gate = createAgentCapGate({ readCap: () => 3, probe: async () => ({ probed: true, names: ['fleet-a'] }) })
+  const first = await gate.reserve('wake', { name: 'classroom-deputy-sol' })
+  for (const operation of ['wake', 'mint']) {
+    await assert.rejects(gate.reserve(operation, { name: 'classroom-deputy-sol' }), error => {
+      assert.equal(error.code, 'launch-agent-in-flight')
+      assert.match(error.message, /wake classroom-deputy-sol is already in flight \[session not assigned\]/)
+      return true
+    })
+  }
+  assert.equal((await gate.census()).awake, 2, 'one running session plus one launch, not three')
+  const other = await gate.reserve('wake', { name: 'another-agent' })
+  other.release()
+  await first.release()
+  const again = await gate.reserve('wake', { name: 'classroom-deputy-sol' })
+  again.release()
+})

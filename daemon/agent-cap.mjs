@@ -248,6 +248,20 @@ export function createAgentCapGate({
     return underAdmissionLock(async () => {
       const cap = readCap()
       if (cap === NO_CAP) return null
+      // One agent has at most one runtime, so its launches hold at most one
+      // slot. A second launch of an agent already in flight was taking another:
+      // at 2026-12-05T05:11Z three wakes of classroom-deputy-sol held three of
+      // mini:testing's 24, and the cap refused everyone else. Refused before
+      // it takes a slot, saying which launch holds it.
+      const holder = launch.name ? [...inFlight].find(slot => slot.name === launch.name) : null
+      if (holder) {
+        throw Object.assign(new Error(
+          `${operation} ${launch.name} refused: ${holder.operation} ${launch.name} is already in flight `
+          + `${holder.session ? `[${holder.session}]` : '[session not assigned]'}`
+          + `${holder.retained ? `, its termination unverified (${holder.retainedReason})` : ''}. `
+          + 'One agent holds at most one launch slot.',
+        ), { code: 'launch-agent-in-flight' })
+      }
       // Bots share the mutex but bypass refusal; they remain exempt at a full cap.
       if (!isBotLaunch(launch)) {
         const state = await observeRuntimesLocked()
