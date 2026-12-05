@@ -98,7 +98,10 @@ function runWorker({ projectsDir, name, sourceRevision, acceptSeq = 1 }) {
       if (msg?.t === 'done') { finished = { calls, ok: msg.ok, error: msg.error } }
     })
     child.on('error', e => { clearTimeout(cap); reject(e) })
-    child.send({ t: 'build', kind: 'build', name, projectsDir, sourceRevision, acceptSeq })
+    // The server sends the tree a build is assembled from, read at admission
+    // from the revision's Tlda-Build-Tree trailer. A staged revision here
+    // commits every file the build reads, so it is its own build tree.
+    child.send({ t: 'build', kind: 'build', name, projectsDir, sourceRevision, buildTree: sourceRevision, acceptSeq })
   })
 }
 
@@ -456,32 +459,41 @@ await control('a render-irrelevant revision publishes source only and records no
 // SUCCEEDED -- a rig that could not tell one from two, whose zero was not
 // evidence of anything.
 //
-// runBuild already calls finalizeBuildVersion internally; buildDocument would
-// call it again afterwards with different arguments.
-await control('one successful build records exactly one version', 'GREEN', null, async () => {
-  const { root, name, revision } = await stagedProject('cutover-version-', {
-    name: 'paper-version', mainFile: 'main.md', format: 'markdown', files: { 'main.md': '# Paper\n\nProse.\n' },
+// A LaTeX build once versioned inside runBuild and could version again in
+// buildDocument; every adapter now versions only in the boundary, so both a
+// markdown and a LaTeX build are counted.
+for (const [kind, spec] of [
+  ['markdown', { mainFile: 'main.md', format: 'markdown', files: { 'main.md': '# Paper\n\nProse.\n' } }],
+  ['latex', { mainFile: 'main.tex', format: 'svg', files: { 'main.tex': TEX } }],
+]) {
+  await control(`one successful ${kind} build records exactly one version`, 'GREEN', null, async () => {
+    const { root, name, revision } = await stagedProject(`cutover-version-${kind}-`, { name: `paper-version-${kind}`, ...spec })
+    const before = (await listVersions(name, { limit: 50 })).length
+    const { ok, error } = await runWorker({ projectsDir: root, name, sourceRevision: revision })
+    assert.equal(ok, true, `control: the build must succeed, or a version count is meaningless (${error || ''})`)
+    const after = (await listVersions(name, { limit: 50 })).length
+    assert.equal(after - before, 1, `OBSERVABLE versions recorded: ${after - before}`)
   })
-  const before = (await listVersions(name, { limit: 50 })).length
-  const { ok, error } = await runWorker({ projectsDir: root, name, sourceRevision: revision })
-  assert.equal(ok, true, `control: the build must succeed, or a version count is meaningless (${error || ''})`)
-  const after = (await listVersions(name, { limit: 50 })).length
-  assert.equal(after - before, 1, `OBSERVABLE versions recorded: ${after - before}`)
-})
 
-// ── 8. REAL WORKER: one completion, one publication ─────────────────────────
-await control('one successful build publishes once and records one built disposition', 'GREEN', null, async () => {
-  const { root, name, revision } = await stagedProject('cutover-once-', {
-    name: 'paper-once', mainFile: 'main.md', format: 'markdown', files: { 'main.md': '# Paper\n\nProse.\n' },
+  // ── 8. REAL WORKER: one completion, one publication ───────────────────────
+  await control(`one successful ${kind} build publishes once and records one built disposition`, 'GREEN', null, async () => {
+    const { root, name, revision } = await stagedProject(`cutover-once-${kind}-`, { name: `paper-once-${kind}`, ...spec })
+    const { calls, ok, error } = await runWorker({ projectsDir: root, name, sourceRevision: revision })
+    assert.equal(ok, true, `control: the build must succeed (${error || ''})`)
+    const published = callsTo(calls, 'publishBuildInstance')
+    assert.equal(published.length, 1, 'OBSERVABLE publication count')
+    // What the parent replays after publication: the version, and the
+    // completion (webhook), each exactly once.
+    const staged = Array.isArray(published[0].args[4]) ? published[0].args[4] : []
+    const count = method => staged.filter(report => report?.method === method).length
+    assert.equal(count('finalizeBuildVersion'), 1, `OBSERVABLE staged versions: ${count('finalizeBuildVersion')}`)
+    assert.equal(count('emitBuildComplete'), 1, `OBSERVABLE staged completions: ${count('emitBuildComplete')}`)
+    const results_ = callsTo(calls, 'recordBuildResult')
+    assert.equal(results_.length, 1, 'OBSERVABLE recordBuildResult count')
+    assert.equal(results_[0].args[3], 'built', 'OBSERVABLE disposition')
+    assert.equal(callsTo(calls, 'publishBuildDiagnostics').length, 0, 'OBSERVABLE diagnostics on success: must be 0')
   })
-  const { calls, ok, error } = await runWorker({ projectsDir: root, name, sourceRevision: revision })
-  assert.equal(ok, true, `control: the build must succeed (${error || ''})`)
-  assert.equal(callsTo(calls, 'publishBuildInstance').length, 1, 'OBSERVABLE publication count')
-  const results_ = callsTo(calls, 'recordBuildResult')
-  assert.equal(results_.length, 1, 'OBSERVABLE recordBuildResult count')
-  assert.equal(results_[0].args[3], 'built', 'OBSERVABLE disposition')
-  assert.equal(callsTo(calls, 'publishBuildDiagnostics').length, 0, 'OBSERVABLE diagnostics on success: must be 0')
-})
+}
 
 // ── cleanup, as an asserted observable ──────────────────────────────────────
 // Every mkdtemp root this process made is removed here and then PROVED gone.
