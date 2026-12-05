@@ -249,6 +249,10 @@ const DAEMON_STATE_SUFFIX = daemonStateSuffix(ACTIVE_ENV)
 const CURSORS_FILE = path.join(CONFIG_DIR, `daemon-cursors${DAEMON_STATE_SUFFIX}.json`)
 const MUSE_HISTORY_FILE = path.join(CONFIG_DIR, `daemon-muse-history${DAEMON_STATE_SUFFIX}.json`)
 const PID_FILE = path.join(CONFIG_DIR, `fleet-daemon${DAEMON_STATE_SUFFIX}.pid`)
+// Where a kickoff that never landed leaves its stage and pane tail: the same
+// per-agent spawn crash log the CLI launch writes. This is not `crashLogPath`,
+// which would also move the launch onto the shell route with crash capture.
+const kickoffLogPath = id => path.join(CONFIG_DIR, 'spawn-crashes', `${String(id || 'unknown').replace(/[^A-Za-z0-9_.:-]/g, '_')}.log`)
 const SOURCE_BINDINGS_FILE = path.join(CONFIG_DIR, `source-bindings${DAEMON_STATE_SUFFIX}.json`)
 const PERMISSION_LEDGER_FILE = permissionLedgerPathFromDaemonConfig(daemonSpawnConfig, CONFIG_DIR)
 let _onPermissionLedgerProcessBindingChange = null
@@ -2119,6 +2123,7 @@ daemonMintCore = createDaemonMintCore({
       activeEnvName: ACTIVE_ENV,
       machineId: MACHINE_ID,
       tmuxSocket: TMUX_SOCKET,
+      kickoffLogPath: kickoffLogPath(params.fleet_id || params.mint_id),
     })
     const recorded = stripCompiledPermissionSet(processFact)
     // Derived, not a harness name. This read `processFact.harness !== 'codex'`,
@@ -2252,6 +2257,7 @@ const wakeMint = createDaemonWakeCore({
       mintId: facts.mintId,
       fleetId: facts.fleetId,
       name: facts.friendlyName,
+      kickoffLogPath: kickoffLogPath(facts.fleetId || facts.mintId),
       // Observed first, provisional second, with the provenance carried so
       // the launch result keeps it: a wake of a never-joined mint resumes
       // the launch emission, and recording that as observed would launder

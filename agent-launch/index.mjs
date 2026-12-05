@@ -794,7 +794,7 @@ export async function launchMintProcess(params) {
       { tmuxSocket: params.tmuxSocket, report: kickoffReport },
     )
     assertCodexKickoffDelivered(delivered, tmuxSession, {
-      crashLogPath: params.crashLogPath,
+      crashLogPath: params.kickoffLogPath || params.crashLogPath,
       detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint', stage: kickoffReport.stage || null,
         elapsedMs: kickoffReport.elapsedMs ?? null, paneTail: kickoffReport.pane || null },
     })
@@ -806,7 +806,7 @@ export async function launchMintProcess(params) {
       { tmuxSocket: params.tmuxSocket, report: kickoffReport },
     )
     assertAgyKickoffDelivered(delivered, tmuxSession, {
-      crashLogPath: params.crashLogPath,
+      crashLogPath: params.kickoffLogPath || params.crashLogPath,
       detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint', stage: kickoffReport.stage || null, paneTail: kickoffReport.pane || null },
     })
   }

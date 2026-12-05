@@ -1164,7 +1164,9 @@ export async function injectCodexPrompt(session, prompt, {
     if (!report) return
     report.stage = stage
     report.elapsedMs = Date.now() - startedAt
-    report.pane = String(pane).split('\n').slice(-12).join('\n')
+    // A fresh pane draws from the top, so its last rows are blank: trim them
+    // or the recorded tail is twelve empty lines (every report on 2026-12-05).
+    report.pane = String(pane).trimEnd().split('\n').slice(-12).join('\n')
   }
   const promptMarker = kickoffMarker(prompt)
   const composerState = (pane = '') => paneComposerState('codex', pane, promptMarker)
