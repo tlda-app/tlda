@@ -22,6 +22,7 @@ import {
   resolveMarkdownImagesForMcp,
 } from '../../mcp-server/fleet-tools.mjs'
 import { FleetStore } from './fleet-store.mjs'
+import { choiceTaskChips } from '../../src/shapes/fleet-task-inbox.mjs'
 import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
 import { openBrokerDaemon } from './test-support/broker-daemon.mjs'
 import { NOTIFY_STREAM, notifyDurable } from '../../shared/fleet-notify-subjects.mjs'
@@ -303,6 +304,55 @@ test('chat and roster expose broker channel health without changing awake or res
       assert.equal(result.chat_event_id, null)
       assert.deepEqual(progress.published, [])
       assert.deepEqual(published, [])
+    })
+    await t.test('choice chips close their task once and deliver the recorded answer to its author', async () => {
+      const human = 'fleet:choice-reader'
+      const author = 'fleet:recipient'
+      const reader = await openFleetWs(port)
+      try {
+        await request(reader, 'register-reader', 'register', { agent_id: human, name: 'choice-reader', human: true })
+        const options = [{ label: 'Proceed', command: 'go ahead' }, { label: 'Wait', command: 'Wait' }]
+        const sections = [1, 2, 3].map(sectionIndex => ({ sectionIndex, title: 'Next step', options }))
+        const chat = { from: author, to: human, message: 'Next step', choiceSections: sections, _tempId: 'three-choices' }
+        const original = await request(ws, 'offer', 'chat', chat)
+        assert.deepEqual((await request(ws, 'retry-offer', 'chat', chat)).event_ids, original.event_ids)
+        const inbox = () => request(reader, crypto.randomUUID(), 'my-task', { agent: human })
+        const rows = (await inbox()).tasks
+        const chips = choiceTaskChips(rows, human)
+        assert.equal(chips.length, 6)
+        assert.equal(choiceTaskChips(rows, author).length, 0)
+        assert.ok(chips.every(chip => chip.from === author && chip.messageId === original.event_ids[0]))
+        const [first, second, third] = rows.sort((a, b) => a.metadata.choice.sectionIndex - b.metadata.choice.sectionIndex)
+        const answer = (socket, task, choiceAnswer) => request(socket, crypto.randomUUID(), 'report-close', {
+          agent: human, task_id: task.id, close: true, choiceAnswer, operation_id: crypto.randomUUID(),
+        })
+        await assert.rejects(answer(ws, first, { optionIndex: 0 }))
+        const selected = chips.find(chip => chip.taskId === first.id)
+        const results = await Promise.all([0, 1].map(offset => answer(reader, first, { optionIndex: selected.optionIndex + offset })))
+        assert.deepEqual(results[0], results[1])
+        const result = results[0]
+        assert.equal(result.answer.text, options[result.answer.optionIndex].command)
+        assert.deepEqual(await answer(reader, first, { text: 'Later' }), result)
+        const until = Date.now() + 5000
+        while (!observedNotices.some(n => n.event_ids?.includes(result.chat_event_id)) && Date.now() < until) await sleep(25)
+        assert.deepEqual(observedNotices.filter(n => n.event_ids?.includes(result.chat_event_id)).map(n => n.recipient), [author])
+        const db = new Database(dbPath, { readonly: true })
+        try {
+          const task = db.prepare('SELECT status, metadata FROM tasks WHERE id = ?').get(first.id)
+          assert.equal(task.status, 'done')
+          assert.deepEqual(JSON.parse(task.metadata).choice.answer, result.answer)
+          assert.deepEqual(db.prepare('SELECT type FROM events WHERE task_id = ? ORDER BY id').all(first.id).map(e => e.type),
+            ['delegate', 'report', 'task_done'])
+          assert.ok(db.prepare('SELECT text FROM events WHERE id = ?').get(result.chat_event_id).text.endsWith(result.answer.text))
+        } finally { db.close() }
+        await request(reader, 'normal-chat', 'chat', { from: human, to: author, message: 'Unscoped reply' })
+        assert.equal(choiceTaskChips((await inbox()).tasks, human).length, 4)
+        await request(reader, 'other-close', 'task-done', { agent: human, task_id: second.id, skip_qa: true })
+        assert.deepEqual(choiceTaskChips((await inbox()).tasks, human).map(c => c.taskId), [third.id, third.id])
+        await assert.rejects(answer(reader, second, { optionIndex: 0 }))
+        assert.deepEqual((await answer(reader, third, { text: 'Another answer' })).answer, { text: 'Another answer' })
+        assert.equal(choiceTaskChips((await inbox()).tasks, human).length, 0)
+      } finally { reader.close() }
     })
     const truth = await getJson(`https://127.0.0.1:${port}/api/fleet-roster-truth?filter=recipient`)
     const recipientTruth = truth.agents.find(agent => agent.id === 'fleet:recipient')

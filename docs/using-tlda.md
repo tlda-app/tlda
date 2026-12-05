@@ -494,6 +494,11 @@ The bold text is the chip label and the message sent when it is selected.
 Following prose becomes the hover explanation. An optional italic phrase sends
 that phrase instead of the label.
 
+In a chat addressed to one person, each section creates a task in that person's
+inbox. They can select an option in chat or open the task and type an answer.
+Either action closes the task and sends the answer to the author. Closing or
+retracting the task also removes its chat chips.
+
 ### Mermaid
 
 A fenced `mermaid` block renders as editable tldraw shapes in the Markdown

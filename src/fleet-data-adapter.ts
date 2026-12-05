@@ -875,7 +875,7 @@ export type Item = {
 // A suggestion chip any agent can push to the bottom of the chat. Suggestion is
 // now an additive narrowing of Item; the live /api/suggestions route remains the
 // write/clear path for replace-semantics.
-export type Suggestion = Item & { kind: 'suggest', label: string, targetId?: string, from?: string, text: string, command?: string | null, group?: string, messageId?: string | number | null, msgCount?: number }
+export type Suggestion = Item & { kind: 'suggest', label: string, targetId?: string, from?: string, text: string, command?: string | null, group?: string, messageId?: string | number | null, msgCount?: number, taskId?: string, optionIndex?: number }
 
 export function useItems(role: 'hud' | 'list' | 'chat' | 'suggest' = 'chat'): Item[] {
   const [items, setItems] = useState<Item[]>([])
@@ -903,6 +903,14 @@ export function useItems(role: 'hud' | 'list' | 'chat' | 'suggest' = 'chat'): It
     if (role === 'chat') return item.present?.chat
     if (role === 'suggest') return item.kind === 'suggest'
     return !!item.present?.[role]
+  })
+}
+
+type ChoiceInput = { optionIndex: number } | { text: string }
+
+export function answerChoiceTask(taskId: string, choiceAnswer: ChoiceInput) {
+  return _fleetDurable('report-close', {
+    agent: getHumanId(), task_id: taskId, choiceAnswer, close: true,
   })
 }
 

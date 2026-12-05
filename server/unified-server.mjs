@@ -219,6 +219,7 @@ import { emitAgentDiedEvent } from './lib/agent-died-event.mjs'
 import { buildSpawnMailboxStatus } from './lib/spawn-mailbox-status.mjs'
 import { inheritedMintPlace, normalizeSpawnRelayInput } from './lib/spawn-relay-input.mjs'
 import { spawnCallerId } from './lib/spawn-caller.mjs'
+import { choiceTaskAnswer } from './lib/choice-task.mjs'
 import { deliverWakeCompletion } from './lib/wake-completion.mjs'
 import { resolveFreshSpawnAvailabilityModels } from './lib/spawn-availability-models.mjs'
 import { appendTaskLifecycle, completeTaskLifecycle, transferTaskLifecycle } from './lib/task-lifecycle.mjs'
@@ -9085,6 +9086,12 @@ async function dispatchFleetWsMessage(ws, msg) {
   }
 
   if (!fleetStore) { error('fleet store unavailable'); return }
+  if (type === 'report-close' && msg.choiceAnswer !== undefined &&
+      (!msg.task_id || !msg.close || !ws._tldaHumanId || ws._tldaAgentId || ws._tldaHumanId !== msg.agent)) {
+    // Check before returning a durable reply cached on another connection.
+    if (id) sendFleetResponseFrame(ws, { id, error: 'A choice answer requires the task ID and the assignee’s browser session' })
+    return
+  }
   if (['chat', 'amend'].includes(type) && msg.metadata?.client_request_key) {
     const previous = await fleetStore.getChatRequestResult(msg.metadata.client_request_key, msg.metadata.client_request_hash)
     if (previous?.conflict) throw Object.assign(new Error('request_id was already used with different arguments'), { code: 'request-id-conflict' })
@@ -11022,6 +11029,9 @@ async function dispatchFleetWsMessage(ws, msg) {
     // connection, never in caller-controlled JSON. Check the actual resolved set
     // here, before heartbeat, insert or delivery; an earlier preview can change.
     if (ws._authorizeFleetRecipients) await ws._authorizeFleetRecipients(recipients)
+    if (msg.choiceSections !== undefined && (!Array.isArray(msg.choiceSections) || !msg.choiceSections.length)) {
+      error('Expected a nonempty list of choice sections'); return
+    }
     if (metadata?.reply_to !== undefined) {
       const reference = Number.isSafeInteger(metadata.reply_to) && metadata.reply_to > 0
         ? await fleetStore.getEventById(metadata.reply_to) : null
@@ -11106,7 +11116,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       from, rawTo, recipients, filterAst, text, metadata, traceId,
       processedAttachments, inline_attachments, outContext, preambleRef, chatReminder, source,
       completionOwner: hostedCompletionOwner(ws._hostedDocumentCompletionOwner, { from, to: rawTo, metadata }),
-      tempId: msg._tempId, onStored: reply,
+      tempId: msg._tempId, onStored: reply, choiceWrite: msg.choiceSections && { sections: msg.choiceSections },
     })
     }
     if (msg._tempId) {
@@ -11139,7 +11149,7 @@ async function dispatchFleetWsMessage(ws, msg) {
   async function deliverResolvedChat({
     from, rawTo, recipients, filterAst, text, metadata, traceId,
     processedAttachments, inline_attachments, outContext, preambleRef, chatReminder, source,
-    completionOwner, tempId, onStored, directOnly = false,
+    completionOwner, tempId, onStored, directOnly = false, choiceWrite,
   }) {
     const ts = new Date().toISOString()
     const eventIds = []
@@ -11343,7 +11353,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         combinedMetadata = initializeRecipientRefs(combinedMetadata, to, materializableAttachments, { sourceAgent: from })
       }
     }
-    const inserted = await measureHotOp('fleet-ws chat event insert', `from=${from} to=${recipients.join(',')} bytes=${text.length}`, () => fleetStore.insertEventRecord({
+    const chatRecord = {
       type: 'chat',
       timestamp: ts,
       from,
@@ -11351,7 +11361,15 @@ async function dispatchFleetWsMessage(ws, msg) {
       text,
       metadata: Object.keys(combinedMetadata).length ? combinedMetadata : null,
       unread: true,
-    }, { notify: false }))
+    }
+    const inserted = await measureHotOp('fleet-ws chat event insert', `from=${from} to=${recipients.join(',')} bytes=${text.length}`, () => choiceWrite
+      ? fleetStore.insertChoiceChat(chatRecord, choiceWrite)
+      : fleetStore.insertEventRecord(chatRecord, { notify: false }))
+    if (inserted.replay) return { ok: true, event_ids: [inserted.id], answer: inserted.answer }
+    if (choiceWrite) {
+      combinedMetadata = inserted.metadata
+      broadcastState()
+    }
     const eventId = Number(inserted.id)
     for (const r of perRecipient) {
       if (!r.nativeNeedsParent) continue
@@ -11486,7 +11504,8 @@ async function dispatchFleetWsMessage(ws, msg) {
     // Cache _tempId for idempotent retries
     if (tempId) _chatTempIds.set(tempId, { eventIds, recipients, receipts, ts: Date.now() })
     // Reply FIRST so the client can reconcile optimistic events before broadcasts arrive.
-    const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: tempId || null, trace_id: traceId }
+    const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: tempId || null, trace_id: traceId,
+      ...(inserted.answer ? { answer: inserted.answer } : {}) }
     onStored?.(result)
     for (const ev of insertedEvents) {
       const { materializableAttachments: _materializableAttachments, materializationRecipients, readerFetchOnlyRecipients = [], ...broadcastEv } = ev
@@ -11629,10 +11648,21 @@ async function dispatchFleetWsMessage(ws, msg) {
     return
   }
 
+  async function reportText(task, agent, summary) {
+    const sender = await fleetStore.getAgent?.(agent)
+    return `**${sender?.friendly_name || agent} report: ${task.description}**\n\n${summary}`
+  }
+
+  async function sendClosingReport(task, agent, summary, metadata, choiceWrite) {
+    const to = task.delegated_by
+    return deliverResolvedChat({ from: agent, rawTo: to, recipients: [to], filterAst: { t: 'lit', v: to },
+      text: await reportText(task, agent, summary), metadata, traceId: metadata.trace_id, directOnly: true, choiceWrite })
+  }
+
   if (type === 'report-close') {
     const { agent: rawAgent, task_id, summary, close, reason, approval_id, operation_id } = msg
     if (!rawAgent) { error('missing agent'); return }
-    if (!summary) { error('missing summary'); return }
+    if (!summary && !msg.choiceAnswer) { error('missing summary'); return }
     if (!operation_id) { error('missing operation_id'); return }
     const traceId = msg.trace_id || `report:${operation_id}`
     controlPlaneTraces.append({
@@ -11660,6 +11690,16 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (!fromAgent?.human) { error(`approval_id ${approval_id} is not from a human`); return }
     }
 
+    if (msg.choiceAnswer !== undefined) {
+      const answer = choiceTaskAnswer(task, agent, msg.choiceAnswer)
+      const recorded = task.metadata.choice
+      if (recorded.answer) { reply({ ok: true, task_id: task.id, answer, chat_event_id: recorded.chatEventId }); return }
+      const result = await sendClosingReport(task, agent, answer.text,
+        { trace_id: traceId, client_operation_id: operation_id, type: 'report', priority: 'normal' },
+        { completion: { taskId: task.id, input: msg.choiceAnswer } })
+      reply({ ok: true, task_id: task.id, answer: result.answer, chat_event_id: result.event_ids[0] })
+      return
+    }
     const previous = await fleetStore.getReportCloseOperationResult?.(operation_id)
     let reportEventId = previous?.reportEventId || null
     let chatEventId = previous?.chatEventId || null
@@ -11717,9 +11757,6 @@ async function dispatchFleetWsMessage(ws, msg) {
     }
 
     if (!chatEventId && task.delegated_by) {
-      const sender = await fleetStore.getAgent?.(agent)
-      const senderName = sender?.friendly_name || agent
-      const text = `**${senderName} report: ${task.description}**\n\n${summary}`
       const metadata = {
         trace_id: traceId,
         client_operation_id: operation_id,
@@ -11728,13 +11765,10 @@ async function dispatchFleetWsMessage(ws, msg) {
         priority: 'normal',
       }
       if (close) {
-        const delegator = task.delegated_by
-        const result = await deliverResolvedChat({
-          from: agent, rawTo: delegator, recipients: [delegator], filterAst: { t: 'lit', v: delegator },
-          text, metadata, traceId, directOnly: true,
-        })
+        const result = await sendClosingReport(task, agent, summary, metadata)
         chatEventId = result.event_ids[0]
       } else {
+        const text = await reportText(task, agent, summary)
         const insertedChat = await fleetStore.chat?.(agent, task.delegated_by, text, metadata)
         chatEventId = insertedChat?.id || null
       }

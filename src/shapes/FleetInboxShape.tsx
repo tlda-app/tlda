@@ -50,6 +50,7 @@ import MarkdownIt from 'markdown-it'
 import { esc, timeShort } from '../fleet/chat-render.mjs'
 // @ts-ignore — vanilla JS module
 import { fleetDurable } from '../fleet/fleet-data.mjs'
+import { answerChoiceTask } from '../fleet-data-adapter'
 // @ts-ignore — vanilla JS module
 import { highlightSyntax, langFromFilePath } from '../fleet/utils.mjs'
 // @ts-ignore — vanilla JS module
@@ -168,6 +169,7 @@ interface OwnedFleetTask {
   delegatedBy: string
   message: string
   criteria: string[]
+  choice?: { options: { label: string; text?: string }[] }
 }
 
 // A revalidation task derived from the proof-dependency graph (structural
@@ -1280,11 +1282,15 @@ function FleetTaskDetail({ task, myId, onAssign }: { task: OwnedFleetTask; myId:
 
   useEffect(() => { void loadEvents() }, [loadEvents])
 
-  const report = useCallback(async (text: string, close: boolean) => {
-    if (!myId || !text || sending) return
+  const report = useCallback(async (text: string, close: boolean, optionIndex?: number) => {
+    if (!myId || (!text && optionIndex === undefined) || sending) return
     setSending(true)
     setError('')
     try {
+      if (task.choice) {
+        await answerChoiceTask(task.id, optionIndex === undefined ? { text } : { optionIndex })
+        return
+      }
       await fleetDurable('report-close', {
         agent: myId,
         task_id: task.id,
@@ -1298,7 +1304,7 @@ function FleetTaskDetail({ task, myId, onAssign }: { task: OwnedFleetTask; myId:
     } finally {
       setSending(false)
     }
-  }, [loadEvents, myId, sending, task.id])
+  }, [loadEvents, myId, sending, task.id, task.choice])
 
   const sendTargets = useMemo(() => [task.id], [task.id])
   const agentNames = useMemo(() => ({ [task.id]: task.description }), [task.description, task.id])
@@ -1310,6 +1316,10 @@ function FleetTaskDetail({ task, myId, onAssign }: { task: OwnedFleetTask; myId:
         <div className="fleet-inbox-task-ledger-entry">
           <div className="fleet-inbox-task-ledger-kind">task</div>
           <div>{task.message || task.description}</div>
+          {task.choice?.options.map((option, index) => (
+            <button type="button" key={index} disabled={sending} title={option.text}
+              onPointerDown={stopEventPropagation} onClick={() => void report('', true, index)}>{option.label}</button>
+          ))}
           {task.criteria.length > 0 && (
             <ul>{task.criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul>
           )}
@@ -1332,7 +1342,7 @@ function FleetTaskDetail({ task, myId, onAssign }: { task: OwnedFleetTask; myId:
           isTouchDevice={_isTouchDevice}
           draftKey={`inbox-task:${task.id}`}
           className="fleet-inbox-composer-textarea"
-          placeholder="report"
+          placeholder={task.choice ? 'Type an answer' : 'report'}
           style={COMPOSER_STYLE}
         />
         <button
@@ -1342,7 +1352,7 @@ function FleetTaskDetail({ task, myId, onAssign }: { task: OwnedFleetTask; myId:
             stopEventPropagation(e)
             voiceTargetSnapshotRef.current?.().submitAlternate?.()
           }}
-        >report + close</button>
+        >{task.choice ? 'Answer' : 'report + close'}</button>
       </div>
     </>
   )

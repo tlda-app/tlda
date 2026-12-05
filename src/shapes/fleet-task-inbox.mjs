@@ -10,7 +10,17 @@ export function projectOwnedFleetTasks(tasks, myId) {
       delegatedBy: String(task.delegated_by || ''),
       message: String(task.message || task.description || ''),
       criteria: Array.isArray(task.success_criteria) ? task.success_criteria.map(String) : [],
+      ...(task.metadata?.choice ? { choice: task.metadata.choice } : {}),
     }))
+}
+
+export function choiceTaskChips(tasks, myId) {
+  return projectOwnedFleetTasks(tasks, myId).flatMap(task =>
+    (task.choice?.options || []).map((option, optionIndex) => ({
+      ...option, id: `${task.id}:${optionIndex}`, kind: 'suggest', title: task.description,
+      present: { chat: true }, ts: Date.parse(task.delegatedAt), text: option.text || '',
+      from: task.delegatedBy, messageId: task.choice.messageId, group: task.id, taskId: task.id, optionIndex,
+    })))
 }
 
 export function inboxTaskTransfer(task, agent, myId, myName) {

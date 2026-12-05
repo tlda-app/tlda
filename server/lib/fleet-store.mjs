@@ -15,6 +15,7 @@
  *   - lifecycle: name_change, deregister, cleanup, adopt, etc.
  */
 
+import { choiceTaskAnswer } from './choice-task.mjs';
 import { reviewDigest, actionTitles, destinationKey, checkResult, checkReconciliation } from './reviewed-fleet-action.mjs';
 import { renameDocHistory, renameFleetReferences } from './project-rename-references.mjs'
 import { docHistoryDbPath } from './doc-history-store.mjs'
@@ -2264,7 +2265,7 @@ export class FleetStore {
    * @param {boolean} [event.unread] - If true, the recipients start unread
    * @returns {Object} The inserted event with its ID
    */
-  async _insertEventRecord(event, { notify = true } = {}, typedReview = false) {
+  _writeEventRecord(event, typedReview = false) {
     const ts = event.timestamp || new Date().toISOString();
     let metadata = event.metadata || null;
     // One send is one event with a recipient list. A scalar `to` is accepted as
@@ -2287,9 +2288,9 @@ export class FleetStore {
     const meta = metadata ? JSON.stringify(metadata) : null;
 
     // The events INSERT runs inside fleet-store.worker.mjs: a slow FTS merge
-    // here never freezes the main event loop. We await it because we need the
-    // real row id.
-    const result = await this._wAwait(this._insertEvent, [
+    // here never freezes the main event loop. This synchronous write can join a
+    // caller's transaction when the event accompanies a task transition.
+    const result = this._wAwait(this._insertEvent, [
       event.type,
       ts,
       event.from || null,
@@ -2318,7 +2319,7 @@ export class FleetStore {
     // Written before returning so callers that immediately retract can operate
     // on a real row.
     for (const [id, read] of recipientRows) {
-      await this._wAwait(this._insertRecipient, [eventId, id, ts, read]);
+      this._wAwait(this._insertRecipient, [eventId, id, ts, read]);
     }
 
     const recipients = [...addressed];
@@ -2330,7 +2331,7 @@ export class FleetStore {
     // and a synthetic event (spawn of an existing agent) is recorded on the
     // agent's behalf; neither is the agent doing anything.
     if (event.from && isActualFleetActivity(event.type, metadata, event.text)) {
-      await this._wAwait(this._updateAgentLastActive, [ts, ts, JSON.stringify([event.from])]);
+      this._wAwait(this._updateAgentLastActive, [ts, ts, JSON.stringify([event.from])]);
     }
 
     const inserted = {
@@ -2346,26 +2347,70 @@ export class FleetStore {
       read: false,
     };
 
-    // Notify listeners (SSE broadcast)
-    if (notify) {
-      // The broadcast carries the participant state that existed at insertion.
-      // Filter instances consume this to extend their live temporal table
-      // without loading or projecting the full roster for every message. Keep
-      // it off the returned/persisted event: this is server-internal context.
-      const broadcastEvent = {
-        ...inserted,
-        _filter_agents: this._filterAgentsCurrent([
-          event.from,
-          ...recipients,
-          event.agentId,
-        ]),
-      };
-      for (const fn of this._listeners) {
-        try { fn(broadcastEvent); } catch {}
-      }
-    }
-
     return inserted;
+  }
+
+  async _insertEventRecord(event, { notify = true } = {}, typedReview = false) {
+    const inserted = this._writeEventRecord(event, typedReview);
+    if (notify) this._notifyEvent(inserted);
+    return inserted;
+  }
+
+  // The original chat and its delegations commit together. A closing report
+  // likewise commits its chat, answer and task history before delivery starts.
+  insertChoiceChat(event, { sections, completion }) {
+    const tasks = [];
+    const events = [];
+    const write = record => this._writeEventRecord({ timestamp: event.timestamp, ...record });
+    const result = this.db.transaction(() => {
+      if (completion) {
+        const task = this.getTask(completion.taskId);
+        const choice = task?.metadata?.choice;
+        const answer = choiceTaskAnswer(task, event.from, completion.input);
+        if (choice.answer) return { replay: true, answer, id: choice.chatEventId };
+        if (event.to.length !== 1 || event.to[0] !== task.delegated_by) throw new Error('Choice report recipient changed');
+        const metadata = { trace_id: event.metadata.trace_id, client_operation_id: event.metadata.client_operation_id };
+        const report = write({ type: 'report', from: event.from, agentId: event.from, taskId: task.id,
+          text: answer.text, metadata: { ...metadata, close_requested: true } });
+        const closing = { close_reason: 'done', closed_by: event.from };
+        const done = write({ type: 'task_done', from: event.from, agentId: event.from, taskId: task.id,
+          text: task.description, metadata: { ...metadata, ...closing, report_event_id: report.id } });
+        const chat = write({ ...event, metadata: { ...event.metadata, report_event_id: report.id } });
+        const completed = { ...task, status: 'done', completed_at: event.timestamp,
+          metadata: { ...task.metadata, ...closing, choice: { ...choice, answer, chatEventId: chat.id } } };
+        this._writeTask(completed);
+        tasks.push(completed);
+        events.push(report, done);
+        return { ...chat, answer };
+      }
+
+      const [agent] = event.to;
+      if (!event.from || event.to.length !== 1 || !this.getAgent(agent)?.human)
+        throw new Error('A choice section requires one human recipient');
+      const chat = write(event);
+      let lastIndex = 0;
+      for (const { title, sectionIndex, options } of sections) {
+        if (typeof title !== 'string' || !title.trim() || !Number.isSafeInteger(sectionIndex) || sectionIndex <= lastIndex ||
+            !Array.isArray(options) || !options.length || !options.every(o => typeof o?.label === 'string' && o.label.trim() &&
+              typeof o.command === 'string' && o.command.trim() && (o.text == null || typeof o.text === 'string')))
+          throw new Error('Invalid choice section or options');
+        lastIndex = sectionIndex;
+        const choice = { messageId: chat.id, sectionIndex, options };
+        const task = { id: `choice:${chat.id}:${sectionIndex}`, agent, description: title, message: title,
+          delegated_by: event.from, delegated_at: event.timestamp, status: 'pending', metadata: { choice } };
+        this._writeTask(task);
+        tasks.push(task);
+        events.push(write({ type: 'delegate', from: event.from, to: agent, taskId: task.id,
+          text: title, metadata: { message: title, criteria: [], choice } }));
+      }
+      return chat;
+    })();
+    for (const task of tasks) {
+      this._queueTaskDocChange({ type: 'update', task, actor: event.from });
+      this._queueTaskDelta({ type: 'upsert', task: this.getTask(task.id) });
+    }
+    for (const history of events) this._notifyEvent(history);
+    return result;
   }
 
   insertEventRecord(event, options = {}) {
@@ -6003,6 +6048,8 @@ export class FleetStore {
 
   _writeTask(task) {
     const existing = task.id ? this.getTask(task.id) : null;
+    if (existing?.metadata?.choice?.answer && !task.metadata?.choice?.answer)
+      throw new Error(`Choice task ${task.id} was already answered`);
     const updatedAt = existing
       ? (task.updated_at && task.updated_at !== existing.updated_at ? task.updated_at : new Date().toISOString())
       : (task.updated_at || task.completed_at || task.last_checked || task.delegated_at || new Date().toISOString());

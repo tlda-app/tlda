@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-test('a chat suggestion sends the selected command or label back to its author', async t => {
+test('chat sends ordered choice sections to the addressed reader with the durable message', async t => {
   const author = 'fleet:author'
   const reader = 'fleet:reader'
   const dir = await mkdtemp(join(tmpdir(), 'chat-suggestion-reply-'))
@@ -16,11 +16,8 @@ test('a chat suggestion sends the selected command or label back to its author',
     default: 'preview', values: { preview: { database: 'http://127.0.0.1:1', store: 'http://127.0.0.1:1', licenseKey: '' } },
   } }))
   const { handleFleetTool, __setFleetTransportForTest } = await import('./fleet-tools.mjs')
-  let posted
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (new URL(url).pathname === '/api/suggestions' && options.method === 'POST') posted = JSON.parse(options.body)
-    return Response.json({})
-  })
+  let sent
+  const fetchCalls = t.mock.method(globalThis, 'fetch', async () => Response.json({}))
   __setFleetTransportForTest({
     ephemeral: async operation => {
       if (operation === 'resolve-chat-recipients') return { recipients: [reader] }
@@ -30,13 +27,15 @@ test('a chat suggestion sends the selected command or label back to its author',
     },
     durable: async (operation, payload) => {
       assert.equal(operation, 'chat')
+      sent = payload
       assert.equal(payload.to, reader)
       return { ok: true, event_ids: [41] }
     },
   })
   await handleFleetTool('chat', { to: reader, message: '## Choose {.suggest}\n- **Continue**\n- **Pause** — pause the job *hold here*' })
-  assert.equal(posted.agentId, author)
-  assert.deepEqual(posted.suggestions.map(chip => [chip.messageId, chip.command, chip.targetId ?? posted.agentId]), [
-    [41, 'Continue', author], [41, 'hold here', author],
-  ])
+  assert.equal(fetchCalls.mock.calls.some(call => String(call.arguments[0]).endsWith('/api/suggestions')), false)
+  assert.equal(sent.from, author)
+  assert.deepEqual(sent.choiceSections, [{ sectionIndex: 1, title: 'Choose', options: [
+    { label: 'Continue', command: 'Continue' }, { label: 'Pause', text: 'pause the job', command: 'hold here' },
+  ] }])
 })

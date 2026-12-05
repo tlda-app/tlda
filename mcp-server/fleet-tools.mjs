@@ -325,7 +325,7 @@ function containsLegacySuggestionsBlock(body) {
 //   - `*command*` = OPTIONAL explicit command, only when the sent-payload differs
 //                   from the name. No italic → clicking sends the name.
 //   - no `**bold**` → the FIRST WORD is the name (graceful degrade, never errors).
-// NO group field: the GROUP is implicit — **each `.suggest` section is one group**,
+// Each section becomes a choice task. Its index distinguishes repeated headings,
 // and multiple `.suggest` sections anywhere in the message give multiple groups.
 // (This is why inline does NOT share the end-block's `parseSuggestionFields`
 // helper — the end-block keeps explicit `label|hover|command|group|target` pipes;
@@ -389,7 +389,7 @@ export function parseInlineSuggestions(body) {
   const text = String(body || '');
   const lines = text.split('\n');
   const out = [];
-  const suggestions = [];
+  const sections = [];
   let inFence = false;
   let sectionN = 0;
 
@@ -402,12 +402,10 @@ export function parseInlineSuggestions(body) {
     const hm = trimmed.match(INLINE_SUGGEST_HEADING);
     if (!hm || !attrHasSuggest(hm[3])) { out.push(line); continue; }
 
-    // A `.suggest` section. The section IS one implicit group — its items form one
-    // disjunctive chip group, distinct from every other section in the message
-    // (the `#n` suffix guarantees distinctness even if two sections share a title).
+    // Keep source order even when two sections use the same heading.
     const headingText = hm[2].trim();
     sectionN += 1;
-    const group = `${headingText || 'suggest'}#${sectionN}`;
+    const options = [];
     out.push(`${hm[1]} ${headingText}`);   // strip the {.suggest} attribute
 
     // Consume the list under it (allowing one blank-line gap after the heading).
@@ -420,42 +418,16 @@ export function parseInlineSuggestions(body) {
       if (!itm) break;
       const parsed = parseInlineItem(itm[1]);
       if (parsed.error) return { error: `Inline suggestion at line ${j + 1} is ${parsed.error}.` };
-      suggestions.push({ ...parsed.suggestion, group });
+      options.push(parsed.suggestion);
       const indent = lines[j].slice(0, lines[j].length - lines[j].trimStart().length);
       out.push(`${indent}- ${parsed.rendered}`);
     }
+    if (options.length) sections.push({ title: headingText || 'suggest', sectionIndex: sectionN, options });
     i = j - 1;
   }
 
-  return { body: out.join('\n'), suggestions };
+  return { body: out.join('\n'), sections };
 }
-
-async function postChatAuthoredSuggestions(suggestions, messageId) {
-  const ts = Date.now();
-  const stamped = suggestions.map((s, i) => ({
-    id: `${activeAgentId()}:chat:${messageId || ts}:${i}`,
-    label: s.label,
-    text: s.text || '',
-    command: s.command || null,
-    kind: s.command ? 'action' : 'info',
-    group: s.group || undefined,
-    messageId,
-    ts,
-  }));
-  const prev = await fleetFetch(`${TLDA_FLEET_SERVER}/api/suggestions`, { signal: AbortSignal.timeout(3000) });
-  const prevData = await prev.json().catch(() => ({}));
-  const retained = (prevData.suggestions || []).filter(s => s.from === activeAgentId() && String(s.messageId || '') !== String(messageId || ''));
-  const res = await fleetFetch(`${TLDA_FLEET_SERVER}/api/suggestions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ agentId: activeAgentId(), suggestions: [...retained, ...stamped] }),
-    signal: AbortSignal.timeout(3000),
-  });
-  const postData = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(postData.error || res.statusText);
-  return stamped.length;
-}
-
 // A shared markdown file's images are includes that travel WITH it. They don't
 // otherwise exist on the (possibly remote) server, so the renderer 404s them.
 // Upload each locally-referenced image to the fleet server (where chat is
@@ -4237,7 +4209,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     if (inlineSuggestions.error) return { content: [{ type: 'text', text: `Message NOT sent — ${inlineSuggestions.error}` }], isError: true };
     let { body: message, source } = { body: inlineSuggestions.body, source: resolvedBody.source };
     let sharedFileUploadError = null;
-    const authoredSuggestions = inlineSuggestions.suggestions || [];
+    const choiceSections = inlineSuggestions.sections;
     const macros = await getMacrosForAgent();
     // Two classes, surfaced differently: render-VALIDITY prominently with the
     // amend affordance (Skip will see garbage if it doesn't render), STYLE
@@ -4380,8 +4352,8 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       const names = recipients.map(id => { const a = agents?.find(x => x.id === id); return a?.friendly_name || id; });
       return { content: [{ type: 'text', text: `Broadcast to ${recipients.length} agents exceeds max_recipients=${maxRecipients}. Matched: ${names.join(', ')}. Pass max_recipients=${recipients.length} to confirm.` }], isError: true };
     }
-    if (authoredSuggestions.length && recipients.length !== 1) {
-      return { content: [{ type: 'text', text: '`.suggest` sections currently require exactly one resolved chat recipient. Narrow `to` to one agent, or send the message without suggestions.' }], isError: true };
+    if (choiceSections.length && recipients.length !== 1) {
+      return { content: [{ type: 'text', text: `A .suggest section requires one human recipient. This address resolved to ${recipients.length} recipients.` }], isError: true };
     }
     // Resolve the body's file references → uploads. Two modes:
     //  - file-share (source.file): the body is a markdown file's content; bundle
@@ -4470,6 +4442,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     // The bounded resolution above is only the sender-side recipient/count gate;
     // the server remains the authority that resolves the expression for insert.
     const chatBody = { message: resolvedMessage, to: args.to, max_recipients: maxRecipients, from: activeAgentId(), metadata: { priority, ...(args.reply_to !== undefined ? { reply_to: args.reply_to } : {}) } };
+    if (choiceSections.length) chatBody.choiceSections = choiceSections;
     if (inlineAttachments.length) chatBody.inline_attachments = inlineAttachments;
     if (refAttachments.length) chatBody.attachments = refAttachments;
     if (docContext) chatBody.context = docContext;
@@ -4526,15 +4499,6 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     if (sent.length === 0) return { content: [{ type: 'text', text: `${sendFailure} Recipients: ${recipients.join(', ')}` }], isError: true };
 
     let warning = '';
-    let suggestionNotice = '';
-    if (authoredSuggestions.length && messageId != null) {
-      try {
-        const count = await postChatAuthoredSuggestions(authoredSuggestions, messageId);
-        suggestionNotice = ` Posted ${count} suggestion chip(s).`;
-      } catch (e) {
-        warning += `\n\n⚠ **Suggestion chips were not posted:** ${e.message}`;
-      }
-    }
 
     const brokenFiles = inlineAttachments.filter(a => a.broken);
     if (brokenFiles.length) {
@@ -4600,9 +4564,6 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       // fresh _tempId, so the resend is invisible to every idempotency check on
       // the server and lands as a genuine second message.
       warning += `\n\n${describeDurableOutcome('chat', { delivery: 'unknown', queued: true }) || `Queued locally; no server ACK yet: ${queuedOperationId}`} (operation_id: ${queuedOperationId})`;
-      if (authoredSuggestions.length) {
-        warning += '\nSuggestion chips were not posted yet because the chat message has not received a server id.';
-      }
     }
 
     // Dropped union members lead the warning block: who got the message is the
@@ -4619,7 +4580,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     const deliveryText = receipts.length
       ? `.\n${sentSummary.split(', ').join('\n')}`
       : ` for ${sentSummary || sent.join(', ')}.`;
-    return { content: [{ type: 'text', text: `Message queued${deliveryText}${suggestionNotice}${amendHint}${warning}` }] };
+    return { content: [{ type: 'text', text: `Message queued${deliveryText}${amendHint}${warning}` }] };
   }
 
   // ---- request_terminal ----

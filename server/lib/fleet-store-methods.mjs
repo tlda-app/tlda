@@ -38,6 +38,7 @@ export const FLEET_STORE_METHODS = Object.freeze([
   'addWiretap',
   'assignSingletonSeat',
   'acknowledgeNativeSubagentNotifications',
+  'insertChoiceChat',
   'recordNativeSubagentEvent',
   'adoptIntoLineage',
   'allocateFreshFriendlyName',

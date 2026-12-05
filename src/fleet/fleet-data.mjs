@@ -1226,14 +1226,20 @@ function writeBrowserDurableOutbox(rows) {
   localStorage.setItem(BROWSER_DURABLE_OUTBOX_KEY, JSON.stringify(rows))
 }
 
+function requiredSocketHuman(operation, payload) {
+  if (operation === 'prefs-set' && payload.key === DECK_DEPTH_PREF) return payload.user
+  if (operation === 'report-close' && payload.choiceAnswer) return payload.agent
+  return null
+}
+
 async function flushBrowserDurableOutbox(humanId = null) {
   if (!humanId && _browserDurableFlush) return _browserDurableFlush
   const flush = (async () => {
     for (const row of readBrowserDurableOutbox()) {
-      const depthChoice = row.operation === 'prefs-set' && row.payload?.key === DECK_DEPTH_PREF
-      // Socket-open replay precedes login. Human-only depth writes must wait
-      // for that human's completed claim, before identity triggers hydration.
-      if (humanId ? !depthChoice || row.payload.user !== humanId : depthChoice) continue
+      // Socket-open replay precedes login. Identity-bound writes wait for the
+      // matching human's completed claim.
+      const requiredHuman = requiredSocketHuman(row.operation, row.payload)
+      if (requiredHuman !== humanId) continue
       try {
         await sendBrowserRequestAttempt(row.operation, {
           ...row.payload,
@@ -1244,8 +1250,8 @@ async function flushBrowserDurableOutbox(humanId = null) {
         if (!humanId || !error?.fleetServerRejected) break
         // A terminal rejection cannot succeed under this operation id. Report
         // it and let a later explicit choice proceed; transport loss stays queued.
-        log.error('fleet-transport', 'pending deck depth save rejected', {
-          operation_id: row.operationId, user: row.payload.user, error: error.message,
+        log.error('fleet-transport', 'pending browser operation rejected', {
+          operation_id: row.operationId, operation: row.operation, user: humanId, error: error.message,
         })
         writeBrowserDurableOutbox(readBrowserDurableOutbox().filter(item => item.operationId !== row.operationId))
       }
@@ -1265,8 +1271,8 @@ async function sendBrowserDurable(operation, payload = {}, options = {}) {
     rows.push({ operationId, operation, payload, envelope: options.envelope, createdAt: new Date().toISOString() })
     writeBrowserDurableOutbox(rows)
   }
-  if (operation === 'prefs-set' && payload.key === DECK_DEPTH_PREF
-    && (!_ws || _ws.readyState !== 1 || _socketHumanId !== payload.user)) {
+  const requiredHuman = requiredSocketHuman(operation, payload)
+  if (requiredHuman && (!_ws || _ws.readyState !== 1 || _socketHumanId !== requiredHuman)) {
     return { ok: true, queued: true, operation_id: operationId }
   }
   try {

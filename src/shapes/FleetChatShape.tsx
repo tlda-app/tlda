@@ -86,7 +86,8 @@ import { chatTargetsInView } from '../fleet/chat-targets-in-view.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
 import { fleetAgentExactName, formatFleetAgentSpawnOptions, getFleetAgentNickColor } from './FleetAgentDirectoryModel'
-import { useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, loadAwakeFleetAgents, loadNextAgentsPage, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet, getFleetSearchContinuation } from '../fleet-data-adapter'
+import { choiceTaskChips } from './fleet-task-inbox.mjs'
+import { answerChoiceTask, useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, loadAwakeFleetAgents, loadNextAgentsPage, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet, getFleetSearchContinuation } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequests } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
@@ -1953,6 +1954,7 @@ export function SuggestionTip() {
 // One shared hover on the whole group → a single tooltip listing the options.
 function SuggestionGroup({ chips, agentName }: { chips: Suggestion[], agentName: string }) {
   const ref = useRef<HTMLSpanElement>(null)
+  const { addToast } = useToasts()
   const fromAgent = suggestionOwnerId(chips[0])
   const key = groupKeyOf(chips[0])
   const showTip = () => {
@@ -1970,8 +1972,13 @@ function SuggestionGroup({ chips, agentName }: { chips: Suggestion[], agentName:
   const hideTip = () => setSuggestionTip(null)
   const pick = (c: Suggestion) => (e: React.SyntheticEvent) => {
     stopEventPropagation(e as any)
-    if (c.command) sendMessage(c.targetId || c.from || '', c.command)
     hideTip()
+    if (c.taskId && c.optionIndex !== undefined) {
+      answerChoiceTask(c.taskId, { optionIndex: c.optionIndex })
+        .catch((err: Error) => addToast({ title: err.message, severity: 'error' }))
+      return
+    }
+    if (c.command) sendMessage(c.targetId || c.from || '', c.command)
     clearGroup(fromAgent, key)
   }
   const dismiss = (e: React.SyntheticEvent) => {
@@ -1989,7 +1996,7 @@ function SuggestionGroup({ chips, agentName }: { chips: Suggestion[], agentName:
     >
       {/* onPointerUp not onClick: these are text <span>s, dead on touch (a tap
           synthesizes no click). pointerup fires for mouse + finger + stylus. */}
-      <span className="suggestion-chip-x" title="Dismiss" onPointerUp={dismiss}>✕</span>
+      {!chips[0].taskId && <span className="suggestion-chip-x" title="Dismiss" onPointerUp={dismiss}>✕</span>}
       {chips.map((c, i) => (
         <span key={c.id}>
           {i > 0 ? <span className="suggestion-group-sep"> | </span> : ' '}
@@ -4671,7 +4678,9 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
   const thinkingAgents = useFleetThinking(dnfFilter, frameId)
   const compactingAgents = useFleetCompacting(dnfFilter, frameId)
   const contextPercent = useFleetContext(dnfFilter, frameId)
-  const suggestionsAll = useSuggestions()
+  const standaloneSuggestions = useSuggestions()
+  const taskChips = useMemo(() => choiceTaskChips(tasks, railIdentity.id), [tasks, railIdentity.id])
+  const suggestionsAll: Suggestion[] = [...standaloneSuggestions, ...taskChips]
 
   // When an agent renames itself, auto-update any filter terms or explicit
   // send-list entries that used the old name.
@@ -4824,7 +4833,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
     const deduped = filtered.filter(n => {
       // Key on target too: the same label (e.g. "hand off") can be pending for
       // multiple agents at once, and each must stay clickable against its own target.
-      const key = `${groupKeyOf(n)}::${suggestionOwnerId(n)}::${n.label}`
+      const key = n.taskId ? n.id : `${groupKeyOf(n)}::${suggestionOwnerId(n)}::${n.label}`
       if (seen.has(key)) return false
       seen.add(key)
       return true
