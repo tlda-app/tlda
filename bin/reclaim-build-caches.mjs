@@ -51,9 +51,11 @@
 // current health fields; no process-name or missing-field fallback is used.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { artifactStoreDir, slug, withArtifactSelectionLock } from '../server/lib/build-artifacts.mjs'
 import { inspectStagingTree, observeStagingOwners, stagingHoldReason } from '../server/lib/reclaim-staging.mjs'
+import { dropPoolRefs, poolDirOf } from '../server/lib/executor-object-pool.mjs'
+import { run } from '../server/lib/build-executor-run.mjs'
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -340,6 +342,13 @@ if (APPLY) {
         })
         : removeContained(EXECUTOR, r.path)
       if (went) { freed += r.bytes; removed++ }
+      // A reclaimed workspace's project no longer holds refs in the shared
+      // object pool. Its objects stay until a computed gc exists (see
+      // server/lib/executor-object-pool.mjs).
+      if (went && r.rule === 'workspace') {
+        const dropped = await dropPoolRefs(poolDirOf(EXECUTOR), basename(r.path), run)
+        if (dropped) console.log(`  dropped ${dropped} pool ref(s) of ${basename(r.path)}`)
+      }
     } catch (error) {
       // One failed removal must not stop the rest; it is reported, the summary
       // counts only what went, and the run exits non-zero.
