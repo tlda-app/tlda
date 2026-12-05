@@ -221,7 +221,10 @@ async function edgesFrom(file, read) {
   // `ref`, in posix terms, so the graph does not depend on where the tree is
   // mounted. That independence is the point: the same graph has to answer
   // identically for a checkout and for a materialized directory on the server.
-  return scanMarkdownDeps(content, dir).map(dep => resolve(dep.ref))
+  // Navigation links (`[text](paper.tex#L42)`, `<a href>`) are not edges: a link
+  // points at a document, it does not include it. Counted as one, a note that
+  // linked into a paper by line demoted the paper from being a document.
+  return scanMarkdownDeps(content, dir, { includeNavigationLinks: false }).map(dep => resolve(dep.ref))
 }
 
 /**
