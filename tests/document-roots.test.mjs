@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { latexDocumentRootPaths, normalizeDocumentRoots } from '../shared/document-roots.mjs'
+import { defaultTexTarget, firstDeclaredRoot, latexDocumentRootPaths, normalizeDocumentRoots } from '../shared/document-roots.mjs'
 
 test('document roots carry their own format and preserve mixed projects', () => {
   assert.deepEqual(
@@ -36,4 +36,20 @@ test('declared TeX documents are build targets without an externaldocument edge'
     'revision/manuscript.tex',
     'revision/supplementary_appendix.tex',
   ])
+})
+
+test('a request naming no TeX target means the last build\'s first target, else the first TeX root', () => {
+  const roots = [{ path: 'notes.md', format: 'markdown' }, { path: 'paper/main.tex', format: 'svg' }, { path: 'letter.tex', format: 'svg' }]
+  assert.deepEqual(defaultTexTarget({ documentRoots: roots }), { texBase: 'main', mainFile: 'paper/main.tex' })
+  assert.deepEqual(defaultTexTarget({ documentRoots: roots, targets: [{ texBase: 'letter', mainFile: 'letter.tex', pages: 2 }] }),
+    { texBase: 'letter', mainFile: 'letter.tex' })
+  // A record's own main file is never consulted when it declares roots.
+  assert.equal(defaultTexTarget({ documentRoots: [{ path: 'deck.qmd', format: 'qmd' }], mainFile: 'old.tex' }), null)
+})
+
+test('the first declared root, or the first of a format', () => {
+  const project = { documentRoots: [{ path: 'README.md', format: 'markdown' }, { path: 'deck.qmd', format: 'qmd' }] }
+  assert.equal(firstDeclaredRoot(project), 'README.md')
+  assert.equal(firstDeclaredRoot(project, 'qmd'), 'deck.qmd')
+  assert.equal(firstDeclaredRoot(project, 'pdf'), null)
 })
