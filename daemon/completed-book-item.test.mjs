@@ -100,6 +100,43 @@ test('completion refuses an accepted entry whose mode differs from the item bran
     /has 1 file\(s\) that item branch tlda\/chapter at .* does not carry: chapter\.qmd/)
 })
 
+// After a reline onto course main, the branch carries main's course files while
+// the accepted revision still carries its base's older copies: a settle takes
+// book-owned paths only from the accepted base. Those copies are not accepted
+// work the branch lacks, so they must not block completion; the item's own
+// files still must.
+test('completion compares the item\'s own files, not the base\'s copies of book-owned paths', async t => {
+  const i = item(t)
+  const bookOwned = { '_quarto.yml': 'project:\n  type: book\n', 'shared/shared-code.qmd': 'x = 1\n',
+    '_extensions/ext/_extension.yml': 'title: ext\n', 'bin/tool.py': 'print(1)\n' }
+  for (const [file, text] of Object.entries(bookOwned)) {
+    mkdirSync(join(i.checkout, file, '..'), { recursive: true })
+    writeFileSync(join(i.checkout, file), `${text}# newer, as on main\n`)
+  }
+  git(i.checkout, 'add', '-A'); git(i.checkout, 'commit', '-qm', 'reline onto main: newer course files')
+  const head = git(i.checkout, 'rev-parse', 'HEAD')
+  git(i.course, 'merge', '-q', '--ff-only', 'tlda/chapter')
+  // The accepted revision: the branch's tree, with the base's older copies at
+  // every book-owned path, formed from the branch head.
+  const staleTree = (root = null) => {
+    const env = { ...process.env, GIT_INDEX_FILE: join(i.course, '.git', 'stale-index') }
+    execFileSync('git', ['-C', i.course, 'read-tree', head], { env })
+    const stale = root === null ? bookOwned : { ...bookOwned, 'chapter.qmd': root }
+    for (const [file, text] of Object.entries(stale)) {
+      const blob = execFileSync('git', ['-C', i.course, 'hash-object', '-w', '--stdin'], { input: text, encoding: 'utf8' }).trim()
+      execFileSync('git', ['-C', i.course, 'update-index', '--cacheinfo', `100644,${blob},${file}`], { env })
+    }
+    const tree = execFileSync('git', ['-C', i.course, 'write-tree'], { env, encoding: 'utf8' }).trim()
+    return git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-p', head, '-m', 'tlda project revision', '-m', buildTreeMessageBody(head))
+  }
+  const accepted = staleTree()
+  const completed = await inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: accepted, sourceSync: i.sourceSync })
+  assert.equal(completed.revision, head)
+  const rootDiffers = staleTree('# Accepted root the branch does not carry\n')
+  await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: rootDiffers, sourceSync: i.sourceSync }),
+    /has 1 file\(s\) that item branch tlda\/chapter at [0-9a-f]{40} does not carry: chapter\.qmd$/)
+})
+
 test('explicit Edit recreates the removed clean worktree on its retained branch', async t => {
   const i = item(t)
   git(i.course, 'merge', '--ff-only', 'tlda/chapter')

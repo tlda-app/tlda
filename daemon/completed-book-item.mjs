@@ -3,6 +3,7 @@ import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
+import { isBookLevelPath } from './disk-source-members.mjs'
 
 const run = promisify(execFile)
 const git = async (cwd, ...args) => (await run('git', ['-C', cwd, ...args], { maxBuffer: 64 * 1024 * 1024 })).stdout.trim()
@@ -32,10 +33,17 @@ export async function formedFromHead(cwd, acceptedRevision, revision) {
   return { ok: namedTree === headTree, named }
 }
 
-/** Accepted tree entries that `revision` does not carry with the same mode, type and object. */
+/**
+ * Accepted tree entries that `revision` does not carry with the same mode, type
+ * and object. Book-owned paths are not compared: a settle carries them only from
+ * the accepted base and drops any edit the item makes to them, so they never hold
+ * an accepted edit the branch could lack, only the base's copy, which falls
+ * behind the branch whenever the branch takes newer course files (a reline onto
+ * main, say).
+ */
 export async function uncarriedAcceptedEntries(cwd, acceptedRevision, revision) {
   const [accepted, item] = await Promise.all([treeEntries(cwd, acceptedRevision), treeEntries(cwd, revision)])
-  return [...accepted].filter(([path, entry]) => item.get(path) !== entry).map(([path]) => path)
+  return [...accepted].filter(([path, entry]) => !isBookLevelPath(path) && item.get(path) !== entry).map(([path]) => path)
 }
 
 /**
