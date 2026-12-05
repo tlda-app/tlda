@@ -47,6 +47,14 @@ function termKey(term) {
 }
 
 /**
+ * The fewest rows one history pass reads. The walk stops at `limit` KEPT rows
+ * either way; this only stops a small window from reading one row per pass.
+ * A 1-row subscription whose filter rejects most of what its blocks return
+ * otherwise paid one full multi-arm query per rejected row, up to maxPasses.
+ */
+export const HISTORY_PAGE_FLOOR = 50
+
+/**
  * Cut a history range into blocks over which the filter's agent set is FIXED.
  *
  * Membership only changes at a span endpoint, so those endpoints are the only
@@ -399,7 +407,7 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
    */
   async function history(filter, {
     humanId = null, humanName = null, before = null, beforeId = null, limit = 50,
-    after = null, queryPage, maxPasses = 25,
+    after = null, queryPage, maxPasses = 25, pageFloor = HISTORY_PAGE_FLOOR,
   } = {}) {
     if (typeof queryPage !== 'function') throw new Error('history requires queryPage()')
     const entry = byFilter.get(filterKey(filter))
@@ -430,6 +438,11 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
     let cursor = before
     let exhausted = false
     let reads = 0
+    let rowsExamined = 0
+    // Pages are read at least this large; the cut is still at `limit` kept
+    // rows, and the cursor is still the last row examined, so the reply is the
+    // one a page of `limit` rows would have given.
+    const pageSize = Math.max(limit, pageFloor)
 
     // Narrowing to the right agents does not make the predicate a no-op: which
     // clause matched, the negatives and `dm:` scoping are still its decision, so
@@ -440,7 +453,7 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
     // for what is still needed, from where it got to, and never guesses a size.
     while (kept.length < limit && !exhausted && reads < maxPasses) {
       reads++
-      const rows = (await queryPage({ before: cursor, beforeId: cursorId, blocks, limit })) || []
+      const rows = (await queryPage({ before: cursor, beforeId: cursorId, blocks, limit: pageSize })) || []
       if (rows.length === 0) { exhausted = true; break }
       const participantIds = [...new Set(rows.filter(row => !row?._skipped).flatMap(row => [
         row?.from, row?.from_id, ...(row?.recipients || []), row?.agent, row?.agent_id,
@@ -462,7 +475,8 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
         }
         if (kept.length >= limit) break
       }
-      if (rows.length < limit && examined === rows.length) exhausted = true
+      rowsExamined += examined
+      if (rows.length < pageSize && examined === rows.length) exhausted = true
     }
 
     // Unfilled and not exhausted: say so rather than implying the source ran
@@ -476,6 +490,8 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
       nextCursorId: exhausted ? null : cursorId,
       blocks: blocks.length,
       reads,
+      rowsExamined,
+      pageSize,
       truncated,
     }
   }

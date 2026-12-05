@@ -197,7 +197,9 @@ test('history crosses tied rows, including skipped reads and a name change at th
   }
   const subs = walker(store)
   const filter = [[['from', 'reviewer']]]
-  const options = { limit: 4, maxPasses: 1, queryPage: queryPage(store) }
+  // Page size pinned to the window: this walks the empty-page cursor path,
+  // which the HISTORY_PAGE_FLOOR read size would otherwise step over here.
+  const options = { limit: 4, maxPasses: 1, pageFloor: 1, queryPage: queryPage(store) }
   const held = []
   let before = null
   let beforeId = null

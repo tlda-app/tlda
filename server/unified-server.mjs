@@ -12618,6 +12618,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         })
         const readHistory = ({ after = null, page }) => {
           const _requestContext = historyContext(page)
+          const startedAt = performance.now()
           return filterSubscriptions.history(filter || null, {
             humanId, humanName, limit: window, before: msg.before || null, beforeId: msg.beforeId, after,
             // history() walks newest-first and cuts at `limit`, so it asks for
@@ -12629,6 +12630,18 @@ async function dispatchFleetWsMessage(ws, msg) {
               blocks?.length
                 ? fleetSearchStore.queryChatHistoryBlocks({ blocks, before, beforeId, limit, order: 'desc', continuation: true, _requestContext })
                 : fleetSearchStore.queryChatHistory({ before, agents: agentIds || [], limit, order: 'desc', _requestContext }),
+          }).then(result => {
+            // One line per slow subscription read, beside its per-pass request
+            // lines: how many passes and rows it took to keep `window` rows.
+            const ms = performance.now() - startedAt
+            if (ms >= Number(process.env.TLDA_SEARCH_REQUEST_LOG_MS || 1000)) {
+              appendSlowQueryLine({
+                ts: new Date().toISOString(), kind: 'subscribe-history', ms: Math.round(ms),
+                passes: result.reads, rowsExamined: result.rowsExamined, pageSize: result.pageSize,
+                kept: result.events.length, truncated: result.truncated, context: _requestContext,
+              }, 'subscribe-history')
+            }
+            return result
           })
         }
         // CATCH-UP AFTER A RESTART. On reconnect a panel names its newest row
