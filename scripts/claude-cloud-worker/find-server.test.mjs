@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import test from 'node:test'
-import { SERVER_TAG, probeHealth, resolveFleetServer } from './find-server.mjs'
+import { probeHealth, resolveFleetServer } from './find-server.mjs'
 import { cloudJoinSettings, findServer } from './join.mjs'
 
 const peer = (name, { online = true, tags } = {}) => ({ HostName: name, DNSName: `${name}.example-tailnet.ts.net.`, Online: online, ...(tags ? { Tags: tags } : {}) })
@@ -21,30 +21,33 @@ test('TLDA_FLEET_SERVER is the answer and nothing is probed', async () => {
   await assert.rejects(resolveFleetServer({ env: { TLDA_FLEET_SERVER: 'https://tlda.example.ts.net/' } }), /not an origin/)
 })
 
-test('the tagged peer that answers health is the server, whatever its name; other peers are not probed', async () => {
-  // A tailnet that once ran tlda: the old names are offline, the server came
-  // up as tlda-fly-2, and a cloud session joined with the same tagged key.
-  const { asked, probe } = probes({ 'https://tlda-fly-2.example-tailnet.ts.net': { ok: true, answer: 'ok:true' } })
-  const found = await resolveFleetServer({ env: {}, now, probe, readStatus: status(
-    peer('tlda-fly', { online: false, tags: [SERVER_TAG] }), peer('tlda-fly-1', { online: false, tags: [SERVER_TAG] }),
-    peer('tlda-fly-2', { tags: [SERVER_TAG] }), peer('claude-abc', { tags: [SERVER_TAG] }), peer('laptop')) })
-  assert.deepEqual(found, { server: 'https://tlda-fly-2.example-tailnet.ts.net', source: SERVER_TAG })
-  assert.deepEqual(asked.sort(), ['https://claude-abc.example-tailnet.ts.net', 'https://tlda-fly-2.example-tailnet.ts.net'])
+test('an earlier tagged server and a new untagged one both answering is a refusal naming both', async () => {
+  // A tailnet whose first tlda server was tagged tag:tlda-server; the new one,
+  // made with an untagged key, came up beside it. Preferring the tag returned
+  // the earlier server without a word.
+  const { asked, probe } = probes({
+    'https://tlda-old.example-tailnet.ts.net': { ok: true, answer: 'ok:true' },
+    'https://tlda-new.example-tailnet.ts.net': { ok: true, answer: 'ok:true' },
+  })
+  await assert.rejects(resolveFleetServer({ env: {}, now, probe, readStatus: status(
+    peer('tlda-old', { tags: ['tag:tlda-server'] }), peer('tlda-new'), peer('laptop')) }),
+  /more than one tlda server answered at 03:04:05Z \(https:\/\/tlda-old\.example-tailnet\.ts\.net, https:\/\/tlda-new\.example-tailnet\.ts\.net\); TLDA_FLEET_SERVER, when set, chooses one/)
+  assert.deepEqual(asked.sort(), ['https://laptop.example-tailnet.ts.net', 'https://tlda-new.example-tailnet.ts.net', 'https://tlda-old.example-tailnet.ts.net'])
 })
 
-test('with no tagged peer online, every online peer is probed', async () => {
+test('every online peer is probed, and the one that answers health is the server', async () => {
   const { asked, probe } = probes({ 'https://tlda.example-tailnet.ts.net': { ok: true, answer: 'ok:true' } })
   const found = await resolveFleetServer({ env: {}, now, probe, readStatus: status(peer('tlda'), peer('laptop'), peer('phone', { online: false })) })
   assert.deepEqual(found, { server: 'https://tlda.example-tailnet.ts.net', source: 'probe of every online peer' })
   assert.deepEqual(asked.sort(), ['https://laptop.example-tailnet.ts.net', 'https://tlda.example-tailnet.ts.net'])
 })
 
-test('a failure names the peers, the tag match and each answer', async () => {
+test('a failure names the peers and each answer', async () => {
   const { probe } = probes({ 'https://tlda-fly-2.example-tailnet.ts.net': { ok: false, answer: 'HTTP 502, not JSON: "Bad Gateway"' } })
-  await assert.rejects(resolveFleetServer({ env: {}, now, probe, readStatus: status(peer('tlda-fly', { online: false }), peer('tlda-fly-2', { tags: [SERVER_TAG] })) }),
-    { message: 'no tlda server found on the tailnet at 03:04:05Z. Seen: 2 peers, 1 online; offline: tlda-fly.example-tailnet.ts.net; tagged tag:tlda-server: tlda-fly-2.example-tailnet.ts.net; GET /api/health: tlda-fly-2.example-tailnet.ts.net → HTTP 502, not JSON: "Bad Gateway"' })
+  await assert.rejects(resolveFleetServer({ env: {}, now, probe, readStatus: status(peer('tlda-fly', { online: false }), peer('tlda-fly-2')) }),
+    { message: 'no tlda server found on the tailnet at 03:04:05Z. Seen: 2 peers, 1 online; offline: tlda-fly.example-tailnet.ts.net; GET /api/health: tlda-fly-2.example-tailnet.ts.net → HTTP 502, not JSON: "Bad Gateway"' })
   await assert.rejects(resolveFleetServer({ env: {}, now, probe, readStatus: status() }),
-    { message: 'no tlda server found on the tailnet at 03:04:05Z. Seen: 0 peers, 0 online; none online tagged tag:tlda-server, so every online peer was probed' })
+    { message: 'no tlda server found on the tailnet at 03:04:05Z. Seen: 0 peers, 0 online' })
   await assert.rejects(resolveFleetServer({ env: {}, now, probe, readStatus: async () => ({ BackendState: 'NeedsLogin' }) }), /not on the tailnet \(tailscale BackendState "NeedsLogin"\)/)
   const two = probes({ 'https://a.example-tailnet.ts.net': { ok: true, answer: 'ok:true' }, 'https://b.example-tailnet.ts.net': { ok: true, answer: 'ok:true' } })
   await assert.rejects(resolveFleetServer({ env: {}, now, probe: two.probe, readStatus: status(peer('a'), peer('b')) }), /more than one tlda server answered .*https:\/\/a\.example-tailnet\.ts\.net, https:\/\/b\.example-tailnet\.ts\.net/)

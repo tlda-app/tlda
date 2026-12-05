@@ -412,10 +412,10 @@ connection. These pieces give a session the tlda tools over the tailnet:
   key must be reusable and should be ephemeral.
 - `scripts/claude-cloud-worker/find-server.mjs`, used by the hook and by
   `join.mjs`. `TLDA_FLEET_SERVER`, when set, is the server. Otherwise the server
-  is the online peer tagged `tag:tlda-server` (every online peer, when none is
-  tagged) whose `/api/health` answers `ok:true`, so the environment can be set
-  up before the server exists and does not depend on the name Tailscale gave
-  it. A failure lists the peers it saw, the tag match and each health answer.
+  is the one online peer whose `/api/health` answers `ok:true`, so the
+  environment can be set up before the server exists and does not depend on
+  the name Tailscale gave it; two that answer is a refusal naming both. A
+  failure lists the peers it saw and each health answer.
 - `scripts/claude-cloud-worker/install-app-surface.sh`, run by the hook once the
   tailnet is up. It fetches the app lane's generated Claude surface (a
   `.tar.gz` of `CLAUDE.md` and `skills/`) from `GET /mcp/hosted/app-surface`

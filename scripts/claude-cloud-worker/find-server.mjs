@@ -5,9 +5,10 @@
 // once ran one hands the next a suffixed name).
 //
 // TLDA_FLEET_SERVER, when set, is the answer and nothing is probed. Otherwise
-// the candidates are the online peers tagged tag:tlda-server, or every online
-// peer when none carries the tag, and the server is the one candidate whose
-// /api/health answers ok:true. Requests go through the environment's proxy
+// every online peer is asked, and the server is the one whose /api/health
+// answers ok:true. Two that answer is a refusal naming both, never a choice:
+// preferring some of them (a tag, a name) silently picked an earlier server
+// over the one just deployed. Requests go through the environment's proxy
 // (tailnet-hook.sh and setup.sh point it at tailscaled), so run under
 // NODE_USE_ENV_PROXY=1.
 //
@@ -16,7 +17,6 @@
 import { execFile } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
-export const SERVER_TAG = 'tag:tlda-server'
 const PROBE_TIMEOUT_MS = 5000
 
 export function tailscaleStatus() {
@@ -54,19 +54,16 @@ export async function resolveFleetServer({ env = process.env, readStatus = tails
   if (status?.BackendState !== 'Running') throw new Error(`no tlda server found at ${at}: this session is not on the tailnet (tailscale BackendState ${JSON.stringify(status?.BackendState ?? null)})`)
   const peers = Object.values(status.Peer || {})
   const online = peers.filter(peer => peer.Online && peer.DNSName)
-  const tagged = online.filter(peer => (peer.Tags || []).includes(SERVER_TAG))
-  const candidates = tagged.length ? tagged : online
-  const answers = await Promise.all(candidates.map(async peer => {
+  const answers = await Promise.all(online.map(async peer => {
     const origin = `https://${peerName(peer)}`
     return { peer: peerName(peer), origin, ...await probe(origin) }
   }))
   const healthy = answers.filter(answer => answer.ok)
-  if (healthy.length === 1) return { server: healthy[0].origin, source: tagged.length ? SERVER_TAG : 'probe of every online peer' }
+  if (healthy.length === 1) return { server: healthy[0].origin, source: 'probe of every online peer' }
   const offline = peers.filter(peer => !peer.Online).map(peerName)
   const seen = [
     `${peers.length} peer${peers.length === 1 ? '' : 's'}, ${online.length} online`,
     offline.length ? `offline: ${offline.join(', ')}` : null,
-    tagged.length ? `tagged ${SERVER_TAG}: ${tagged.map(peerName).join(', ')}` : `none online tagged ${SERVER_TAG}, so every online peer was probed`,
     answers.length ? `GET /api/health: ${answers.map(answer => `${answer.peer} → ${answer.answer}`).join('; ')}` : null,
   ].filter(Boolean).join('; ')
   if (healthy.length > 1) throw new Error(`more than one tlda server answered at ${at} (${healthy.map(answer => answer.origin).join(', ')}); TLDA_FLEET_SERVER, when set, chooses one. Seen: ${seen}`)
