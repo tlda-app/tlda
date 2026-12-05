@@ -158,8 +158,6 @@ Prerequisites: a [Fly.io](https://fly.io) account with `flyctl` (`fly`), and a
    ```
 
    `fly.toml` deploys the published `ghcr.io/tlda-app/tlda-selfhost:latest`.
-   Until that image is published, build from the checkout as in
-   [step 3 of the Claude Code setup](claude-cloud-setup.md#3-deploy).
 
    If you have a [tldraw license key](https://tldraw.dev/get-a-license/plans)
    covering your `<TS_HOSTNAME>.<your-tailnet>.ts.net` hostname (or want to

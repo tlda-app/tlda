@@ -79,4 +79,6 @@ Have them start a session in the `tlda` environment and send:
 
 > set up tlda
 
-Your part ends there.
+Tell them that partway through, that session will have them start a second
+session in the same environment and send `continue tlda setup`; this is
+expected. Your part ends there.

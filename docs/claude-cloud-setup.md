@@ -67,19 +67,9 @@ cd "$TLDA" && flyctl deploy --config fly.toml --app "$APP" --ha=false
 flyctl machine list --app "$APP"
 ```
 
-**Until that image is published** (the deploy cannot pull it), build from
-this checkout instead. This is the step the published image replaces:
-
-```bash
-cd "$TLDA"
-sed -i -e 's|^  image = |  # image = |' -e 's|^  # dockerfile = |  dockerfile = |' fly.toml
-cp Dockerfile.selfhost.dockerignore .dockerignore
-flyctl deploy --config fly.toml --app "$APP" --ha=false --depot=false
-flyctl machine list --app "$APP"
-```
-
-`--depot=false` is required: this session's proxy does not carry the default
-builder's gRPC. The image is about 5 GB, so the build takes a while.
+The image is public. Do not check for it by hand: it is an OCI image, and a
+registry request that does not accept OCI manifests gets 404 for it. If the
+deploy cannot pull it, report the deploy's own error.
 
 A deploy updates a stopped machine but leaves it stopped: if the list shows
 `stopped`, run `flyctl machine start <machine-id> --app "$APP"`.
@@ -196,5 +186,4 @@ flyctl machine restart <machine-id> --app "$APP"
 ```
 
 To update, `flyctl deploy --config fly.toml --app "$APP"` from `$TLDA` pulls the newest
-published image (on the source path, add `--depot=false` and it rebuilds from
-the checkout). The deployed revision is at `/api/build-info`.
+published image. The deployed revision is at `/api/build-info`.
