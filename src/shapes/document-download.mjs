@@ -5,6 +5,12 @@ async function metadataError(response) {
   return new Error(detail || `The document source metadata could not be read (${response.status}).`)
 }
 
+// Every declared root of the project has one of these formats; a record that
+// declares no roots predates them and answers by its own format.
+const rootsAll = (info, ...formats) => Array.isArray(info?.documentRoots) && info.documentRoots.length > 0
+  ? info.documentRoots.every(root => typeof root !== 'string' && formats.includes(root?.format))
+  : formats.includes(info?.format)
+
 export function displayedMarkdownSource(doc) {
   const tag = doc?.head?.querySelector('meta[name="tlda-markdown-source"]')
   if (!tag) return null
@@ -124,7 +130,8 @@ export async function documentSourceFile({ url = '', source = '', project = '', 
       }
     }
     if (!file && !place?.version && rendered) {
-      const linked = info.format === 'markdown' && linkedMarkdownOutput
+      // A Markdown project: every declared root is a note.
+      const linked = rootsAll(info, 'markdown', 'lean') && linkedMarkdownOutput
       const query = linked ? `?markdownOutput=${encodeURIComponent(linked)}` : ''
       const filesResponse = await fetcher(`/api/projects/${encodeURIComponent(owner)}/files${query}`)
       if (!filesResponse.ok) throw await metadataError(filesResponse)
@@ -133,7 +140,7 @@ export async function documentSourceFile({ url = '', source = '', project = '', 
         file = listing.documents?.find(document => document.outputFile === (linked || rendered))?.sourceFile || ''
       }
     }
-    if (!file && allowMainFile && !place?.version && (info.targets || []).length <= 1 && (info.format === 'pdf' || !rendered)) {
+    if (!file && allowMainFile && !place?.version && (info.targets || []).length <= 1 && (rootsAll(info, 'pdf') || !rendered)) {
       // The paper the last build made, else the project's first declared root.
       const roots = Array.isArray(info.documentRoots) ? info.documentRoots.map(root => typeof root === 'string' ? root : root?.path).filter(Boolean) : []
       file = info.targets?.[0]?.mainFile || roots[0] || ''

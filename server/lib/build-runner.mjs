@@ -13,6 +13,7 @@
  * Each step writes output to server/projects/{name}/output/.
  */
 
+import { owningFormat } from '../../shared/document-formats.mjs'
 import { exec as execCb, execFileSync, execSync, spawn } from 'child_process'
 import { promisify } from 'util'
 // Same read as server/routes/projects.mjs and mcp-server/lib/pdfCoords.mjs — one
@@ -2211,7 +2212,7 @@ export async function emitDocArrived(name) {
     if (updated && durableStatus.status === 'success') {
       _reporter.emitGlobalEvent('doc-arrived', {
         name, title: updated.title || name,
-        format: updated.format, pages: updated.pages || 0,
+        format: owningFormat(updated), pages: updated.pages || 0,
       })
     }
   } catch {}
@@ -2450,7 +2451,7 @@ export async function finalizeBuildVersion({
     // successes legitimately have no page-info; they still publish a completion
     // with no eligible decks. Missing Quarto metadata remains an actual failure.
     const project = await readProject(name)
-    const pages = buildFormatOf(project) === 'qmd'
+    const pages = owningFormat(project) === 'qmd'
       ? JSON.parse(await import('node:fs/promises').then(fs =>
         fs.readFile(join(projDir || projectDir(name), 'output', 'page-info.json'), 'utf8')))
       : []

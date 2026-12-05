@@ -11,7 +11,7 @@ import { readSourceScanText } from './source-scan-text.mjs'
 import { firstDeclaredRoot, buildFormatOf, defaultTexTarget, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { isSourcePart } from '../../shared/project-parts.mjs'
 import { sourcePartOutputFile } from './source-parts-index.mjs'
-import { documentAxes } from '../../shared/document-formats.mjs'
+import { documentAxes, owningFormat } from '../../shared/document-formats.mjs'
 
 export { titleFromMarkdown }
 
@@ -39,7 +39,7 @@ async function markdownSourceForOutputFile(srcDir, outputFile) {
 export async function undeclaredMarkdownPage(name, outputFile, { project = null, srcDir = getSourceDir(name) } = {}) {
   if (!outputFile.endsWith('.html')) return null
   project ||= await readProject(name)
-  if (!project || project.format === 'markdown') return null
+  if (!project || owningFormat(project) === 'markdown') return null
   const sourceFile = await markdownSourceForOutputFile(srcDir, outputFile)
   if (!sourceFile || normalizeDocumentRoots(project.documentRoots, project).some(root => root.path === sourceFile)) return null
   return {
@@ -186,7 +186,7 @@ export async function unbuiltTexColumns(name, { project, srcDir = getSourceDir(n
 export async function listDocumentColumns(name, { project = null, srcDir = getSourceDir(name) } = {}) {
   project ||= await readProject(name)
   if (!project) return []
-  if (project.format === 'markdown') return listMarkdownDocumentColumns(name, { project, srcDir })
+  if (owningFormat(project) === 'markdown') return listMarkdownDocumentColumns(name, { project, srcDir })
   return []
 }
 
@@ -195,7 +195,7 @@ export async function listDocumentColumns(name, { project = null, srcDir = getSo
 // document, never a page or chapter of the document that links to it.
 export async function listMarkdownProjectDocuments(name, { project = null, srcDir = getSourceDir(name) } = {}) {
   project ||= await readProject(name)
-  if (!project || project.format !== 'markdown') return []
+  if (!project || owningFormat(project) !== 'markdown') return []
   const configuredFile = String(firstDeclaredRoot(project, 'markdown') || 'index.md').replace(/\\/g, '/').replace(/^\.?\//, '')
   const closure = await scanMarkdownDependencyClosureAsync(configuredFile, srcDir)
   const documents = []
@@ -233,7 +233,7 @@ export async function listLazyMarkdownColumns(name, { project = null, srcDir = g
     ...await unbuiltTexColumns(name, { project, srcDir, outputFile }),
     ...await peerPdfColumns(name, { project, srcDir, outputFile }),
   ]
-  if (project.format === 'markdown') return [...selected(await listDocumentColumns(name, { project, srcDir })), ...transient, ...lean]
+  if (owningFormat(project) === 'markdown') return [...selected(await listDocumentColumns(name, { project, srcDir })), ...transient, ...lean]
   const parts = [...selected(await listProjectPartColumns(name, { srcDir })), ...transient, ...lean]
   // A built QMD/TeX page usually has no Markdown counterpart. Do not scan
   // every document's include graph just to establish that absence: a deck

@@ -86,7 +86,7 @@ import { isManagedSourcePath, normalizeSourceManifest, referencedRootsFromPaths,
 import historyRoutes from './history.mjs'
 import { getRoomRecords, getRecord, putShape, updateShape, deleteShape, onShapeChange, getOrCreateRoom, broadcastSignal, getLastSignal, onSignal, replaceRoomSnapshot, getShapesAt, emitGlobalEvent, onGlobalEvent, UntypedRoomRecordError, LockedSourceCardError } from '../lib/sync-rooms.mjs'
 import { getActiveEnvName, getFleetServerUrl, getServerUrl } from '../../shared/config.mjs'
-import { FORMATS_WITH_OWN_PAGE_INFO } from '../../shared/document-formats.mjs'
+import { FORMATS_WITH_OWN_PAGE_INFO, owningFormat } from '../../shared/document-formats.mjs'
 import { gitBlobId } from '../../shared/git-blob-id.mjs'
 import { writeSentinel } from '../lib/sentinel.mjs'
 import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
@@ -724,7 +724,7 @@ router.use('/:name', async (req, res, next) => {
     const storedPageLists = [project?.pageFiles, project?.pageInfo]
     const needsPageWitness = storedPageLists.every(pages => pages == null || (Array.isArray(pages) && !pages.length))
     let pageInfo
-    if ((includePageInfo || needsPageWitness) && FORMATS_WITH_OWN_PAGE_INFO.has(project?.format)) {
+    if ((includePageInfo || needsPageWitness) && FORMATS_WITH_OWN_PAGE_INFO.has(owningFormat(project))) {
       try {
         pageInfo = await measureProjectInfoWait(res, 'pageInfoReadMs', async () =>
           JSON.parse(await readFile(join(getOutputDir(req.params.name), 'page-info.json'), 'utf8')))
@@ -1044,7 +1044,7 @@ export async function waitForServedDocument(name, projectPath, outputFile, revis
         }
         const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile })
         const column = columns.find(item => item.file === outputFile)
-          || (project.format === 'markdown'
+          || (owningFormat(project) === 'markdown'
             ? await markdownDocumentColumnForOutputFile(name, outputFile, { srcDir })
             : null)
         if (column && column.sourceRoot === srcDir && column.sourceFile === projectPath) return column
@@ -2306,7 +2306,7 @@ router.get('/:name/macros', requireRead, async (req, res) => {
   // for one, so it names which: the project's first declared document, or the
   // one asked for by `?target=`.
   const targets = Array.isArray(project?.targets) ? project.targets : []
-  if (project.format !== 'svg' && targets.length === 0) {
+  if (owningFormat(project) !== 'svg' && targets.length === 0) {
     const macros = await extractQuartoProjectMacros({
       srcDir: getSourceDir(req.params.name),
       outDir: getOutputDir(req.params.name),
@@ -3128,7 +3128,7 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
     // A stale page-info can name a linked document the current page list no
     // longer contains; the route still serves it through the same fallback.
     const lazy = lazyFiles.has(page.file)
-      || (project.format === 'markdown' && page.file != null
+      || (owningFormat(project) === 'markdown' && page.file != null
         && await markdownDocumentColumnForOutputFile(req.params.name, page.file, { srcDir }) != null)
     const renderedAt = lazy ? comparedAtMs : mtimeMs(join(outDir, ...String(page.file || '').split('/')))
     const sourceFile = page.source?.file ? join(srcDir, ...String(page.source.file).split('/')) : null

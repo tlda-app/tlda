@@ -27,6 +27,7 @@
  * them. A version is rendered as a build of that revision would have rendered
  * it, with today's library.
  */
+import { owningFormat } from '../../shared/document-formats.mjs'
 import { defaultTexTarget, firstDeclaredRoot } from '../../shared/document-roots.mjs'
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -83,7 +84,7 @@ export async function liveMarkdownColumnForPage(name, project, page, srcDir = so
   const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile: page })
   const listed = columns.find(column => column.file === page)
   if (listed) return listed
-  if (project.format === 'markdown') {
+  if (owningFormat(project) === 'markdown') {
     const direct = await markdownDocumentColumnForOutputFile(name, page, { srcDir })
     if (direct) return direct
   }

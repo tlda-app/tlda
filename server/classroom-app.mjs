@@ -22,6 +22,7 @@ import { bookRoomOf, studentOverlayRoomOwner } from '../shared/classroom-rooms.m
 import { initSyncRooms, getOrCreateRoom, getRoomRecords, getShapesAt, listActiveRooms, assertTypedRoomRecord, flushAllRooms, closeAllRooms } from './lib/sync-rooms.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
 import { readProjectDocuments } from './lib/root-manifests.mjs'
+import { owningFormat } from '../shared/document-formats.mjs'
 import { classroomRecordingCourse } from './lib/classroom-recording-access.mjs'
 import { createClassroomAudioMaterializer } from './lib/recording-audio-clip.mjs'
 import { retainedRecordingSvg } from './lib/classroom-recorded-svg.mjs'
@@ -167,7 +168,7 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, clientL
   projects.get('/:name', async (req, res, next) => {
     const name = req.params.name
     const sendMetadata = (_req, _res, pages) => res.json({ name,
-      title: files.readProject(name)?.title || name, format: files.readProject(name)?.format || 'html',
+      title: files.readProject(name)?.title || name, format: owningFormat(files.readProject(name)) || 'html',
       ...files.submissionBuild(name), tocAvailable: files.hasToc(name),
       pageInfo: pages, pageFiles: pages.map(page => page.file) })
     req.docsAsset = { name, filePath: 'page-info.json' }

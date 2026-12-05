@@ -32,7 +32,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
-import { firstDeclaredRoot, defaultTexTarget } from '../shared/document-roots.mjs'
+import { defaultTexTarget, firstDeclaredRoot } from '../shared/document-roots.mjs'
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
 import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, fallsBackToProjectAgents, workingAgentLookup, reportWorkingAgentLookup, tellAppLaneSafely } from './lib/build-card-recipients.mjs'
 import { buildCardMetadata } from './lib/build-timings.mjs'
@@ -87,7 +87,7 @@ import { archiveServedSourceMaps, createSourceMapArchiveGate } from './lib/sourc
 import { profileIdentity } from '../shared/client-profile-metadata.mjs'
 import { createRotatingAppender } from '../shared/rotating-log.mjs'
 import { BARE_METADATA, resolveAssetAsync } from '../shared/doc-assets.mjs'
-import { viewFormat, hasSourceMapping, sourceFormat } from '../shared/document-formats.mjs'
+import { hasSourceMapping, owningFormat, sourceFormat, viewFormat } from '../shared/document-formats.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
 import { sendArtifactFile } from './lib/artifact-response.mjs'
@@ -6425,7 +6425,7 @@ async function lazyMarkdownColumnForPage(name, project, filePath, markImported =
   markImported()
   const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile: filePath })
   return columns.find(c => c.file === filePath)
-    || (project.format === 'markdown'
+    || (owningFormat(project) === 'markdown'
       ? await markdownDocumentColumnForOutputFile(name, filePath, { srcDir })
       : null)
 }
@@ -6896,7 +6896,7 @@ async function classroomSolutionOutputPages(req, name, filePath) {
       const srcDir = join(PROJECTS_DIR, name, 'source')
       const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile: filePath })
       if (columns.some(column => column.file === filePath)) return []
-      if (project?.format === 'markdown'
+      if (owningFormat(project) === 'markdown'
         && await markdownDocumentColumnForOutputFile(name, filePath, { srcDir })) return []
       return [filePath]
     }
@@ -7025,7 +7025,7 @@ app.use('/docs', async (req, res, next) => {
   if (!filePath.endsWith('.html')) {
     try {
       const project = await readProject(name)
-      if (project?.format === 'html') {
+      if (owningFormat(project) === 'html') {
         const access = classroomStore.documentAccess(name, null)
         if (access.restricted) {
           return requireClassroomDocumentReader(req, res, async error => {
@@ -7227,7 +7227,7 @@ app.use('/docs', async (req, res, next) => {
       const pageInfoPath = join(outputDir, 'page-info.json')
       const project = await readProject(name)
       if (project && await docPathExists(pageInfoPath)) {
-        if (project.format === 'html') {
+        if (owningFormat(project) === 'html') {
           const pageInfo = JSON.parse(await fs.promises.readFile(pageInfoPath, 'utf8'))
           // Find chapter list: either from first entry's chapters field, or all entries
           const listed = pageInfo[0]?.chapters || pageInfo.map(e => ({ file: e.file, title: e.title }))
@@ -12956,7 +12956,7 @@ async function getLatexProjectDirs() {
   try {
     const projects = await listProjects()
     return projects
-      .filter(p => p.format === 'svg' && p.sourceDir)
+      .filter(p => owningFormat(p) === 'svg' && p.sourceDir)
       .map(p => p.sourceDir.endsWith('/') ? p.sourceDir : p.sourceDir + '/')
   } catch {
     return []
@@ -14107,7 +14107,7 @@ async function generateManifest() {
           documents[name] = {
             name: displayTitle,
             pages: project.pages || 0,
-            format: project.format || 'svg',
+            format: owningFormat(project) || 'svg',
             ...(durableStatus.status !== 'success' && { buildStatus: durableStatus.status }),
             ...(project.session && { session: project.session, sessionAt: project.sessionAt }),
             ...(project.createdAt && { createdAt: project.createdAt }),

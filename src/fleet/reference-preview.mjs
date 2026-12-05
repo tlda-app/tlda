@@ -374,7 +374,8 @@ export async function loadProjectLinkPreview({ project, page }, fetcher = fetch)
     // The project's documents, not a main file: the count, or the one there is.
     const roots = Array.isArray(data.documentRoots) ? data.documentRoots.map(root => typeof root === 'string' ? root : root?.path).filter(Boolean) : []
     const documents = roots.length === 1 ? roots[0] : roots.length > 1 ? `${roots.length} documents` : ''
-    const facts = [data.format || data.type, documents, data.buildStatus ? `build ${data.buildStatus}` : '', page ? `page ${page}` : '']
+    const formats = [...new Set((Array.isArray(data.documentRoots) ? data.documentRoots : []).map(root => typeof root === 'string' ? '' : root?.format).filter(Boolean))].join('+')
+    const facts = [formats || data.type, documents, data.buildStatus ? `build ${data.buildStatus}` : '', page ? `page ${page}` : '']
       .filter(Boolean).map(fact => esc(String(fact))).join(' · ')
     return `<div class="reference-preview-project">`
       + `<div class="reference-preview-time">${facts}</div>`

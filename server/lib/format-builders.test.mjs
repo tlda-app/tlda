@@ -163,13 +163,11 @@ test('a deck is one page carrying its slide coordinates, not one page per slide'
 
 async function buildSlidesProject(root, name, deckHtml) {
   await initProjectStore(root)
-  createProject({ name, mainFile: 'deck.html' })
+  // A deck declares its .html root as slides, as a deck project does in production.
+  createProject({ name, documentRoots: [{ path: 'deck.html', format: 'slides' }] })
   const src = join(root, name, 'source')
   mkdirSync(src, { recursive: true })
   writeFileSync(join(src, 'deck.html'), deckHtml)
-  // createProject derives `html` from the .html extension; a deck is the slides
-  // document format, which is what the project would carry in production.
-  await updateProject(name, { format: 'slides' })
   setBuildReporter({
     updateProject: async () => {},
     broadcastSignal: () => {},

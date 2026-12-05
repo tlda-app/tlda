@@ -123,7 +123,7 @@ test('an existing undeclared Markdown page gets an explicit refusal without read
     assert.equal(await undeclaredMarkdownPage('unlisted-notes', outputFile, { project, srcDir }), null)
   }
   assert.equal(await undeclaredMarkdownPage('unlisted-notes', 'notes/old.html', {
-    project: { ...project, format: 'markdown' }, srcDir,
+    project: { ...project, documentRoots: ['outline.md'] }, srcDir,
   }), null)
 })
 

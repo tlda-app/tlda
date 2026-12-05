@@ -1,3 +1,5 @@
+import { buildFormatOf } from './document-roots.mjs'
+
 /**
  * document-formats.mjs — which document formats own their own page-info.json.
  *
@@ -59,7 +61,8 @@ export const HTML_PAGE_FORMATS = new Set(['html', 'markdown', 'qmd'])
  * unbuilt project has no pages to view either way.
  */
 export function viewFormat(project) {
-  if (project?.format !== 'qmd') return project?.format
+  const format = declaresRoots(project) ? owningFormat(project) : project?.format
+  if (format !== 'qmd') return format ?? undefined
   return project?.renderedFormat || 'html'
 }
 
@@ -119,15 +122,6 @@ const LEGACY_AXES = {
   pdf:      { sourceFormat: 'pdf',  renderer: 'identity', documentFormat: 'paged' },
 }
 
-export function legacyDocumentAxes(project = {}) {
-  const fallback = LEGACY_AXES[project?.format] || LEGACY_AXES.svg
-  return {
-    sourceFormat: project?.sourceFormat || fallback.sourceFormat,
-    renderer: project?.renderer || fallback.renderer,
-    documentFormat: project?.documentFormat
-      || (project?.format === 'qmd' && project?.renderedFormat === 'slides' ? 'slides' : fallback.documentFormat),
-  }
-}
 
 /**
  * The axes of a project, reading a pre-RC record through the table above rather
@@ -148,7 +142,46 @@ export function legacyDocumentAxes(project = {}) {
  * field over.
  */
 export function documentAxes(project = {}) {
-  return legacyDocumentAxes(project)
+  // A loaded document carries its own axes, read from its manifest, and has no
+  // roots; so does a record from before roots were declared. Those keep their
+  // own answer, falling back by their own format.
+  if (!declaresRoots(project)) {
+    const fallback = LEGACY_AXES[project?.format] || LEGACY_AXES.svg
+    return {
+      sourceFormat: project?.sourceFormat || fallback.sourceFormat,
+      renderer: project?.renderer || fallback.renderer,
+      documentFormat: project?.documentFormat
+        || (project?.format === 'qmd' && project?.renderedFormat === 'slides' ? 'slides' : fallback.documentFormat),
+    }
+  }
+  const format = owningFormat(project)
+  const row = LEGACY_AXES[format] || LEGACY_AXES.svg
+  return {
+    sourceFormat: row.sourceFormat,
+    renderer: row.renderer,
+    // What the pages are is a fact of the last build where the root format
+    // leaves it open: a Quarto root renders a deck or a page, and a Beamer
+    // paper is slides.
+    documentFormat: format === 'qmd' ? (project?.renderedFormat === 'slides' ? 'slides' : 'html')
+      : format === 'svg' && project?.documentFormat === 'slides' ? 'slides'
+      : row.documentFormat,
+  }
+}
+
+// The root format that owns the project's build (buildFormatOf), which is what
+// a project's axes now follow -- never a project-level format. A declaration
+// that will not normalize reads as no owner, and the axes fall back as they
+// did for an unknown format.
+const declaresRoots = project => Array.isArray(project?.documentRoots) && project.documentRoots.length > 0
+
+export function owningFormat(project) {
+  // A record that declares no roots predates them, and keeps its own answer.
+  if (!declaresRoots(project)) return project?.format ?? null
+  try {
+    return buildFormatOf(project)
+  } catch {
+    return null
+  }
 }
 
 export const sourceFormat = project => documentAxes(project).sourceFormat

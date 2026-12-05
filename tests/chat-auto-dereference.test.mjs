@@ -170,7 +170,7 @@ test('task, range, file, version and project previews read their record and repo
   const project = await preview.loadProjectLinkPreview({ project: 'homework-07', page: 2 }, fetcher({
     '/api/projects/homework-07': { name: 'homework-07', title: 'Homework 7', format: 'quarto', documentRoots: [{ path: 'hw.qmd', format: 'qmd' }], buildStatus: 'success' },
   }))
-  assert.match(project, /quarto · hw\.qmd · build success · page 2/)
+  assert.match(project, /qmd · hw\.qmd · build success · page 2/)
   assert.match(project, /<strong>Homework 7<\/strong>/)
   assert.ok(seen.length >= 5)
 })

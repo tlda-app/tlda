@@ -7,7 +7,8 @@
  * Storage: server/projects/{name}/shadow-repo/
  */
 
-import { firstDeclaredRoot, defaultTexTarget } from '../../shared/document-roots.mjs'
+import { owningFormat } from '../../shared/document-formats.mjs'
+import { defaultTexTarget, firstDeclaredRoot } from '../../shared/document-roots.mjs'
 import { execFile, exec as execCb } from 'child_process'
 import { promisify } from 'util'
 const execFileAsync = promisify(execFile)
@@ -540,7 +541,7 @@ export async function commitSnapshot(name, sourceRevision = null, { forceEmpty =
         throw new Error(`History tip changed before recording ${name}: expected ${expectedHistoryHead}, found ${stdout.trim()}`)
       }
     }
-    if (project?.format === 'markdown') {
+    if (owningFormat(project) === 'markdown') {
       const { stdout } = await execAsync('git ls-tree -rz --name-only HEAD', { cwd: repoDir, timeout: 10000 })
       const previousFiles = stdout.split('\0').filter(rel => rel && rel !== '.gitignore' && rel !== 'CLAUDE.md')
       const mainFile = firstDeclaredRoot(project, 'markdown') || 'index.md'

@@ -250,7 +250,7 @@ function selectEligibleDeckEntry(projectName, info, { deckFile } = {}) {
   const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
   const eligible = pageInfo.filter(p => p?.variant === 'slides' || (typeof p?.file === 'string' && p.file.endsWith('.html') && Array.isArray(p?.slides)));
   if (eligible.length === 0) {
-    throw new Error(`deck: project "${projectName}" has no slides deck page (format: ${info?.format || 'unknown'}).`);
+    throw new Error(`deck: project "${projectName}" has no slides deck page (document roots: ${(Array.isArray(info?.documentRoots) ? info.documentRoots.map(r => typeof r === 'string' ? r : `${r?.path} (${r?.format})`) : []).join(', ') || 'none'}).`);
   }
   const describeEligible = pages => pages.map(page => {
     const sourceFile = typeof page?.source?.file === 'string' ? page.source.file : null;
@@ -306,7 +306,7 @@ function selectEligibleDeckEntry(projectName, info, { deckFile } = {}) {
     entry = eligible[0];
   }
   if (!entry?.file) {
-    throw new Error(`deck: project "${projectName}" has no slides deck page (format: ${info?.format || 'unknown'}).`);
+    throw new Error(`deck: project "${projectName}" has no slides deck page (document roots: ${(Array.isArray(info?.documentRoots) ? info.documentRoots.map(r => typeof r === 'string' ? r : `${r?.path} (${r?.format})`) : []).join(', ') || 'none'}).`);
   }
   return entry;
 }
