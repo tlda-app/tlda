@@ -126,16 +126,24 @@ export function paperItems({ target, root, read, theoremMap = {}, body = false }
   const prefixes = new Map([...text.matchAll(/\\externaldocument\s*\[([^\]]+)\]\s*\{([^{}]+)\}/g)]
     .map(match => [match[1], path.posix.basename(match[2].trim(), '.tex')]))
   const items = []
+  const skipped = []
   const proofs = environments.filter(env => /^proof\*?$/.test(env.name))
   for (const match of text.matchAll(/\\label\s*\{([^{}]+)\}/g)) {
     const label = match[1].trim(), at = match.index
     const enclosing = environments.filter(env => env.start <= at && env.end > at && !/^(document|proof\*?)$/.test(env.name))
       .sort((a, b) => (a.end - a.start) - (b.end - b.start))
-    const env = enclosing.find(e => paperKind(null, e.name)) || null
-    const heading = !env && headings.filter(h => h.start <= at && at - h.titleEnd < 200).at(-1)
     const mapped = theoremMap[label] || {}
+    // An environment is known by its name, or, for one a document declares
+    // itself (`\newtheorem{theoremprime}{Theorem}`), by the kind the theorem
+    // map gives the label inside it.
+    const env = enclosing.find(e => paperKind(null, e.name))
+      || (paperKind(mapped.envName) ? enclosing[0] : null) || null
+    const heading = !env && headings.filter(h => h.start <= at && at - h.titleEnd < 200).at(-1)
     const kind = paperKind(mapped.envName, env?.name, !!heading)
     if (!kind) continue
+    // A labelled item with no environment or heading to draw its range from is
+    // left out and named, never allowed to end the whole correspondence.
+    if (!env && !heading) { skipped.push(label); continue }
     const range = env ? { start: env.start, end: env.end } : { start: heading.start, end: heading.end }
     const position = sourcePosition(linear, range.start, read)
     const last = sourcePosition(linear, Math.max(range.start, (env ? env.end : heading.titleEnd) - 1), read)
@@ -166,7 +174,7 @@ export function paperItems({ target, root, read, theoremMap = {}, body = false }
   // A section's members are what it contributes; what its prose cites is not.
   for (const item of items) item.cites = item.kind === 'section' ? []
     : citedLabels(text.slice(item.range.start, item.range.end)).filter(c => c.label !== item.label)
-  return { target, items, prefixes, foreignProofs: items.foreignProofs || [] }
+  return { target, items, prefixes, foreignProofs: items.foreignProofs || [], skipped }
 }
 
 // ---------------------------------------------------------------- the Lean
@@ -424,7 +432,8 @@ export function paperLeanCorrespondence({ targets, companions, records = new Map
     if (seen.has(key(item))) continue
     if (item.kind === 'claim' || leanByItem.has(key(item))) row(item, 'unreached', 0, null)
   }
-  return { rows, reached }
+  const skipped = scanned.flatMap(s => s.skipped.map(label => `${s.target}:${label}`))
+  return { rows, reached, skipped }
 }
 
 function leanDoc(content, line) {

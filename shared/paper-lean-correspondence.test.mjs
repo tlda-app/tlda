@@ -266,3 +266,37 @@ structure ThirdRow where
   assert.ok(at(rows, 'as:c').lean.blocks.some(b => b.name === 'ThirdRow'), 'ThirdRow should belong to its own inner ref as:c')
   assert.deepEqual(at(rows, 'as:a').lean.fields.map(f => [f.structure, f.field, f.part]), [['FirstRow', 'x', 'c']])
 })
+
+test('an environment the paper declares itself is the range of the theorem the map says it holds', async () => {
+  const { paperItems } = await import('./paper-lean-correspondence.mjs')
+  const filler = 'Prose that keeps the next label well away from any heading. '.repeat(6)
+  const tex = String.raw`\documentclass{article}
+\newtheorem{theoremprime}{Theorem}
+\begin{document}
+\section{Results}
+${filler}
+\begin{theoremprime}[Typicality]
+\label{theorem:prime}
+A statement.
+\end{theoremprime}
+${filler}
+\label{orphan}
+\end{document}
+`
+  const theoremMap = {
+    'theorem:prime': { label: 'theorem:prime', envName: 'Theorem', number: "1'" },
+    orphan: { label: 'orphan', envName: 'Theorem', number: '2' },
+  }
+  const read = path => path === 'paper.tex' ? tex : null
+  const target = { target: 'paper', root: 'paper.tex', read, theoremMap, body: true }
+  const scanned = paperItems(target)
+  const prime = scanned.items.find(item => item.label === 'theorem:prime')
+  assert.equal(prime?.kind, 'claim')
+  assert.equal(prime.environment, 'theoremprime')
+  assert.ok(tex.slice(prime.range.start, prime.range.end).startsWith('\\begin{theoremprime}'))
+  // A label with no environment or heading to draw a range from is left out
+  // and named; the correspondence for everything else still completes.
+  assert.deepEqual(scanned.skipped, ['orphan'])
+  const { skipped } = paperLeanCorrespondence({ targets: [target], companions: [] })
+  assert.deepEqual(skipped, ['paper:orphan'])
+})

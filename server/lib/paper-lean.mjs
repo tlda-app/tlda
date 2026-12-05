@@ -62,7 +62,7 @@ export async function writePaperLean({ name, srcDir, outDir, mainFiles, sourceRe
     const target = basename(root, '.tex')
     return { target, root, read, body: index === 0, theoremMap: readJson(join(outDir, `${target}-theorem-map.json`)) || {} }
   })
-  const { rows, reached } = paperLeanCorrespondence({ targets, companions, records })
+  const { rows, reached, skipped } = paperLeanCorrespondence({ targets, companions, records })
   const where = clips(outDir, targets)
   for (const row of rows) if (!row.repeat) row.clip = where.get(row.key) || null
   const record = { project: name, revision: sourceRevision, input: readingInput, targets: targets.map(t => ({ target: t.target, root: t.root })), reached, rows }
@@ -72,7 +72,7 @@ export async function writePaperLean({ name, srcDir, outDir, mainFiles, sourceRe
   // The same record as the document read beside the paper: one section per
   // paper page that has items, each to sit level with its page.
   writePaperLeanSections(outDir, mainFiles[0], paperLeanSections(record))
-  log(`Paper ⇄ Lean: ${reached} rows from the body results, ${rows.length - reached} not reached`)
+  log(`Paper ⇄ Lean: ${reached} rows from the body results, ${rows.length - reached} not reached${skipped.length ? `; ${skipped.length} labelled item${skipped.length === 1 ? '' : 's'} with no environment or heading left out: ${skipped.join(', ')}` : ''}`)
   return record
 }
 
