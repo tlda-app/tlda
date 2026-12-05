@@ -749,6 +749,17 @@ class TestSkipClarificationsAndBadGallery(unittest.TestCase):
         self.assertNotIn("Simulation", " ".join(bullet.tokens))
         self.assertEqual(bullet.word_count, 6)
 
+    def test_labelled_step_cue_keeps_its_words_and_drops_its_label(self):
+        slides = self._parse(
+            "## Animals eat\n\n"
+            "- We [average]{.step-cue data-step=\"0\" data-label=\"Simulation\"} the outcomes across trials. []{.step-cue data-label=\"Rerun\"}\n"
+        )
+        bullet = slides[0].bullets()[0]
+        self.assertIn("average", bullet.tokens)
+        self.assertNotIn("Simulation", bullet.text)
+        self.assertNotIn("Rerun", bullet.text)
+        self.assertEqual(bullet.word_count, 6)
+
     def test_title_does_not_count_as_text_above_figure_but_body_does(self):
         clean = self._parse(
             "## Animals eat\n\n"

@@ -132,7 +132,10 @@ export function parseSlideFilter(spec) {
  * Keep self-contained (no Node closures).
  */
 function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameIndex }) {
-  const STEP_CUE_SELECTOR = '.step-cue'
+  // A cue with data-label wraps slide words, which are text; only its label,
+  // drawn off the slide in the cue layer, is not. Older and wordless cues are
+  // all label.
+  const STEP_CUE_SELECTOR = '.step-cue:not([data-label]), .step-cue-layer'
   const INTRINSIC_GRAPHIC_TEXT = 'svg,canvas,.modebar,.plotly-notifier'
   const INTRINSIC_MATH_TEXT = 'math,.katex,.MathJax,.MathJax_Display,mjx-container'
   const RENDERED_MATH_SELECTOR = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math'
@@ -476,7 +479,7 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
     )
     const cloneWithoutDisplayMath = block.cloneNode(true)
     for (const dm of cloneWithoutDisplayMath.querySelectorAll(
-      '.katex-display, .math.display, mjx-container[display="true"], .step-cue, .katex-mathml, mjx-assistive-mml, annotation, figure, .quarto-figure, img, svg, canvas, video, table, aside.notes, .notes'
+      '.katex-display, .math.display, mjx-container[display="true"], .step-cue:not([data-label]), .step-cue-layer, .katex-mathml, mjx-assistive-mml, annotation, figure, .quarto-figure, img, svg, canvas, video, table, aside.notes, .notes'
     )) {
       dm.remove()
     }
@@ -625,9 +628,17 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
     if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.05) continue
     const r = cueEl.getBoundingClientRect()
     if (!r || r.height <= 0) continue
-    const cueClone = cueEl.cloneNode(true)
-    for (const hidden of cueClone.querySelectorAll('.katex-mathml, mjx-assistive-mml, annotation, .step-cue-position')) hidden.remove()
-    const cueText = String(cueClone.textContent || '').replace(/^›\s*/, '').replace(/\s+/g, ' ').trim()
+    let cueText
+    if (cueEl.hasAttribute('data-label')) {
+      // Its words are slide text; the cue is its label, shown until done.
+      const label = cueEl.__tldaMarginLabel
+      if (label && (label.getAttribute('data-cue-satisfied') === 'true' || label.getAttribute('data-cue-offstage') === 'true')) continue
+      cueText = String(cueEl.getAttribute('data-label') || '').replace(/\s+/g, ' ').trim()
+    } else {
+      const cueClone = cueEl.cloneNode(true)
+      for (const hidden of cueClone.querySelectorAll('.katex-mathml, mjx-assistive-mml, annotation, .step-cue-position')) hidden.remove()
+      cueText = String(cueClone.textContent || '').replace(/^›\s*/, '').replace(/\s+/g, ' ').trim()
+    }
     if (!cueText) continue
     const active = Boolean(
       cueEl.classList.contains('current-fragment') ||
@@ -1698,7 +1709,8 @@ function p5IsSkippedNode(node, { skipStepCue = true } = {}) {
   ) {
     return true
   }
-  if (skipStepCue && cls.has('step-cue')) return true
+  // A cue with data-label wraps slide words: they are text.
+  if (skipStepCue && cls.has('step-cue') && p5Attr(node, 'data-label') === null) return true
   return false
 }
 
@@ -1828,7 +1840,9 @@ export async function extractWordsOnlyStripFromHtml(html, options = {}) {
         }
         if (cls.has('step-cue')) {
           if (!p5IsSkippedNode(child, { skipStepCue: false })) {
-            const text = p5ExtractText(child, { skipStepCue: false })
+            // The cue's label: data-label, or an older cue's own words.
+            const label = p5Attr(child, 'data-label')
+            const text = label !== null ? label.replace(/\s+/g, ' ').trim() : p5ExtractText(child, { skipStepCue: false })
             if (text) {
               const key = `${childStep}::${text}`
               if (!seenCues.has(key)) {
@@ -2039,12 +2053,16 @@ export function extractWordsOnlyStripFromQmd(qmdText, options = {}) {
     }
     if (!current || !trimmed || /^\|/.test(trimmed) || /^!\[/.test(trimmed) || /^<\/?(?:div|span|section|figure|figcaption|table|thead|tbody|tr|td|th|img|svg|br|hr|details|summary)\b/i.test(trimmed)) continue
 
-    const cueMatches = [...trimmed.matchAll(/\[([^\]]+)\]\{[^}]*\.step-cue[^}]*\}/g)]
-    for (const cm of cueMatches) {
-      addLineToCurrent(cleanQmdInlineProse(cm[1]), fragmentDepth > 0 ? fragmentStep : 0, true)
+    // A cue's label is its data-label, and its words stay in the line; an
+    // older cue without data-label is all label.
+    const CUE = /\[([^\]]*)\]\{([^}]*\.step-cue[^}]*)\}/g
+    for (const cm of trimmed.matchAll(CUE)) {
+      const labelled = cm[2].match(/data-label\s*=\s*"([^"]*)"/)
+      const label = cleanQmdInlineProse(labelled ? labelled[1] : cm[1])
+      if (label) addLineToCurrent(label, fragmentDepth > 0 ? fragmentStep : 0, true)
     }
     const withoutCues = trimmed
-      .replace(/\[[^\]]+\]\{[^}]*\.step-cue[^}]*\}/g, '')
+      .replace(CUE, (_, words, attrs) => (/data-label\s*=/.test(attrs) ? words : ''))
       .replace(/^(?:>\s*)+/, '')
       .replace(/^[-*+]\s+/, '')
       .replace(/^\d+\.\s+/, '')

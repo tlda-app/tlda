@@ -138,19 +138,28 @@ _INLINE_MATH_RE = re.compile(r"\$(.+?)\$")
 _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _FENCE_RE = re.compile(r"^```")
 # Spans that are never slide text: [.step-cue] presenter cues and
-# [.agent-tag] provenance badges such as [AGENT TEXT]{.agent-tag}.
-_STEP_CUE_RE = re.compile(
-    r"\[[^\]]*\]\{[^}]*\b(?:step-cue|agent-tag)\b[^}]*\}"
-    r"|<span[^>]*class=[\"'][^\"']*\b(?:step-cue|agent-tag)\b[^\"']*[\"'][^>]*>.*?</span>",
+# [.agent-tag] provenance badges such as [AGENT TEXT]{.agent-tag}. A cue
+# with data-label wraps slide words, which stay; only its label is not text.
+_STEP_CUE_MD_RE = re.compile(r"\[([^\]]*)\]\{([^}]*\b(?:step-cue|agent-tag)\b[^}]*)\}")
+_STEP_CUE_HTML_RE = re.compile(
+    r"<span([^>]*class=[\"'][^\"']*\b(?:step-cue|agent-tag)\b[^\"']*[\"'][^>]*)>(.*?)</span>",
     re.IGNORECASE,
 )
+_LABELLED_CUE_RE = re.compile(r"\bstep-cue\b[\s\S]*\bdata-label\s*=|\bdata-label\s*=[\s\S]*\bstep-cue\b")
+
+
 _INLINE_FOOTNOTE_RE = re.compile(r"\^\[[^\]]*\]")
+
+
+def _cue_words(attrs: str, words: str) -> str:
+    return words if _LABELLED_CUE_RE.search(attrs) else ""
 
 
 def strip_step_cues(s: str) -> str:
     """Remove [.step-cue] and [.agent-tag] spans so they never count toward
-    length, wraps or lexical heads."""
-    return _STEP_CUE_RE.sub("", s)
+    length, wraps or lexical heads, keeping the words a labelled cue wraps."""
+    s = _STEP_CUE_MD_RE.sub(lambda m: _cue_words(m.group(2), m.group(1)), s)
+    return _STEP_CUE_HTML_RE.sub(lambda m: _cue_words(m.group(1), m.group(2)), s)
 
 
 def strip_title_footnotes(s: str) -> str:
