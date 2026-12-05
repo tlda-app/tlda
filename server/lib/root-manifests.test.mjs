@@ -46,15 +46,22 @@ test('a deck owns its pages by source, and a TeX paper built beside it gets its 
   assert.deepEqual(index.documents.map(d => d.built), [true, true])
 })
 
-test('a root of a second built format is listed with the reason it is not built', () => {
-  const { index } = rootManifests(
+test('a root no build renders is listed with the reason it is not built', () => {
+  // A PDF beside a paper is extracted when first viewed.
+  const pdf = rootManifests(
     rooted(['main.tex', 'svg'], ['scan.pdf', 'pdf']),
     manifest('tex', ['main-page-1.svg'], 'svg-pages', 'main.tex'),
     { paperSize: letter },
-  )
-  const scan = index.documents.find(d => d.root === 'scan.pdf')
-  assert.equal(scan.built, false)
-  assert.match(scan.reason, /one manifest per project/)
+  ).index.documents.find(d => d.root === 'scan.pdf')
+  assert.deepEqual([pdf.built, pdf.reason], [false, 'pages extracted on first view'])
+  // An HTML page beside a Quarto deck is outside the build that writes the project's manifest.
+  const page = rootManifests(
+    rooted(['deck.qmd', 'qmd'], ['page.html', 'html']),
+    manifest('qmd', [{ file: 'deck.html', source: { file: 'deck.qmd' } }], 'slides', 'deck.qmd'),
+    { paperSize: letter },
+  ).index.documents.find(d => d.root === 'page.html')
+  assert.equal(page.built, false)
+  assert.match(page.reason, /one manifest per project/)
 })
 
 test('pages no root can claim are listed, not dropped', () => {

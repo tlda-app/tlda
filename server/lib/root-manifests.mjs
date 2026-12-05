@@ -65,6 +65,8 @@ function labelled(manifest, rootFormat) {
 const UNBUILT_REASON = {
   markdown: 'served from source on request',
   lean: 'served from source on request',
+  // Beside another format, a PDF's pages are extracted when it is first viewed.
+  pdf: 'pages extracted on first view',
 }
 
 /**
