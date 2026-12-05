@@ -45,13 +45,14 @@ WORKDIR /app
 
 ARG NATS_VERSION=2.15.2
 
-# TeX Live (pdfLaTeX + dvisvgm + latexdiff), git, curl, tmux, and Tailscale.
+# TeX Live (pdfLaTeX + dvisvgm + latexdiff), git, git-filter-repo (project link
+# seeds history with it), curl, tmux, and Tailscale.
 RUN apt-get update && apt-get install -y \
       texlive-latex-recommended texlive-latex-extra texlive-science \
       texlive-fonts-recommended texlive-fonts-extra texlive-bibtex-extra \
       texlive-pictures texlive-plain-generic \
       lmodern dvisvgm biber latexmk latexdiff ghostscript poppler-utils \
-      git ca-certificates curl tmux \
+      git git-filter-repo ca-certificates curl tmux \
     && rm -rf /var/lib/apt/lists/*
 
 RUN . /etc/os-release \

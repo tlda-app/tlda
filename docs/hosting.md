@@ -195,9 +195,12 @@ fly ssh console --app <your-app-name> -C 'sh -c "
   mkdir -p /data/projects &&
   git clone <OVERLEAF_OR_GIT_URL> /data/projects/<name> &&
   cd /data/projects/<name> &&
-  TLDA_CONFIG_DIR=/data/config tlda project link <name> main.tex
+  TLDA_CONFIG_DIR=/data/config tlda --env loopback project link <name> main.tex
 "'
 ```
+
+The box's daemon runs under the `loopback` environment; without `--env loopback`
+the link looks for a daemon socket that does not exist and retries without end.
 
 For Overleaf, authenticate with an Overleaf Git token (over HTTPS) or deploy
 key. See [Using tlda](using-tlda.md) for linking options and `tlda project merge`
