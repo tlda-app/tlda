@@ -393,3 +393,33 @@ test('a kickoff that is not delivered says what the pane last showed', async () 
   assert.equal(report.stage, 'mcp-starting')
   assert.match(report.pane, /Starting MCP servers/)
 })
+
+test('Codex prompt injection accepts a kickoff Codex holds for startup and never clears it', async () => {
+  // Codex 0.170 with a required MCP server still starting: Enter is taken, the
+  // text stays at the prompt under `Waiting for startup · esc cancel`, and
+  // Codex sends it once startup finishes. Measured shape, 2026-12-05.
+  const prompt = 'Call login() with the tlda MCP server. Then call inbox().'
+  let pane = '› Ask Codex to do anything\n\n  ? for shortcuts'
+  const sent = []
+  const tmuxExec = async (_socket, command, ...args) => {
+    if (command === 'capture-pane') return { stdout: pane }
+    assert.equal(command, 'send-keys')
+    sent.push(args.at(-1))
+    if (args.at(-1) === 'C-u') pane = '› \n\n  ? for shortcuts'
+    const literalIndex = args.indexOf('-l')
+    if (literalIndex >= 0) pane = `› ${args[literalIndex + 1]}\n\n  ? for shortcuts`
+    if (args.at(-1) === 'Enter') pane = `› ${prompt}\n\n  GPT-6.2-Sol default · ~/work/tlda\n  Waiting for startup  · esc cancel`
+    return { stdout: '' }
+  }
+
+  const delivered = await injectCodexPrompt('fleet-agent', prompt, {
+    timeoutMs: 1000,
+    tmuxExec,
+    sleep: async () => {},
+  })
+
+  assert.equal(delivered, true)
+  const pastedAt = sent.indexOf(prompt)
+  assert.ok(pastedAt >= 0)
+  assert.deepEqual(sent.slice(pastedAt + 1), ['Enter'], 'one Enter, and no C-u over the held prompt')
+})

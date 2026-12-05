@@ -265,13 +265,23 @@ export function composerState(harnessKind, pane = '', marker = '', { escapes = f
     ? lines.findLastIndex((line) => line.trimStart().startsWith(prompt))
     : lines.findLastIndex((line) => line.includes(prompt))
   if (promptIndex < 0) return absent
+  const accepted = harnessKind === 'codex' ? [...BUSY_MARKERS, CODEX_HELD_FOR_STARTUP] : BUSY_MARKERS
   return {
     promptIndex,
     containsMarker: !!marker && lines[promptIndex].includes(marker),
     busyAfter: lines.slice(promptIndex + 1).some((line) =>
-      BUSY_MARKERS.some((busy) => line.includes(busy))),
+      accepted.some((busy) => line.includes(busy))),
   }
 }
+
+// Codex 0.170 takes a prompt submitted before its thread has started -- a
+// `required` MCP server still starting is enough -- and keeps it in the
+// composer under `Waiting for startup · esc cancel` until startup finishes,
+// then sends it. The text still sitting at the prompt is Codex's to send, not
+// parked. Measured 2026-12-05 with a required MCP server that took 40s to
+// start: read as parked, the kickoff injector pressed Enter for its whole
+// budget and then cleared the held prompt with C-u (disk-triage, 02:02 UTC).
+const CODEX_HELD_FOR_STARTUP = 'Waiting for startup'
 
 // Positive idle evidence for a destructive automatic-hibernation decision.
 // Recognize the whole captured idle frame, not two substrings among unknown
