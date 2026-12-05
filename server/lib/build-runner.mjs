@@ -2939,7 +2939,9 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
         // failure path and publish 'failed' over artifacts that are fine.
         console.error(`[build:${name}] failed to restore status after discard: ${e.message}`)
       }
-      return
+      // Superseded, not a build without a manifest: the boundary reads a
+      // bare return as a failure and fails the row over the newer output.
+      return { disposition: 'superseded' }
     }
     const { targetMeta, totalPages, readingRefusals } = compiled
 
