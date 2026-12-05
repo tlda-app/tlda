@@ -2812,6 +2812,9 @@ export async function recoverProposalBuilds() {
             await admitProposal({ project: project.name, ...proposal })
             await reportAdmissionOutcome({ project: project.name, ref: proposal.ref, revision: proposal.revision, error: null })
           } catch (error) {
+            // A project deleted since the pass listed it is not refused: its
+            // whole recovery ends below, unreported.
+            if (!await readProject(project.name)) throw error
             // One invalid immutable ref must not skip its siblings: each
             // refusal stays named for the next recovery and reaches the
             // operator through the refusal report.
@@ -2822,6 +2825,13 @@ export async function recoverProposalBuilds() {
         // alarm. Silent when nothing stands; later projects unaffected.
         await reportAdmissionOutcome({ project: project.name, ref: null, revision: null, stage: 'startup-recovery', error: null })
       } catch (error) {
+        // The pass lists projects once and then works through them, which
+        // takes a while after a start; a project deleted in the meantime has
+        // nothing left to recover, and its "not found" is not a failure.
+        if (!await readProject(project.name)) {
+          console.log(`[build-recovery] project ${project.name} was deleted during recovery; skipped`)
+          continue
+        }
         // Per-project isolation: one project's recovery failure must not skip
         // later projects, and queue.recover() in the outer finally still runs.
         // The failure still reaches the owner through the existing channel —
