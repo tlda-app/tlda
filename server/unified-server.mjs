@@ -7417,6 +7417,16 @@ app.use('/docs', async (req, res, next) => {
           // the parts root and a project document under `source/`; hardcoding
           // `source/` here read the wrong directory for a part.
           const sourceBytes = await fs.promises.readFile(join(column.sourceRoot, column.sourceFile))
+          if (column.format === 'pdf') {
+            // A PDF root beside the project's own document: its pages,
+            // extracted on first view and kept by content hash.
+            const { pdfRootPages, renderPdfRootHtml } = await import('./lib/pdf-root-page.mjs')
+            const { pages, prefix } = await pdfRootPages({ outputDir: join(PROJECTS_DIR, name, 'output'), pdfPath: join(column.sourceRoot, column.sourceFile), bytes: sourceBytes })
+            const html = injectBridge(renderPdfRootHtml({ title: column.title, sourceFile: column.sourceFile, pages, prefix }), `/docs/${name}/`)
+            res.set('Cache-Control', 'no-cache')
+            markdownTiming.finish()
+            return res.type('html').send(injectChapterTitle(html, column.title, null, null))
+          }
           const source = sourceBytes.toString('utf8')
           markdownTiming.mark()
           if (column.format === 'tex-source') {

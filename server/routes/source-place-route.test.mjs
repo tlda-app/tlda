@@ -141,3 +141,19 @@ test('only .qmd and .tex are asked about', async () => {
     assert.equal((await place(`${CHECKOUT}/notes.md`)).status, 400)
   })
 })
+
+test('a PDF the paper builds opens the paper; one from elsewhere is to add; one in the checkout is neither', async () => {
+  await withPaper(async ({ place, submissions }) => {
+    const rootsBefore = (await readProject('paper')).documentRoots
+    const built = (await place(`${CHECKOUT}/main.pdf`)).body
+    assert.deepEqual([built.reached, built.builtFrom, built.projectPath, built.page], [true, 'main.tex', 'main.tex', 'main.html'],
+      'the build output of a .tex the paper carries is the paper, never a second root')
+    const checkoutFile = (await place(`${CHECKOUT}/figures/plot.pdf`)).body
+    assert.deepEqual([checkoutFile.reached, checkoutFile.inCheckout], [false, true])
+    assert.match(checkoutFile.reason, /already a file of paper's checkout/)
+    const elsewhere = (await place('/downloads/reading.pdf')).body
+    assert.deepEqual([elsewhere.reached, elsewhere.inCheckout], [false, false])
+    assert.deepEqual((await readProject('paper')).documentRoots, rootsBefore)
+    assert.equal(submissions.length, 0)
+  })
+})

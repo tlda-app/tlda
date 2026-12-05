@@ -23,9 +23,11 @@ test('the build adapter comes from the declared roots, never a project format', 
 
 test('a root of a second built format is named as outside the build', () => {
   const project = { documentRoots: [
-    { path: 'main.tex', format: 'svg' }, { path: 'scan.pdf', format: 'pdf' }, { path: 'notes.md', format: 'markdown' },
+    { path: 'deck.qmd', format: 'qmd' }, { path: 'site/index.html', format: 'html' }, { path: 'notes.md', format: 'markdown' },
   ] }
-  assert.deepEqual(rootsOutsideBuild(project), [{ path: 'scan.pdf', format: 'pdf' }])
+  assert.deepEqual(rootsOutsideBuild(project), [{ path: 'site/index.html', format: 'html' }])
+  // A PDF beside another owner is served as its own page (pdf-root-page.mjs).
+  assert.deepEqual(rootsOutsideBuild({ documentRoots: [{ path: 'main.tex', format: 'svg' }, { path: 'scan.pdf', format: 'pdf' }] }), [])
   assert.deepEqual(rootsOutsideBuild({ documentRoots: [{ path: 'deck.qmd', format: 'qmd' }, { path: 'paper.tex', format: 'svg' }] }), [])
 })
 

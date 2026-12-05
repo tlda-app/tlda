@@ -367,7 +367,7 @@ export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: 
   return true
 }
 
-type SourcePlace = { reached: true; projectPath: string; page: string | null; pageSource?: string | null; reason?: string } | { reached: false; reason?: string }
+type SourcePlace = { reached: true; projectPath: string; page: string | null; pageSource?: string | null; reason?: string } | { reached: false; inCheckout?: boolean; reason?: string }
 
 async function readSourcePlace(project: string, path: string, eventId: string | null): Promise<SourcePlace> {
   const params = new URLSearchParams({ path })
@@ -413,6 +413,9 @@ export function openSourcePlaceChip(editor: Editor, target: HTMLElement, beside?
   const element = target.closest<HTMLElement>(MARKDOWN_CHIP_SELECTOR)
   const source = element && sourcePlaceChipSource(element)
   if (!element || !source) return false
+  const pdf = /\.pdf$/i.test(source.path)
+  // With no project to add it to, a PDF keeps opening its uploaded bytes.
+  if (pdf && !openProjectName()) return false
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
   const key = chipOpenKey(source.url || '', source.path)
   if (!beginChipOpen(element, key)) return true
@@ -421,6 +424,17 @@ export function openSourcePlaceChip(editor: Editor, target: HTMLElement, beside?
   const project = openProjectName()
   void (async () => {
     const place = project ? await readSourcePlace(project, source.path, eventId) : { reached: false as const, reason: 'no project is open' }
+    if (pdf && !place.reached) {
+      // A PDF already in this project's checkout is not filed again; one from
+      // elsewhere is added to the open project the way a shared .md is.
+      if (place.inCheckout) throw new Error(place.reason || `${source.path} is already a file of ${project}`)
+      const rect = (beside || element).getBoundingClientRect()
+      await openLiveMarkdownViewer({
+        mainEditor, clientPoint: { x: rect.right + 16, y: element.getBoundingClientRect().top }, title,
+        sourcePath: source.path, sourceUrl: source.url, sourceEvent: eventId, logPrefix: 'chat-source-file', showError, projectName: project,
+      })
+      return
+    }
     let note = project ? `Not in ${project}: ${place.reason || 'its checkout does not carry it'}. Shown as text; nothing was added.` : 'No project is open. Shown as text; nothing was added.'
     if (place.reached && /\.tex$/i.test(place.projectPath)) {
       // A TeX file is a place in the paper: the named line, or the file's first

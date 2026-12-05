@@ -1,4 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, posix } from 'node:path'
 
 import { readProject, sourceDir as getSourceDir, outputDir as getOutputDir, projectPartsRoot, projectDocumentRoots } from './project-store.mjs'
@@ -57,6 +58,8 @@ export function markdownColumnFileForSource(path, { defaultColumn = false } = {}
     // A filed Lean document keeps its extension in its page name, so
     // `proof.lean` and `proof.md` beside it are two pages, not one.
     .replace(/\.lean$/i, '.lean.html')
+    // A PDF's page is its own HTML page beside the PDF, never the PDF itself.
+    .replace(/\.pdf$/i, '.pdf.html')
     .replace(/\.(md|markdown)$/i, '.html')
 }
 
@@ -95,6 +98,35 @@ export async function declaredLeanColumns(name, { project, srcDir = getSourceDir
     if (!path || path.startsWith('/') || path.split('/').includes('..')) continue
     if (outputFile !== null && markdownColumnFileForSource(path) !== outputFile) continue
     await addLeanColumn(columns, { sourceFile: path, srcDir })
+  }
+  return columns
+}
+
+// The PDF roots beside a project's own document: each is its own page, its
+// pages extracted when first viewed (pdf-root-page.mjs). When PDF owns the
+// build, its roots are that build's target, not these.
+export function peerPdfRootPaths(project) {
+  if (!project || buildFormatOf(project) === 'pdf') return []
+  const paths = []
+  for (const root of Array.isArray(project.documentRoots) ? project.documentRoots : []) {
+    if (root?.format !== 'pdf' || typeof root.path !== 'string') continue
+    const path = root.path.replace(/\\/g, '/').replace(/^\.?\//, '')
+    if (!path || path.startsWith('/') || path.split('/').includes('..') || paths.includes(path)) continue
+    paths.push(path)
+  }
+  return paths
+}
+
+export async function peerPdfColumns(name, { project, srcDir = getSourceDir(name), outputFile = null }) {
+  const columns = []
+  for (const sourceFile of peerPdfRootPaths(project)) {
+    const file = markdownColumnFileForSource(sourceFile)
+    if (outputFile !== null && file !== outputFile) continue
+    if (!existsSync(join(srcDir, sourceFile))) continue
+    columns.push({
+      id: sourceFile, format: 'pdf', sourceFile, sourceRoot: srcDir, outputFile: file, file,
+      width: DEFAULT_COLUMN_WIDTH, height: DEFAULT_COLUMN_HEIGHT, title: posix.basename(sourceFile), metadata: {},
+    })
   }
   return columns
 }
@@ -199,6 +231,7 @@ export async function listLazyMarkdownColumns(name, { project = null, srcDir = g
   const lean = [
     ...await declaredLeanColumns(name, { project, srcDir, outputFile }),
     ...await unbuiltTexColumns(name, { project, srcDir, outputFile }),
+    ...await peerPdfColumns(name, { project, srcDir, outputFile }),
   ]
   if (project.format === 'markdown') return [...selected(await listDocumentColumns(name, { project, srcDir })), ...transient, ...lean]
   const parts = [...selected(await listProjectPartColumns(name, { srcDir })), ...transient, ...lean]

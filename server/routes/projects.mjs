@@ -863,8 +863,17 @@ async function addClickedAttachment(req, name, body) {
   const upload = resolveUploadPath(uploadPath)
   if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`)) throw new Error(`${name}: clicked file is outside the upload directory`)
   const projectPath = basename(upload)
-  if (projectPath.startsWith('.') || !/\.(md|markdown|lean)$/i.test(projectPath)) throw new Error(`${name}: clicked attachment is not a Markdown or Lean document`)
+  if (projectPath.startsWith('.') || !/\.(md|markdown|lean|pdf)$/i.test(projectPath)) throw new Error(`${name}: clicked attachment is not a Markdown, Lean or PDF document`)
   const markdown = /\.(md|markdown)$/i.test(projectPath)
+  // A PDF is filed as its bytes; it is read as one, never as text. One from
+  // this project's own checkout is that checkout's file (often the paper's
+  // build output), and filing its upload would make a second copy a root.
+  if (/\.pdf$/i.test(projectPath)) {
+    const sent = String(body?.sourcePath || '')
+    const owner = sent.startsWith('/') ? await req.app?.locals?.clickedSourceOwner?.(name, sent) : null
+    if (owner) throw Object.assign(new Error(`${name}: ${sent} is already a file of this project's checkout on ${owner.key}; it is not filed again from chat`), { status: 409 })
+    return fileClickedDocument(req, name, projectPath, () => readFile(upload))
+  }
   return fileClickedDocument(req, name, projectPath, async () => {
     const text = await readFile(upload, 'utf8')
     return markdown ? bareUploadLinks(text) : text
@@ -966,18 +975,22 @@ async function fileClickedDocument(req, name, projectPath, readContent) {
   const daemon = req.app?.locals?.sourceRoomDaemon
   if (!daemon?.submitFiles) throw new Error(`${name}: source-room submission is unavailable`)
   const content = await readContent()
-  // A Lean file is declared before it is submitted. `lean` is never inferred
-  // from the extension, so the source room publishes a .lean only as a
-  // declared root: declared afterwards, the filing revision would leave out
-  // the very file it files. A submission that does not land takes the
-  // declaration back with it.
+  // A Lean file or a PDF is declared before it is submitted. `lean` is never
+  // inferred from the extension, and a .pdf no root reaches is build output, so
+  // the source room publishes either only as a declared root: declared
+  // afterwards, the filing revision would leave out the very file it files. A
+  // submission that does not land takes the declaration back with it.
   const lean = /\.lean$/i.test(projectPath)
-  const rootsBefore = lean ? (await readProject(name))?.documentRoots : undefined
-  const declared = lean ? (await addProjectDocumentRoot(name, projectPath, 'lean')).documentRoots : undefined
+  const pdf = /\.pdf$/i.test(projectPath)
+  const declareFirst = lean || pdf
+  const rootsBefore = declareFirst ? (await readProject(name))?.documentRoots : undefined
+  const declared = declareFirst ? (await addProjectDocumentRoot(name, projectPath, lean ? 'lean' : 'pdf')).documentRoots : undefined
   let submitted, failure
   try {
     submitted = await daemon.submitFiles(name, {
-      files: [{ path: projectPath, content, encoding: 'utf8' }],
+      files: [pdf
+        ? { path: projectPath, content: Buffer.from(content).toString('base64'), encoding: 'base64' }
+        : { path: projectPath, content, encoding: 'utf8' }],
       expectedRevision,
     })
     if (!submitted?.body?.ok || !submitted.body.revision) {
@@ -987,7 +1000,7 @@ async function fileClickedDocument(req, name, projectPath, readContent) {
     failure = error
   }
   if (failure) {
-    if (lean && !isDeepStrictEqual(declared, rootsBefore)) {
+    if (declareFirst && !isDeepStrictEqual(declared, rootsBefore)) {
       try {
         await updateProject(name, { documentRoots: rootsBefore }, { expected: { documentRoots: declared } })
       } catch (rollback) {
@@ -1136,7 +1149,7 @@ router.get('/:name/source-place', requireRead, async (req, res) => {
     const project = await readProject(name)
     if (!project) return res.status(404).json({ error: `No project "${name}"` })
     const requested = String(req.query.path || '').trim()
-    if (!/\.(qmd|tex)$/i.test(requested)) return res.status(400).json({ error: `${JSON.stringify(requested)} is not a .qmd or .tex path` })
+    if (!/\.(qmd|tex|pdf)$/i.test(requested)) return res.status(400).json({ error: `${JSON.stringify(requested)} is not a .qmd, .tex or .pdf path` })
     // A relative path means what it meant to its sender, so it is resolved
     // where the message was written, as the Markdown click path does.
     const absolute = requested.startsWith('/')
@@ -1148,13 +1161,28 @@ router.get('/:name/source-place', requireRead, async (req, res) => {
     const lookup = req.app?.locals?.clickedSourceOwner
     if (!lookup) throw new Error(`${name}: checkout ownership lookup is unavailable`)
     const owner = await lookup(name, absolute)
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    const revision = (await git.head(name)) || null
+    const manifest = revision ? await git.readManifest(revision) : []
+    if (/\.pdf$/i.test(absolute)) {
+      // A PDF from elsewhere is a document to add. One in this project's own
+      // checkout is not: beside a .tex the project carries, it is that paper's
+      // build output, and the click opens the paper; otherwise it is already a
+      // file of this checkout, which filing would copy.
+      if (!owner) return res.json({ reached: false, inCheckout: false, reason: `${absolute} is not in a checkout bound to ${name}` })
+      const tex = await lookup(name, absolute.replace(/\.pdf$/i, '.tex'))
+      const texPath = tex?.answer?.tracked ? tex.answer.path : null
+      if (texPath && manifest.some(entry => entry.path === texPath)) {
+        return res.json({ reached: true, builtFrom: texPath, projectPath: texPath,
+          page: `${String(project.mainFile || texPath).replace(/\.tex$/i, '')}.html`, pageSource: texPath, revision })
+      }
+      return res.json({ reached: false, inCheckout: true,
+        reason: `${absolute} is already a file of ${name}'s checkout on ${owner.key}, not a document to add from chat` })
+    }
     const projectPath = owner?.answer?.tracked ? owner.answer.path : null
     if (!projectPath) {
       return res.json({ reached: false, reason: owner ? `${absolute} is in ${name}'s checkout on ${owner.key} but not tracked` : `${absolute} is not in a checkout bound to ${name}` })
     }
-    const git = await (await sourceLifecycleStore(name)).gitRepository()
-    const revision = (await git.head(name)) || null
-    const manifest = revision ? await git.readManifest(revision) : []
     if (!manifest.some(entry => entry.path === projectPath)) {
       return res.json({ reached: false, projectPath, reason: `${projectPath} is not in ${name}'s accepted source${revision ? ` at ${revision.slice(0, 7)}` : ''}` })
     }

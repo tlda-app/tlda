@@ -61,13 +61,13 @@ export function buildFormatOf(project) {
 
 /**
  * Declared roots this build does not render: a second format that needs its
- * own build (a PDF beside a paper) while one owner writes the project's single
- * manifest. TeX roots are not among them unless TeX owns the build — they are
- * peers (other-documents.mjs) — and Markdown and Lean need no build.
+ * own build while one owner writes the project's single manifest. TeX roots are not among them unless TeX owns the build — they are
+ * peers (other-documents.mjs) — Markdown and Lean need no build, and a PDF
+ * beside another owner is served as its own page (pdf-root-page.mjs).
  */
 export function rootsOutsideBuild(project) {
   const owner = buildFormatOf(project)
-  const built = new Set([owner, 'svg', 'markdown', 'lean'])
+  const built = new Set([owner, 'svg', 'markdown', 'lean', 'pdf'])
   return normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null })
     .filter(root => !built.has(root.format))
 }

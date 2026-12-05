@@ -29,7 +29,7 @@ export function markdownChipSource(chip) {
 }
 
 /**
- * The `.qmd` or `.tex` file a chat chip names, written any of the ways
+ * The `.qmd`, `.tex` or `.pdf` file a chat chip names, written any of the ways
  * `markdownChipSource` reads, with its upload and the line it names, if any.
  */
 export function sourcePlaceChipSource(chip) {
@@ -37,7 +37,7 @@ export function sourcePlaceChipSource(chip) {
   const data = chip.dataset
   const written = data.fileRef ? /^(.*?)(?::(\d+)(?:-\d+)?)?$/.exec(String(data.fileRef).trim()) : null
   const path = data.path || written?.[1] || data.file || ''
-  if (!/\.(qmd|tex)$/i.test(path)) return null
+  if (!/\.(qmd|tex|pdf)$/i.test(path)) return null
   const line = Number(written?.[2] || (data.file ? data.line : NaN))
   return { path, url: data.path ? data.url : undefined, ...(line >= 1 ? { line } : {}) }
 }
