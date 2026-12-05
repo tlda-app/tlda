@@ -12,6 +12,7 @@ import { frameFromHudPresence } from '../wm/fleet-interaction-frame'
 import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
 import { loadLookup, clearLookupCache, loadHtmlToc, loadPageInfo, type LookupEntry, type HtmlTocEntry } from '../synctexLookup'
+import { orderedBookOutline } from '../classroom/publishedBookOrder'
 import { deckNavIndex, enrichTocWithPageInfo } from '../routedAppPageNumber'
 import { homeworkKeyForTocRow } from '../homeworkTocKey'
 import { pdfToCanvas } from '../synctexAnchor'
@@ -105,6 +106,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const [outlineVersion, setOutlineVersion] = useState(0)
   const [collapsed, setCollapsed] = useState<Set<number> | null>(null)
   const published = !!onOpenPublishedPage
+  const bookFiles = published ? pageFilesOverride : undefined
   const [neighbors, setNeighbors] = useState({ before: 1, after: 1 })
   const [reloadCount, setReloadCount] = useState(0)
   const [tocLoaded, setTocLoaded] = useState(false)
@@ -373,8 +375,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
                 .map(entry => ({ ...entry, page: 1 }))
             : projectEnriched
           if (!cancelled) {
-            // Quarto's margin TOC labels its own navigation with this heading.
-            const outline = published ? enriched.filter(row => !(row.anchor === 'toc-title' && row.title === 'Table of contents')) : enriched
+            const outline = bookFiles ? orderedBookOutline(enriched, pages ?? [], bookFiles) : enriched
             setHtmlToc(outline)
             setCollapsed(published ? null : computeRealLevelFolded(outline))
           }
@@ -386,7 +387,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       }
     })()
     return () => { cancelled = true }
-  }, [doc?.projectName, doc?.format, doc?.targets, doc?.projectPageNumber, doc?.pages, outlineVersion, reloadCount, published])
+  }, [doc?.projectName, doc?.format, doc?.targets, doc?.projectPageNumber, doc?.pages, outlineVersion, reloadCount, published, bookFiles])
 
   const handleNav = useCallback((entry: LookupEntry) => {
     if (!doc) return
@@ -591,8 +592,8 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const laterChapters = useRef<HTMLDivElement>(null)
   useEffect(() => { if (earlierChapters.current) earlierChapters.current.scrollTop = 0 }, [first])
   useEffect(() => { if (laterChapters.current) laterChapters.current.scrollTop = laterChapters.current.scrollHeight }, [last])
-  const pageInView = windowed ? publishedPage : documentsOnCanvas ? inView.page : 1
-  const isOtherDocument = (i: number) => (windowed || !!documentsOnCanvas) && !foreignShapeId && !normalizedQuery && (items[i]?.canvasPage ?? 1) !== pageInView
+  const pageInView = published ? publishedPage : documentsOnCanvas ? inView.page : 1
+  const isOtherDocument = (i: number) => (published || !!documentsOnCanvas) && !foreignShapeId && !normalizedQuery && (items[i]?.canvasPage ?? 1) !== pageInView
   const isDocumentTitleRow = (i: number) => i === 0 || items[i - 1]?.canvasPage !== items[i]?.canvasPage
 
   // Bipartite correspondence graph across documents in the project:

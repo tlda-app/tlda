@@ -8,6 +8,9 @@ import { applyIframeDarkMode } from '../iframeTheme'
 import { ClassroomNavigation } from './ClassroomNavigation'
 import { isDeckNavActive } from '../deckNavHandshake'
 import { chapterHeadingInView } from './chapterHeadingInView'
+import { PublishedBookContext } from './usePublicationPageInfo'
+import { updateBookFooter } from './publishedBookOrder'
+import { FILES_BASE } from '../pageSource'
 
 /** The shared HTML frame and bridge, without the writing workspace composition. */
 type ClassroomPageShape = TLBaseShape<'html-page', { w: number; h: number; url: string }>
@@ -40,10 +43,19 @@ function chapterColumn(frame: HTMLIFrameElement, shape: ClassroomPageShape) {
 function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
   const editor = useEditor()
   const navigation = useContext(ClassroomNavigation)
+  const bookPages = useContext(PublishedBookContext)?.pages
   const positions = useRef<Record<string, number>>({})
   const pendingAnchor = useRef<string | null>(navigation?.anchor || null)
   const previousNavigation = useRef(navigation)
   const frame = useRef<HTMLIFrameElement | null>(null)
+  const showFooter = () => {
+    const doc = frame.current?.contentDocument
+    if (!doc || bookPages === undefined || navigation?.addressShape !== shape.id) return
+    const base = new URL(FILES_BASE, window.location.href)
+    const current = decodeURIComponent(new URL(shape.props.url, base).pathname.slice(base.pathname.length))
+    updateBookFooter(doc, current, bookPages ?? [], base)
+  }
+  useEffect(showFooter, [bookPages, shape.props.url, shape.id, navigation?.addressShape])
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const [headings, setHeadings] = useState<{ positions: Record<string, number>; outline: { id?: string }[] } | null>(null)
@@ -143,6 +155,7 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
     <HtmlPageFrame url={source.href} title="Classroom document" active={active} frameRef={frame}
       onCommit={() => { if (frame.current) {
         noteHtmlIframeLoaded(shape.id, frame.current); applyIframeDarkMode(frame.current, dark); setError('')
+        showFooter()
         if (navigation?.initializeChapterCamera && navigation.addressShape === shape.id) {
           const { left, width } = chapterColumn(frame.current, shape)
           navigation.initializeChapterCamera(editor, left, width, shape.y)

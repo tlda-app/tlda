@@ -32,6 +32,7 @@ import { handedInBeside, receivedPage } from './handedInBeside'
 import { FormatToolbar } from '../toolbar/FormatToolbar'
 import { BookLayersControl } from './BookLayersControl'
 import { presentationPath } from '../presentationRoute'
+import { PublishedBookContext, usePublicationPageInfo } from './usePublicationPageInfo'
 
 const PublishedBookPanel = lazy(() => import('./PublishedBookPanel'))
 
@@ -280,6 +281,7 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
   const [mediaProgress, setMediaProgress] = useState('Loading document…')
   const [mediaAttempt, retryMedia] = useState(0)
   const media = /\.(?:pdf|png|jpe?g|webp)$/i.test(page.file)
+  const book = usePublicationPageInfo(!!page.sourceUrl, 'book')
   const owner = identity?.role === 'student' ? identity.studentId : identity?.instructorId
   const roomId = `doc-${page.documentKey}`
   const currentClassRoom = classRoom?.identity === identity && classRoom?.documentKey === page.documentKey ? classRoom : null
@@ -413,7 +415,7 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
     return save
   }, [editor, mine, common, writeTarget])
   return <ClassroomNavigation.Provider value={navigation}><section className="classroom-reader" aria-label={page.title || 'Homework reader'}>
-    <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
+    <PublishedBookContext.Provider value={page.sourceUrl ? book : null}><Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
       persistenceKey={`${readerKey}:${owner || 'local'}`}
       onMount={documentEditor => {
         ;(window as Window & { __tldraw_shape_utils__?: typeof CLASSROOM_SHAPE_UTILS }).__tldraw_shape_utils__ = CLASSROOM_SHAPE_UTILS
@@ -430,7 +432,7 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
       }}>
       {page.sourceUrl && <Suspense><PublishedBookPanel page={page} shapeId={shapeId}
         onOpen={(file, anchor) => void openTocPage(file, anchor).catch(error => setMediaError(error.message))} /></Suspense>}
-    </Tldraw>
+    </Tldraw></PublishedBookContext.Provider>
     {editor && !media && <ClassroomDeckNavigator editor={editor} shapeId={shapeId} anchor={page.anchor} documentKey={`${page.documentKey}/${page.file}`} />}
     {mediaError && <div className="classroom-message" role="alert">{mediaError}{media && <button type="button" onClick={() => retryMedia(value => value + 1)}>Retry document</button>}</div>}
     {media && !mediaReady && !mediaError && <div className="classroom-media-progress" role="status">{mediaProgress}</div>}
