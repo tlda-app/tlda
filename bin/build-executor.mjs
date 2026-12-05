@@ -70,6 +70,7 @@ import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-exec
 import { readBuildInfo } from '../server/lib/build-info.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
 import { createStagingSweep } from '../server/lib/staging-sweep-schedule.mjs'
+import { fetchJobRevision } from '../server/lib/executor-revision-fetch.mjs'
 import { createContinuousProfiler } from '../server/lib/continuous-profiler.mjs'
 
 const TOKEN = process.env.TLDA_BUILD_EXECUTOR_TOKEN || ''
@@ -287,10 +288,6 @@ async function withFetchLock(projectWorkspace, fn) {
 
 async function materializeRevision(projectWorkspace, job, mark = () => {}) {
   const gitDir = join(projectWorkspace, '.source-lifecycle', 'git')
-  if (!existsSync(join(gitDir, 'HEAD'))) {
-    mkdirSync(gitDir, { recursive: true })
-    await run('git', ['init', '--bare', '--quiet', gitDir])
-  }
   if (!job.git?.url) throw new Error('the job carries no git endpoint, so this executor cannot fetch its revision')
   const remote = new URL(job.git.url)
   remote.username = encodeURIComponent(job.git.daemonId || 'build-executor')
@@ -311,19 +308,11 @@ async function materializeRevision(projectWorkspace, job, mark = () => {}) {
   // The server allows the sha fetch (see `allowFetchBySha` in
   // server/lib/git-http.mjs); a ref is written HERE, locally, so the object has
   // something holding it against this repository's own gc.
-  mark('refsFetchStart')
-  await run('git', ['--git-dir', gitDir, 'fetch', '--quiet', remote.toString(), '+refs/tlda/*:refs/tlda/*'])
-  mark('refsFetchEnd')
-  mark('revisionFetchStart')
-  await run('git', [
-    '--git-dir', gitDir, 'fetch', '--quiet', remote.toString(),
-    `+${job.sourceRevision}:refs/tlda/executor-building/${encodeURIComponent(job.name)}`,
-  ])
-  mark('revisionFetchEnd')
-  const present = await run('git', ['--git-dir', gitDir, 'cat-file', '-t', job.sourceRevision]).catch(() => '')
-  if (present.trim() !== 'commit') {
-    throw new Error(`fetched ${job.name} from the server but revision ${job.sourceRevision} is not in the result`)
-  }
+  //
+  // TWO DEEP, AND BY NAME (server/lib/executor-revision-fetch.mjs): the
+  // revision, its parents and the job's scope heads, not the whole history.
+  const { reset } = await fetchJobRevision({ gitDir, remote: remote.toString(), job, run, mark })
+  if (reset != null) console.log(`[build-executor] ${job.name}: revision git held ${(reset / 1048576).toFixed(0)} MB, over its bound; fetched it afresh`)
   mark('revisionVerified')
 }
 

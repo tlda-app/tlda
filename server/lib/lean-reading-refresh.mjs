@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, copyFileSync, existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, posix } from 'node:path'
@@ -9,6 +10,12 @@ import { texRenderRoots } from './build-runner.mjs'
 import { readingBlocksFor, readingIndex } from './lean-reading.mjs'
 import { leanCheckRecordPath } from '../../shared/lean-check-record.mjs'
 import { shouldBuildOnPush } from './build-decision.mjs'
+
+// Whether `gitDir` holds `commit`. An executor's revision git is shallow
+// (executor-revision-fetch.mjs): it holds the commits a build names, and a
+// reading map can name an older build tree than those.
+const hasCommit = (gitDir, commit) => new Promise(resolve =>
+  execFile('git', ['--git-dir', gitDir, 'cat-file', '-e', `${commit}^{commit}`], error => resolve(!error)))
 
 // A companion's check record is part of its reading: a new record changes the
 // status the page shows, though no Lean or TeX byte changed.
@@ -196,6 +203,9 @@ export async function refreshReadingMaps(project, msg, git, dir, successfulBuild
   }
   for (const input of inputs) {
     if (!/^[a-f0-9]{40}$/.test(input)) return false
+    // A map whose producing input is not in this git cannot be authenticated
+    // against this build, like a cold executor's: the paper renders in full.
+    if (!await hasCommit(git.gitDir, input)) return false
     const diff = await git.diffRevisions(input, msg.buildTree)
     const changed = [...diff.changed, ...diff.deleted]
     if (changed.some(path => !candidateReadingChange(path)) || (changed.length && shouldBuildOnPush(project, msg.name, {
