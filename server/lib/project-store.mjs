@@ -25,7 +25,7 @@ import { createSourceLifecycleStore } from './source-lifecycle.mjs'
 import { createSourceGitStore } from './source-git-store.mjs'
 import { ProjectFilesStoreClient } from './project-files-store-client.mjs'
 import { resolveFromProjects } from './project-former-names.mjs'
-import { formatForDocumentPath } from '../../shared/document-roots.mjs'
+import { defaultTexTarget, formatForDocumentPath } from '../../shared/document-roots.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
@@ -590,7 +590,7 @@ export async function projectRevisionActors(name) {
   if (!project) return []
   const gitDir = join(liveProjectDir(name), '.source-lifecycle', 'git')
   if (!existsSync(join(gitDir, 'HEAD'))) return []
-  const roots = normalizeDocumentRoots([...(project.documentRoots || []), project.mainFile], { existing: project.documentRoots })
+  const roots = normalizeDocumentRoots(project.documentRoots || [], { existing: project.documentRoots })
   return createSourceGitStore({ gitDir }).revisionActors(name, roots.map(root => root.path))
 }
 
@@ -1320,7 +1320,7 @@ export async function extractBuildErrors(name, options = {}) {
 
   // Enrich errors with source context (±2 lines around the error)
   const srcDir = sourceDir(name)
-  const mainFile = project.mainFile || null
+  const mainFile = defaultTexTarget(project)?.mainFile || null
   for (const err of result.errors) {
     if (!err.line) continue
     const file = err.file || mainFile

@@ -126,7 +126,10 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
       if ((args.lines ?? 400) > 400 || (args.endLine !== undefined && (args.endLine < (args.startLine ?? 1) || args.endLine - (args.startLine ?? 1) >= 400))) invalid('Source window must contain at most 400 lines')
       const base = `/api/projects/${encodeURIComponent(args.project)}`
       const info = await checkedFetch(base)
-      const file = args.file || info.mainFile || info.main
+      // The first declared root exactly as the record holds it, so the
+      // boundary check below sees the path unnormalized.
+      const firstRoot = Array.isArray(info.documentRoots) ? info.documentRoots[0] : null
+      const file = args.file || (typeof firstRoot === 'string' ? firstRoot : firstRoot?.path)
       if (!relative(file)) invalid('File must name a project-relative source file')
       // Only the project's documents and what they reach, at any version: an
       // older revision can still hold a file the project no longer publishes.

@@ -32,6 +32,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
+import { firstDeclaredRoot, defaultTexTarget } from '../shared/document-roots.mjs'
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
 import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, fallsBackToProjectAgents, workingAgentLookup, reportWorkingAgentLookup, tellAppLaneSafely } from './lib/build-card-recipients.mjs'
 import { buildCardMetadata } from './lib/build-timings.mjs'
@@ -7093,7 +7094,7 @@ app.use('/docs', async (req, res, next) => {
     const ctx = await resolveProjectDeckRContext({
       projectDir: join(PROJECTS_DIR, name),
       servedFile,
-      mainFile: project?.mainFile || '',
+      mainFile: firstDeclaredRoot(project, 'qmd') || '',
     })
     res.set('Cache-Control', 'no-cache')
     return res.json(ctx)
@@ -7455,16 +7456,14 @@ app.use('/docs', async (req, res, next) => {
             return res.type('html').send(injectChapterTitle(html, column.title, null, null))
           }
           let macros = {}
-          const texBase = /\.tex$/i.test(project.mainFile || '')
-            ? basename(project.mainFile, '.tex')
-            : null
+          const texBase = defaultTexTarget(project)?.texBase ?? null
           if (texBase) {
             const macrosPath = join(PROJECTS_DIR, name, 'output', `${texBase}-macros.json`)
             if (existsSync(macrosPath)) {
               const data = JSON.parse(await fs.promises.readFile(macrosPath, 'utf8'))
               macros = data.macros || {}
             }
-          } else if (project.mainFile && project.mainFile !== column.sourceFile) {
+          } else if (firstDeclaredRoot(project, 'markdown') && firstDeclaredRoot(project, 'markdown') !== column.sourceFile) {
             // THE MIDDLE SCOPE. Only a `.tex` project had one: its preamble is
             // extracted at build time into macros.json above, so every part of a
             // LaTeX paper inherits the paper's macros. A markdown project had no
@@ -7476,7 +7475,7 @@ app.use('/docs', async (req, res, next) => {
             // renderer already puts these below the document's own macros and
             // above baseMacros, so the precedence needs nothing new; the middle
             // scope was simply absent for one of the two project formats.
-            const mainPath = join(PROJECTS_DIR, name, 'source', project.mainFile)
+            const mainPath = join(PROJECTS_DIR, name, 'source', firstDeclaredRoot(project, 'markdown'))
             if (existsSync(mainPath)) {
               const { extractMacros } = await import('./lib/build-markdown.mjs')
               // The main file's own includes resolve against its directory, so a
@@ -7497,7 +7496,7 @@ app.use('/docs', async (req, res, next) => {
             projectName: name,
             sourceFile: column.sourceFile,
             sourceRoot: column.sourceRoot,
-            mainFile: project.mainFile || 'index.md',
+            mainFile: firstDeclaredRoot(project, 'markdown') || 'index.md',
             macros,
           })
           const bridged = injectBridge(html, `/docs/${name}/`)
@@ -7665,7 +7664,7 @@ app.use('/docs', async (req, res, next) => {
             res.set(privatePageIdentityHeaders(capturePolicy))
             // A course index lists its decks that no schedule row links yet.
             let page = html
-            if (servedFilePath === 'index.html' && project.mainFile === 'index.qmd') {
+            if (servedFilePath === 'index.html' && (project.documentRoots || []).some(root => (typeof root === 'string' ? root : root?.path) === 'index.qmd')) {
               const parents = app.locals.projectPickerParents()
               if (Object.hasOwn(parents, name)) {
                 const projects = (await listProjects()).map(record => ({ ...record, pickerParent: parents[record.name] }))

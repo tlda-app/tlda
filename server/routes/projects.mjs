@@ -94,7 +94,7 @@ import { messageNamesPath, readHumanMessagePath, readSharedDocumentThroughOwner 
 import { readShadowChangelog, readShadowIndexInfo } from '../lib/shadow-changelog.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner } from '../lib/source-sync-conflicts.mjs'
 import { classroomPrincipal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './classroom.mjs'
-import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+import { buildFormatOf, defaultTexTarget, firstDeclaredRoot, formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { createProjectPartRecord, isSourcePart } from '../../shared/project-parts.mjs'
 import { sourcePartOutputFile, sourcePartsIndex } from '../lib/source-parts-index.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
@@ -1174,7 +1174,7 @@ router.get('/:name/source-place', requireRead, async (req, res) => {
       const texPath = tex?.answer?.tracked ? tex.answer.path : null
       if (texPath && manifest.some(entry => entry.path === texPath)) {
         return res.json({ reached: true, builtFrom: texPath, projectPath: texPath,
-          page: `${String(project.mainFile || texPath).replace(/\.tex$/i, '')}.html`, pageSource: texPath, revision })
+          page: `${String(defaultTexTarget(project)?.mainFile || texPath).replace(/\.tex$/i, '')}.html`, pageSource: texPath, revision })
       }
       return res.json({ reached: false, inCheckout: true,
         reason: `${absolute} is already a file of ${name}'s checkout on ${owner.key}, not a document to add from chat` })
@@ -1193,7 +1193,7 @@ router.get('/:name/source-place', requireRead, async (req, res) => {
     let page = null
     let pageSource = projectPath
     if (/\.tex$/i.test(projectPath)) {
-      page = `${String(project.mainFile || projectPath).replace(/\.tex$/i, '')}.html`
+      page = `${String(defaultTexTarget(project)?.mainFile || projectPath).replace(/\.tex$/i, '')}.html`
     } else {
       // The pages of the document the project opens as its own.
       const pages = readProjectDocuments(getOutputDir(name)).filter(document => document.owner).flatMap(document => document.manifest.pages).filter(entry => typeof entry?.file === 'string')
@@ -1334,7 +1334,8 @@ router.get('/:name/parts', requireRead, async (req, res) => {
   // in the parts manifest. List them at their actual served address.
   let computedRoots
   for (const root of normalizeDocumentRoots(project.documentRoots, project)) {
-    if (root.path === project.mainFile) continue
+    // The built document's own first root is its pages, not a part.
+    if (root.path === firstDeclaredRoot(project, buildFormatOf(project))) continue
     if (root.format !== 'markdown') {
       // Older declarations can carry the parent TeX project's svg tag.
       // Use the same computed identity as Files and the Markdown reader.
@@ -2308,7 +2309,7 @@ router.get('/:name/macros', requireRead, async (req, res) => {
     const macros = await extractQuartoProjectMacros({
       srcDir: getSourceDir(req.params.name),
       outDir: getOutputDir(req.params.name),
-      mainFile: project?.mainFile || null,
+      mainFile: firstDeclaredRoot(project, 'qmd'),
     })
     return res.json({ macros })
   }
@@ -3804,7 +3805,7 @@ router.post('/:name/source-cursor', requireRead, async (req, res) => {
   const project = await readProject(name)
   if (!project) return res.status(404).json({ error: 'Not found' })
 
-  const file = req.body.file || project.mainFile || project.main
+  const file = req.body.file || defaultTexTarget(project)?.mainFile
   const line = Math.max(1, Math.floor(Number(req.body.line || 1)))
   const column = Math.max(0, Math.floor(Number(req.body.column || 0)))
   if (!file) return res.status(400).json({ error: 'No source file configured' })
@@ -3857,8 +3858,9 @@ router.post('/:name/highlight', requireRead, async (req, res) => {
 
   try {
     // 1. Read the source file
-    const mainFile = file || project.mainFile || project.main
-    if (!mainFile) return res.status(400).json({ error: 'No main file configured for project' })
+    // The TeX document asked for, else the project's default TeX target.
+    const mainFile = file || defaultTexTarget(project)?.mainFile
+    if (!mainFile) return res.status(400).json({ error: `The request names no file and ${name} declares no TeX document (roots: ${JSON.stringify((project.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path))})` })
     if (!await readSourceFileAsync(name, mainFile)) return res.status(404).json({ error: `Source file not found: ${mainFile}` })
 
     const match = await findTextNearSourceLine(name, mainFile, startLine, text)

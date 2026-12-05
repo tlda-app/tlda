@@ -77,7 +77,7 @@ import { clearSynctexCache } from './synctex-query.mjs'
 import { generateWordSynctexSourceTree } from './word-synctex.mjs'
 import { bibliographyInputs, bibliographyInputsChanged, bibliographyRunReason } from './build-bibliography-decision.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
-import { buildFormatOf, latexDocumentRootPaths } from '../../shared/document-roots.mjs'
+import { defaultTexTarget, buildFormatOf, latexDocumentRootPaths } from '../../shared/document-roots.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 import { normalizeBuildTimings } from './build-timings.mjs'
@@ -1566,7 +1566,7 @@ async function summarizeDiff(diffText, projectName) {
   // 2. Build section tree from tex source in shadow repo
   const shadowDir = shadowRepoDir(projectName)
   const project = await readProject(projectName)
-  const mainFile = project?.mainFile || ''
+  const mainFile = defaultTexTarget(project)?.mainFile || ''
   const texPath = join(shadowDir, mainFile)
   let texLines = []
   try { texLines = readFileSync(texPath, 'utf8').split('\n') } catch { return null }
@@ -2080,7 +2080,8 @@ function detectXrSiblings(srcDir, mainFile, tree) {
 }
 
 export function texRenderRoots(project, srcDir, tree) {
-  const mainFile = project.mainFile || 'main.tex'
+  // The declared TeX roots in their order -- not the last build's targets.
+  const mainFile = defaultTexTarget({ ...project, targets: null })?.mainFile || 'main.tex'
   return latexDocumentRootPaths(project.documentRoots, {
     mainFile, xrSiblings: detectXrSiblings(srcDir, mainFile, tree),
   })

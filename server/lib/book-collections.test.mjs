@@ -14,7 +14,8 @@ function record(name, { mainFile = null, roots = [], archived = false, built = n
     name,
     title: name,
     mainFile,
-    documentRoots: roots.map(path => ({ path, format: 'qmd' })),
+    // A record declares its main file as a root, as every active record does.
+    documentRoots: (roots.length ? roots : mainFile ? [mainFile] : []).map(path => ({ path, format: 'qmd' })),
     ...(archived && { archived: true }),
     ...(built && { lastBuild: built, lastBuildSuccess: built }),
     createdAt: created,

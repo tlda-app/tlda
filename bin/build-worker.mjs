@@ -226,7 +226,7 @@ export function declaredRootOf(project) {
   const clean = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
   const stored = Array.isArray(project?.documentRoots) ? project.documentRoots : []
   const paths = stored.map(entry => (typeof entry === 'string' ? entry : entry?.path)).filter(Boolean)
-  const roots = paths.length > 0 ? [...new Set(paths.map(clean))] : project?.mainFile ? [clean(project.mainFile)] : []
+  const roots = [...new Set(paths.map(clean))]
   return buildFormatOf(project) === 'qmd' ? quartoDocumentRootPaths(roots, project) : roots
 }
 

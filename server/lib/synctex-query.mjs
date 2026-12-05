@@ -6,6 +6,7 @@
  * Uses bounding boxes (h/v records) for accurate containment queries.
  */
 
+import { defaultTexTarget } from '../../shared/document-roots.mjs'
 import { createReadStream, statSync, openSync, closeSync, fstatSync } from 'fs'
 import { access, readFile, readdir, realpath } from 'fs/promises'
 import { createGunzip } from 'zlib'
@@ -83,7 +84,7 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
   // A named target's synctex sits next to ITS main file, not the primary's.
   // The build's per-target record carries the real path; an absent texBase
   // or one with no build target keeps the primary-dir behavior exactly.
-  let mainFileForDir = proj?.mainFile
+  let mainFileForDir = defaultTexTarget(proj)?.mainFile
   if (texBase && Array.isArray(proj?.targets)) {
     const target = proj.targets.find(t => t?.texBase === texBase && t?.mainFile)
     if (target) mainFileForDir = target.mainFile
@@ -482,7 +483,7 @@ function collectPointHits(pageRecords, points) {
 
 async function getSourceFromWordPath(projectName, page, points, target = '') {
   const project = await readProject(projectName)
-  const texBase = target || (project?.mainFile || 'main.tex').replace(/\.tex$/i, '').split('/').pop()
+  const texBase = target || defaultTexTarget(project)?.texBase || 'main'
   const wordMap = await readWordMap(projectName, texBase)
   if (!wordMap?.lineMap?.length) return null
 
@@ -609,7 +610,7 @@ function targetFileIdForSynctex(data, file) {
  */
 export async function sourceTextSpanToPdfSpans(projectName, file, sourceLines, span, opts = {}) {
   const project = opts.texBase ? null : await readProject(projectName)
-  const texBase = opts.texBase || (project?.mainFile || 'main.tex').replace(/\.tex$/i, '').split('/').pop()
+  const texBase = opts.texBase || defaultTexTarget(project)?.texBase || 'main'
   // A caller holding a checked map (the diff route's .bbl branch, which
   // pair-validated it against the compared bytes) passes it in so emission
   // resolves against the checked generation instead of reloading — and

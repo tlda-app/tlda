@@ -65,7 +65,7 @@ export async function readLinkedBookRenderMetadata(name, sourceRevision, paths, 
   const members = new Set(bookRootsFrom(config?.parsed))
   const project = await readProject(name)
   const row = lifecycle.listRevisionLifecycles(name).find(row => row.sourceRevision === sourceRevision)
-  const declared = row?.liveRoots ?? (project.documentRoots?.length ? project.documentRoots : [project.mainFile])
+  const declared = row?.liveRoots ?? (project.documentRoots || [])
   const roots = new Set(declared.map(entry => typeof entry === 'string' ? entry : entry?.path))
   const meta = await (await lifecycle.gitRepository()).readCommitMeta(sourceRevision)
   const buildTree = parseBuildTreeTrailer(meta?.message)

@@ -68,9 +68,9 @@ test('real collection reads reuse scans and invalidate navigation inputs', async
     assert.deepEqual(bookNeighboursForMember('a', changed.result.collections), { prev: null, next: null })
     await updateProject('b', { archived: false })
     assert.equal(bookNeighboursForMember('a', (await measure()).result.collections).next, 'b')
-    await updateProject('b', { mainFile: 'chapters/other.qmd', documentRoots: [] })
+    await updateProject('b', { documentRoots: [{ path: 'chapters/other.qmd', format: 'qmd' }] })
     assert.equal(bookNeighboursForMember('a', (await measure()).result.collections).next, null)
-    await updateProject('b', { mainFile: 'chapters/b.qmd' })
+    await updateProject('b', { documentRoots: [{ path: 'chapters/b.qmd', format: 'qmd' }] })
     await measure()
 
     writeFileSync(registry, JSON.stringify({ bindings: { a: { project: 'a' } } }))

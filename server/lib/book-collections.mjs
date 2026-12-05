@@ -54,7 +54,6 @@ export function bookTitleFrom(parsed) {
 }
 
 function rootBound(record, item) {
-  if (record?.mainFile === item) return true
   const roots = Array.isArray(record?.documentRoots) ? record.documentRoots : []
   return roots.some(entry => (typeof entry === 'string' ? entry : entry?.path) === item)
 }
@@ -180,8 +179,7 @@ async function boundIndexManifest(owner, items, records, boundProjects) {
 
 function rootsOf(record) {
   const declared = (record?.documentRoots || []).map(root => root?.path).filter(Boolean)
-  const roots = declared.length ? declared : [record?.mainFile].filter(Boolean)
-  return roots.map(root => String(root).replace(/^\.\//, ''))
+  return declared.map(root => String(root).replace(/^\.\//, ''))
 }
 
 async function deriveOne(name, records, boundProjects, primary = configuredPrimaryBook()) {
@@ -367,7 +365,7 @@ export function bookNeighboursForMember(name, collections) {
  */
 export function mayBeLinkedBookMember(name, record) {
   const roots = Array.isArray(record?.documentRoots) ? record.documentRoots : []
-  return [record?.mainFile, ...roots.map(entry => (typeof entry === 'string' ? entry : entry?.path))]
+  return roots.map(entry => (typeof entry === 'string' ? entry : entry?.path))
     .some(root => typeof root === 'string' && root && bookItemProjectName(root) === name)
 }
 

@@ -32,7 +32,7 @@ function setup(t, scopes = {}, options = {}) {
       if (url.endsWith('/untracked.qmd')) throw Object.assign(new Error('File not found'), { status: 404 })
       return new Response(options.source ?? source, { headers: { 'X-TLDA-Source-Revision': 'exact-response-revision' } })
     }
-    return { mainFile: 'chapter.qmd', sourceRevision: 'earlier-info-revision', buildStatus: 'success', pageInfo: [
+    return { mainFile: 'chapter.qmd', documentRoots: [{ path: 'chapter.qmd', format: 'qmd' }], sourceRevision: 'earlier-info-revision', buildStatus: 'success', pageInfo: [
       { file: 'chapter.html', source: { file: 'chapter.qmd' }, build: { sourceRevision: 'rendered-revision', buildId: 'build-1' } },
       { file: 'chapter.solutions.html', variant: 'solutions' },
     ] }
@@ -116,7 +116,7 @@ test('indirect source filenames cannot cross the project boundary', async t => {
     const calls = []
     const f = setup(t, { documentRead: true }, { serverFetch: async url => {
       calls.push(url)
-      return { mainFile: file }
+      return { documentRoots: [{ path: file, format: 'qmd' }] }
     } })
     await assert.rejects(f.service.tool(await f.binding(), 'ref', { project, version: 'b'.repeat(40) }), /project-relative/)
     assert.deepEqual(calls, [`/api/projects/${project}`])
@@ -215,7 +215,7 @@ test('document search preserves reader failures through toolResult and authentic
         return new Response(fixture.source, { headers: { 'X-TLDA-Source-Revision': 'a'.repeat(40) } })
       }
       if (url.endsWith('/source-files')) return { sourceRevision: 'a'.repeat(40), files: ['chapter.qmd'] }
-      return { mainFile: 'chapter.qmd' }
+      return { mainFile: 'chapter.qmd', documentRoots: [{ path: 'chapter.qmd', format: 'qmd' }] }
     } })
     const args = { project, query: 'source', ...fixture.selector }
     const direct = await f.service.toolResult(await f.binding(), 'document_search', args)

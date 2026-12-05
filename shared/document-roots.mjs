@@ -75,6 +75,31 @@ export function rootsOutsideBuild(project) {
     .filter(root => !built.has(root.format))
 }
 
+/**
+ * The first declared root, or the first of `format` -- where a project's
+ * landing page and its shared middle scope (a Markdown project's macros) come
+ * from, now that a project has no main file. Null when there is none.
+ */
+export function firstDeclaredRoot(project, format = null) {
+  const roots = normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null })
+  return (format ? roots.find(root => root.format === format) : roots[0])?.path ?? null
+}
+
+/**
+ * The TeX target a request means when it names none: the first target the
+ * last build recorded, else the first declared TeX root. `{ texBase, mainFile }`
+ * (`mainFile` here is the target's own root, as in `project.targets`), or null
+ * for a project with no TeX root. Never the project record's own main file --
+ * a project has no main document.
+ */
+export function defaultTexTarget(project) {
+  const target = (Array.isArray(project?.targets) ? project.targets : []).find(t => t?.texBase && t?.mainFile)
+  if (target) return { texBase: target.texBase, mainFile: target.mainFile }
+  const root = normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null })
+    .find(candidate => candidate.format === 'svg' && /\.tex$/i.test(candidate.path))
+  return root ? { texBase: path.basename(root.path, path.extname(root.path)), mainFile: root.path } : null
+}
+
 export function latexDocumentRootPaths(documentRoots, { mainFile = null, xrSiblings = [] } = {}) {
   const declared = normalizeDocumentRoots(documentRoots, { mainFile })
     .filter(root => root.format === 'svg' && /\.tex$/i.test(root.path))

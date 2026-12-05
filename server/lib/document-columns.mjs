@@ -8,7 +8,7 @@ import { readProjectPartsManifestAsync } from './project-parts-scanner.mjs'
 import { scanMarkdownDependencyClosureAsync } from '../../shared/markdown-deps.mjs'
 import { titleFromMarkdown } from '../../shared/markdown-title.mjs'
 import { readSourceScanText } from './source-scan-text.mjs'
-import { buildFormatOf, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+import { firstDeclaredRoot, buildFormatOf, defaultTexTarget, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { isSourcePart } from '../../shared/project-parts.mjs'
 import { sourcePartOutputFile } from './source-parts-index.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
@@ -196,7 +196,7 @@ export async function listDocumentColumns(name, { project = null, srcDir = getSo
 export async function listMarkdownProjectDocuments(name, { project = null, srcDir = getSourceDir(name) } = {}) {
   project ||= await readProject(name)
   if (!project || project.format !== 'markdown') return []
-  const configuredFile = String(project.mainFile || 'index.md').replace(/\\/g, '/').replace(/^\.?\//, '')
+  const configuredFile = String(firstDeclaredRoot(project, 'markdown') || 'index.md').replace(/\\/g, '/').replace(/^\.?\//, '')
   const closure = await scanMarkdownDependencyClosureAsync(configuredFile, srcDir)
   const documents = []
   for (const sourceFile of closure.markdown) {
@@ -311,10 +311,11 @@ export async function listProjectPartColumns(name, { srcDir: _srcDir = getSource
 // the title "Paper ⇄ Lean": one set.
 async function addPaperLeanColumn(columns, name) {
   const project = await readProject(name)
-  if (!project?.mainFile || !/\.tex$/i.test(project.mainFile)) return
+  const paper = defaultTexTarget(project)?.mainFile
+  if (!paper) return
   const outDir = getOutputDir(name)
   let sections = []
-  try { sections = JSON.parse(await readFile(join(outDir, paperLeanIndexFile(project.mainFile)), 'utf8')) } catch { return }
+  try { sections = JSON.parse(await readFile(join(outDir, paperLeanIndexFile(paper)), 'utf8')) } catch { return }
   for (const { file, target, page, height } of Array.isArray(sections) ? sections : []) {
     if (typeof file !== 'string' || file.split('/').includes('..')) continue
     const before = columns.length
@@ -346,7 +347,7 @@ export function pageInfoFromDocumentColumns(_name, columns) {
 
 async function listMarkdownDocumentColumns(name, { project, srcDir }) {
   const columns = []
-  const configuredFile = String(project.mainFile || 'index.md').replace(/\\/g, '/').replace(/^\.?\//, '')
+  const configuredFile = String(firstDeclaredRoot(project, 'markdown') || 'index.md').replace(/\\/g, '/').replace(/^\.?\//, '')
   await addMarkdownColumn(columns, {
     sourceFile: configuredFile,
     outputFile: markdownColumnFileForSource(configuredFile, { defaultColumn: true }),

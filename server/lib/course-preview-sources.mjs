@@ -24,7 +24,7 @@ export async function readAcceptedCourseSources({
   const previewRoots = []
   for (const record of projects) {
     if (previewCourse && record.name !== previewCourse && record.name !== course && record.pickerParent !== course) continue
-    const roots = new Set([record.mainFile, ...(record.documentRoots || []).map(entry => typeof entry === 'string' ? entry : entry?.path)])
+    const roots = new Set((record.documentRoots || []).map(entry => typeof entry === 'string' ? entry : entry?.path))
     let observedRevision
     for (const root of roots) {
       if (typeof root !== 'string' || !/\.qmd$/i.test(root)) continue

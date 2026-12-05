@@ -27,6 +27,7 @@
  * them. A version is rendered as a build of that revision would have rendered
  * it, with today's library.
  */
+import { defaultTexTarget, firstDeclaredRoot } from '../../shared/document-roots.mjs'
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -99,7 +100,8 @@ export async function liveMarkdownColumnForPage(name, project, page, srcDir = so
  * includes define.
  */
 function projectMacros(name, project, sourceFile) {
-  const mainFile = project.mainFile || ''
+  // The project's shared scope: its TeX paper's macros, else its first note's.
+  const mainFile = defaultTexTarget(project)?.mainFile || firstDeclaredRoot(project, 'markdown') || ''
   if (/\.tex$/i.test(mainFile)) {
     const macrosPath = join(outputDir(name), `${basename(mainFile, '.tex')}-macros.json`)
     if (!existsSync(macrosPath)) return {}
@@ -189,7 +191,7 @@ async function render(name, hash7, root, log, resolveAgentNames, resolvedColumn,
     projectName: name,
     sourceFile: column?.sourceFile || root,
     sourceRoot: column?.sourceRoot || srcDir,
-    mainFile: project.mainFile || 'index.md',
+    mainFile: firstDeclaredRoot(project, 'markdown') || 'index.md',
     macros: projectMacros(name, project, column?.sourceFile || root),
   })
 

@@ -9,6 +9,7 @@
  * uses loadHtmlDocument and html-page shapes, same as for Quarto HTML.
  */
 
+import { firstDeclaredRoot } from '../../shared/document-roots.mjs'
 import MarkdownIt from 'markdown-it'
 import markdownItAnchor from 'markdown-it-anchor'
 import markdownItFootnote from 'markdown-it-footnote'
@@ -957,7 +958,7 @@ export async function buildMarkdownDocument(name, addLog = console.log, { view =
 
   // Find the main markdown file
   const project = await readProject(name)
-  const mainFile = project.mainFile || 'index.md'
+  const mainFile = firstDeclaredRoot(project, 'markdown') || 'index.md'
   const srcFile = join(srcDir, mainFile)
 
   addLog(`[markdown] Reading ${srcFile}`)

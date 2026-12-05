@@ -1,3 +1,4 @@
+import { defaultTexTarget } from '../../shared/document-roots.mjs'
 import { execFile as execFileCb, spawn } from 'child_process'
 import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
@@ -103,7 +104,7 @@ export async function readShadowChangelog(name, { limit = 200, signal } = {}) {
   const targets = projectTargets(project)
   const lookupPaths = targets
     ? targets.map(t => join(outputDir(name), `${t.texBase}-lookup.json`))
-    : [join(outputDir(name), `${(project.mainFile || 'main.tex').replace(/\.tex$/, '').split('/').pop()}-lookup.json`)]
+    : [join(outputDir(name), `${defaultTexTarget(project)?.texBase || 'main'}-lookup.json`)]
   const filePages = new Map()
   let totalPages = project.pages || 0
 
@@ -112,7 +113,7 @@ export async function readShadowChangelog(name, { limit = 200, signal } = {}) {
     try {
       const lookup = JSON.parse(readFileSync(lookupPath, 'utf8'))
       const lines = lookup.lines || {}
-      const mainFile = lookup.meta?.texFile || project.mainFile || 'main.tex'
+      const mainFile = lookup.meta?.texFile || defaultTexTarget(project)?.mainFile || 'main.tex'
       const offset = targets && targets.length > 1 ? pageOffsetFor(targets, targetIndex) : 0
       const localPages = new Map()
 

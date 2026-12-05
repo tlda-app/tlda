@@ -7,12 +7,12 @@ const INDEX = '<html><body><main><h2>Schedule</h2><table><tr><td>T Nov 3</td>'
   + '<td><a href="decks/nsw-identification-nov03.html">slides</a></td></tr>'
   + '<tr><td>Th Nov 5</td><td>Why Randomization Works</td></tr></table></main></body></html>'
 const PROJECTS = [
-  { name: 'nsw-identification-nov03', mainFile: 'decks/nsw-identification-nov03.qmd', pickerParent: 'course', title: 'Identification' },
-  { name: 'nsw-precision-nov05', mainFile: 'decks/nsw-precision-nov05.qmd', pickerParent: 'course', title: 'nsw-precision-nov05' },
-  { name: 'other-course-deck', mainFile: 'decks/other.qmd', pickerParent: 'elsewhere', title: 'Other' },
-  { name: 'old-deck-copy', mainFile: 'decks/old.qmd', pickerParent: 'course', title: 'Old', archived: true },
-  { name: 'a-chapter', mainFile: 'chapters/a-chapter.qmd', pickerParent: 'course', title: 'A chapter' },
-  { name: 'unbound-deck', mainFile: 'decks/unbound.qmd', title: 'Unbound' },
+  { name: 'nsw-identification-nov03', documentRoots: [{ path: 'decks/nsw-identification-nov03.qmd', format: 'qmd' }], pickerParent: 'course', title: 'Identification' },
+  { name: 'nsw-precision-nov05', documentRoots: [{ path: 'decks/nsw-precision-nov05.qmd', format: 'qmd' }], pickerParent: 'course', title: 'nsw-precision-nov05' },
+  { name: 'other-course-deck', documentRoots: [{ path: 'decks/other.qmd', format: 'qmd' }], pickerParent: 'elsewhere', title: 'Other' },
+  { name: 'old-deck-copy', documentRoots: [{ path: 'decks/old.qmd', format: 'qmd' }], pickerParent: 'course', title: 'Old', archived: true },
+  { name: 'a-chapter', documentRoots: [{ path: 'chapters/a-chapter.qmd', format: 'qmd' }], pickerParent: 'course', title: 'A chapter' },
+  { name: 'unbound-deck', documentRoots: [{ path: 'decks/unbound.qmd', format: 'qmd' }], title: 'Unbound' },
 ]
 const titleOf = deck => deck.name === 'nsw-precision-nov05' ? 'Why Randomization Works, Part I' : deck.title
 

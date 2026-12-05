@@ -6,6 +6,7 @@
  * diffs, checkout/revert, and staleness checks.
  */
 
+import { defaultTexTarget } from '../../shared/document-roots.mjs'
 import { Router } from 'express'
 import { join, basename, dirname } from 'path'
 import { access, cp, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'fs/promises'
@@ -700,7 +701,7 @@ router.get('/shadow/:hash7/lookup', requireRead, async (req, res) => {
   if (!project) return res.status(404).json({ error: 'Project not found' })
 
   // Use the ensure system: chains lookup → synctex → DVI → source.
-  const texBase = (project.mainFile || 'main.tex').replace(/\.tex$/, '').split('/').pop()
+  const texBase = defaultTexTarget(project)?.texBase || 'main'
   const ctx = historicalCtx(name, hash7, texBase)
   ensure(ctx, `${texBase}-lookup.json`)
     .then(async lookupPath => {
@@ -1280,7 +1281,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // build's per-target record is the block layout. Projects without one
   // keep global == local exactly as today.
   const liveTargets = Array.isArray(project.targets) ? project.targets.filter(t => t?.texBase) : []
-  let texBase = (project?.mainFile || 'main.tex').replace(/\.tex$/, '').split('/').pop()
+  let texBase = defaultTexTarget(project)?.texBase || 'main'
   let local = page
   let currentOffset = 0
   if (liveTargets.length > 0) {
@@ -1431,8 +1432,8 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // The resolved target's own main scopes source resolution; the primary's
   // main is only correct when the target IS the primary.
   const targetMain = liveTargets.length > 0
-    ? (liveTargets.find(t => t.texBase === texBase)?.mainFile || project.mainFile)
-    : (project.mainFile || 'main.tex')
+    ? (liveTargets.find(t => t.texBase === texBase)?.mainFile || defaultTexTarget(project)?.mainFile)
+    : (defaultTexTarget(project)?.mainFile || 'main.tex')
   const strictTex = comparisonMap && Object.hasOwn(req.body, 'currentOccurrence')
   const tempRoot = strictTex ? await realpath(tmpdir()).catch(() => null) : null
   const historicalLocation = {
@@ -1875,7 +1876,7 @@ router.post('/ribbon-stale', requireRead, async (req, res) => {
     return res.json({ results: segments.map(() => ({ stale: false, reason: 'no-shadow-repo' })) })
   }
 
-  const mainFile = project.mainFile || 'main.tex'
+  const mainFile = defaultTexTarget(project)?.mainFile || 'main.tex'
   const relFileFor = (f) => (f && f !== '') ? f : mainFile
 
   // One git diff per distinct (commit, file) pair; test every segment in the pair.
@@ -1951,7 +1952,7 @@ router.post('/invalidation/dry-run', requireRead, async (req, res) => {
   }
   // The main file is addressable both ways: omitted, or named explicitly the way
   // a source-edit event names it. statementAnchor.file is null for the main file.
-  const anchorFile = !file || file === project.mainFile ? null : file
+  const anchorFile = !file || file === defaultTexTarget(project)?.mainFile ? null : file
 
   const proofInfo = loadProofInfo(outputDir(name))
   if (!proofInfo) return res.json({ directlyStale: [], cascadeStale: [], reason: 'no-proof-info' })

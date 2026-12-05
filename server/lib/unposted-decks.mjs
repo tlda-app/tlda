@@ -8,13 +8,19 @@
 
 const escape = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
+// A course deck project declares a root `decks/<name>.qmd`.
+const deckRoot = project => (Array.isArray(project?.documentRoots) ? project.documentRoots : [])
+  .map(root => typeof root === 'string' ? root : root?.path)
+  .find(path => typeof path === 'string' && /^decks\/[^/]+\.qmd$/.test(path)) || null
+
 /** Deck projects in the bound `course` checkout whose page the index html does not link. */
 export function unpostedDecks(html, projects, course) {
   const linked = new Set([...String(html).matchAll(/decks\/([A-Za-z0-9._-]+)\.html/g)].map(match => match[1]))
   return projects
-    .filter(project => !project.archived && project.pickerParent === course
-      && /^decks\/[^/]+\.qmd$/.test(project.mainFile || '')
-      && !linked.has(project.mainFile.slice('decks/'.length, -'.qmd'.length)))
+    .map(project => ({ project, deck: deckRoot(project) }))
+    .filter(({ project, deck }) => !project.archived && project.pickerParent === course
+      && deck && !linked.has(deck.slice('decks/'.length, -'.qmd'.length)))
+    .map(({ project }) => project)
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 

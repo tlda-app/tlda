@@ -9,7 +9,7 @@
 import { existsSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { outputDir, sourceDir } from './project-store.mjs'
-import { buildFormatOf } from '../../shared/document-roots.mjs'
+import { buildFormatOf, firstDeclaredRoot } from '../../shared/document-roots.mjs'
 
 /**
  * The project's declared main file, when the source tree does not contain it.
@@ -27,7 +27,9 @@ import { buildFormatOf } from '../../shared/document-roots.mjs'
  * @returns {string|null} the declared path, project-relative, or null
  */
 export function missingDeclaredMainFile(project, name) {
-  const declared = String(project?.mainFile || '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  // The first declared root of the format that owns the build: the document
+  // it builds first. A project has no main file.
+  const declared = String(firstDeclaredRoot(project, buildFormatOf(project)) || '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
   if (!declared) return null
   return existsSync(join(sourceDir(name), declared)) ? null : declared
 }
@@ -35,7 +37,7 @@ export function missingDeclaredMainFile(project, name) {
 /** The message a build refuses with. It names the file, because that is the fix. */
 export function missingMainFileMessage(name, declared) {
   return `${declared} does not exist in the source of project "${name}". ` +
-    `project.json declares it as mainFile, so the build stops here rather than ` +
+    `It is the first document root the project declares in the format it builds, so the build stops here rather than ` +
     `rendering whatever else is lying around and calling it this project.`
 }
 
@@ -101,7 +103,7 @@ export function shouldBuildOnPush(project, name, { changedFiles = [], anyChanged
       const { files: relevantList } = JSON.parse(readFileSync(relevantPath, 'utf8'))
       const relevantSet = new Set(relevantList || [])
       // A newly declared TeX root cannot appear in the previous compiler run.
-      const roots = project.documentRoots || [project.mainFile]
+      const roots = project.documentRoots || []
       for (const root of roots) {
         const file = typeof root === 'string' ? root : root?.path
         if (file && /\.tex$/i.test(file)) relevantSet.add(file)

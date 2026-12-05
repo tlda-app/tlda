@@ -225,7 +225,7 @@ import { buildAsQueued, setBuildSubmissionReader } from './project-revision-stat
 import { planLifecycleReconciliation, summarizeReconciliation } from './lifecycle-reconciliation.mjs'
 import { reportBuildFailure } from './build-runner.mjs'
 import { emitBuildComplete } from './webhooks.mjs'
-import { buildFormatOf } from '../../shared/document-roots.mjs'
+import { buildFormatOf, defaultTexTarget } from '../../shared/document-roots.mjs'
 
 async function patchShape(docName, shapeId, propsPatch) {
   try {
@@ -606,10 +606,7 @@ function latexTargetRenderMaps(project) {
   if (!project || buildFormatOf(project) !== 'svg') return []
   const targets = Array.isArray(project.targets) && project.targets.length > 0
     ? project.targets
-    : [{
-        texBase: basename(project.mainFile || 'main.tex', '.tex'),
-        mainFile: project.mainFile || 'main.tex',
-      }]
+    : [defaultTexTarget(project) || { texBase: 'main', mainFile: 'main.tex' }]
   const out = []
   for (const t of targets) {
     const mainFile = t?.mainFile

@@ -26,14 +26,13 @@ export function privateClassroomDocs({ store, projectsDir, readProject, allowRea
       const pages = JSON.parse(await fs.readFile(path.join(outputRoot, 'page-info.json'), 'utf8'))
       if (!Array.isArray(pages)) return refuse()
       const project = handouts.length ? await readProject(name) : null
-      const mainFile = project?.mainFile
       const roots = project?.documentRoots
-      // Setup records one HTML main and the same sole root. A portable QMD
-      // template is a different artifact, not an alias for this rendered root.
-      const handoutMain = handouts.length === 1 && typeof mainFile === 'string'
-        && mainFile === path.posix.normalize(mainFile) && !mainFile.startsWith('/') && !mainFile.startsWith('../') && !mainFile.includes('\\')
-        && Array.isArray(roots) && roots.length === 1 && (typeof roots[0] === 'string' ? roots[0] : roots[0]?.path) === mainFile
-        ? mainFile : null
+      // Setup records one HTML handout as the project's sole root. A portable
+      // QMD template is a different artifact, not an alias for this rendered root.
+      const sole = Array.isArray(roots) && roots.length === 1 ? (typeof roots[0] === 'string' ? roots[0] : roots[0]?.path) : null
+      const handoutMain = handouts.length === 1 && typeof sole === 'string'
+        && sole === path.posix.normalize(sole) && !sole.startsWith('/') && !sole.startsWith('../') && !sole.includes('\\')
+        ? sole : null
       const privatePages = pages.flatMap(page => {
         if (!RENDERED_PAGE.test(page?.file || '')) return []
         if (submission) return [{ page, assignments: [], readerPages: [page.file] }]
