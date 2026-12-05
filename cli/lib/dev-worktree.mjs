@@ -131,7 +131,10 @@ export const SANDBOX_OPERATOR = 'sandbox-operator'
 const SANDBOX_DAEMON_CONFIG_KEYS = Object.freeze(['models', 'jsonlTranscriptRoots'])
 
 // The sandbox daemon's whole config: locked to the sandbox server `base`, plus
-// whatever --sandbox-daemon-config added.
+// whatever --sandbox-daemon-config added. Its one transcript root is an empty
+// folder of its own: the machine-wide default would have a fresh sandbox catch
+// up every transcript on the machine from the start, gigabytes of ingester
+// memory for a sandbox that mints nothing. A config that names roots wins.
 export function sandboxDaemonConfigFor(branch, base, overrides = {}) {
   return {
     machineId: `dev-${sanitize(branch)}`,
@@ -144,6 +147,7 @@ export function sandboxDaemonConfigFor(branch, base, overrides = {}) {
     profiles: { ops: { read: { allow: ['machine'], deny: [] }, write: { allow: ['machine'], deny: [] } } },
     grants: { localhost: 'ops', [`fleet:${SANDBOX_OPERATOR}`]: 'ops' },
     models: {},
+    jsonlTranscriptRoots: [sandboxTranscriptRoot(branch)],
     default: 'ops',
     ...overrides,
   }
@@ -187,8 +191,9 @@ Notes:
   --sandbox-daemon-config FILE adds sandbox-only daemon settings before its daemon
   starts: a YAML mapping of ${SANDBOX_DAEMON_CONFIG_KEYS.join(', ')}. A sandbox's viewer URL
   opens as ${SANDBOX_OPERATOR}, the one identity its daemon lets start agents. The generated
-  sandbox config mints nothing (models: {}) and reads every transcript root this
-  machine has; this is how a sandbox gets models to mint and its own roots.
+  sandbox config mints nothing (models: {}) and reads no transcripts (its one
+  transcript root is an empty folder in the sandbox's state dir); this is how a
+  sandbox gets models to mint and transcript roots to read.
   --gated generates the preview's own read and RW tokens; a gated sandbox's
   daemon, and the agents it starts, use its RW token. --require-fleet-auth (with
   --gated and --sandbox) adds requireFleetAuthentication, as a public deployment
@@ -250,6 +255,7 @@ function daemonLogFile(branch) { return join(stateDir(branch), 'daemon.log') }
 // can't evict the real daemon: eviction is server-side and this one only ever
 // connects to the sandbox server.)
 function daemonConfigDir(branch) { return join(stateDir(branch), 'daemon-cfg') }
+function sandboxTranscriptRoot(branch) { return join(stateDir(branch), 'transcripts') }
 function brokerDir(branch) { return join(stateDir(branch), 'broker') }
 function manifestFile(branch) { return join(stateDir(branch), 'manifest.json') }
 function previewLeaseId(branch) { return `preview-server:${sanitize(branch)}` }
@@ -1085,6 +1091,7 @@ export async function cmdServeWorktree(args) {
     // machine_id = no eviction). TLDA_ENV selects the sandbox environment.
     const dcfg = daemonConfigDir(branch)
     mkdirSync(dcfg, { recursive: true })
+    mkdirSync(sandboxTranscriptRoot(branch), { recursive: true })
     writeFileReplacing(join(dcfg, 'server.yaml'), '', 0o644)
     writeFileReplacing(join(dcfg, 'daemon.yaml'), YAML.stringify(sandboxDaemonConfigFor(branch, base, sandboxDaemonConfig)), 0o644)
     // A gated sandbox's daemon, and the agents it starts (they resolve their

@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import YAML from 'yaml'
 import { SANDBOX_OPERATOR, readSandboxDaemonConfig, sandboxDaemonConfigFor } from '../cli/lib/dev-worktree.mjs'
 import { applyDaemonGrants, createPermissionLedger } from '../agent-launch/permission-ledger.mjs'
@@ -14,11 +14,14 @@ const dir = mkdtempSync(join(tmpdir(), 'sandbox-daemon-config-'))
 test.after(() => rmSync(dir, { recursive: true, force: true }))
 const file = (name, text) => { const path = join(dir, name); writeFileSync(path, text); return path }
 
-test('the generated sandbox config is locked to the sandbox server and mints nothing', () => {
+test('the generated sandbox config is locked to the sandbox server, mints nothing and reads no transcripts', () => {
   const config = sandboxDaemonConfigFor('feature/x', 'https://host:5190')
   validateDaemonConfigTopLevel(config)
   assert.deepEqual(config.models, {})
-  assert.equal(config.jsonlTranscriptRoots, undefined)
+  // Without roots of its own the daemon reads every transcript on the machine.
+  assert.equal(config.jsonlTranscriptRoots?.length, 1, 'one transcript root')
+  assert.ok(isAbsolute(config.jsonlTranscriptRoots[0]))
+  assert.equal(basename(dirname(config.jsonlTranscriptRoots[0])), 'feature-x', "the root is in the sandbox's own state dir")
   const env = config.environments.values[config.environments.default]
   assert.equal(env.database, 'https://host:5190')
   assert.equal(env.store, 'https://host:5190')
