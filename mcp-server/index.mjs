@@ -3,6 +3,7 @@
  * Unified MCP Server — tlda project tools + fleet agent tools.
  */
 
+import { installProcessSafety } from './lib/process-safety.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { readSourceLookup } from '../shared/source-lookup.mjs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -3633,67 +3634,4 @@ console.error('Unified MCP server started (tlda + fleet)');
 initFleet(server);
 
 // ---- Process safety (from fleet MCP) ----
-let processExitReason = 'process-exit';
-
-process.on('unhandledRejection', (reason) => {
-  process.stderr.write(`[mcp] unhandled rejection (suppressed): ${reason?.message || reason}\n`);
-});
-
-process.on('uncaughtException', (err) => {
-  const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: uncaught exception: ${err?.message || err}\n${err?.stack || ''}\n`;
-  process.stderr.write(msg);
-  try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
-});
-
-process.stdin.on('end', () => {
-  processExitReason = 'stdin-end';
-  const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: stdin end — parent closed pipe, exiting\n`;
-  process.stderr.write(msg);
-  try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
-  process.exit(0);
-});
-process.stdin.on('close', () => {
-  processExitReason = 'stdin-close';
-  const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: stdin close — exiting\n`;
-  process.stderr.write(msg);
-  try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
-  process.exit(0);
-});
-
-const _parentPid = process.ppid;
-setInterval(() => {
-  try {
-    process.kill(_parentPid, 0);
-  } catch {
-    processExitReason = 'parent-exited';
-    const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: parent ${_parentPid} dead, exiting as orphan\n`;
-    process.stderr.write(msg);
-    try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
-    process.exit(0);
-  }
-}, 30000);
-
-for (const sig of ['SIGTERM', 'SIGHUP']) {
-  process.on(sig, () => {
-    processExitReason = sig;
-    const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: received ${sig}, exiting\n`;
-    process.stderr.write(msg);
-    try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
-    process.exit(0);
-  });
-}
-
-process.on('SIGINT', () => {
-  process.stderr.write(`[${new Date().toISOString()}] mcp PID ${process.pid}: received SIGINT, ignoring\n`);
-});
-
-process.on('exit', (code) => {
-  recordMcpExit(code, processExitReason);
-  const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: process.exit(${code}) — catch-all\n`;
-  try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
-});
-process.on('beforeExit', (code) => {
-  const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: beforeExit(${code}) — event loop drained\n`;
-  process.stderr.write(msg);
-  try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
-});
+installProcessSafety({ recordExit: recordMcpExit });
