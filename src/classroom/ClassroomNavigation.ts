@@ -1,4 +1,9 @@
 import { createContext } from 'react'
+import type { Editor } from 'tldraw'
+
+export function classroomReaderKey(documentKey: string, file: string) {
+  return `classroom-reader:${documentKey}/${file}`
+}
 
 export const ClassroomNavigation = createContext<{
   anchor?: string
@@ -8,5 +13,7 @@ export const ClassroomNavigation = createContext<{
   // The one page shape whose reading position is the page's address. A page
   // drawn beside it (a student's hand-in beside the solution) never writes it.
   addressShape?: string
+  chapterKey?: string
+  initializeChapterCamera?: (editor: Editor, left: number, width: number, top: number) => void
   open: (source: string, path: string, anchor: string | null, title: string | null) => void
 } | null>(null)

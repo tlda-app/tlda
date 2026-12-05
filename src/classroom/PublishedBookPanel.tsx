@@ -19,7 +19,7 @@ export default function PublishedBookPanel({ page, shapeId, onOpen }: {
       pages: [{ shapeId, file: page.file, width, height, bounds: { x: 16, y: 16, width, height } }] }
   }, [page, shapeId])
   return <ProjectContext.Provider value={project}><WorkshopEffectsContext.Provider value={false}>
-    <DocumentPanel documentTab={query => publication.loading ? <div role="status">Loading book contents…</div>
+    <DocumentPanel resetOnClose documentTab={query => publication.loading ? <div role="status">Loading book contents…</div>
       : !publication.pages ? <div role="alert">{publication.error || 'The publication has no page list.'}
         <button type="button" onClick={publication.retry}>Retry</button></div>
       : <TocTab query={query} pageFilesOverride={files} onOpenPublishedPage={onOpen} />} />

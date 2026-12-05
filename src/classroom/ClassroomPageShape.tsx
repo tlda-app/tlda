@@ -30,6 +30,13 @@ export class ClassroomPageShapeUtil extends BaseBoxShapeUtil<any> {
   indicator(shape: ClassroomPageShape) { return <rect width={shape.props.w} height={shape.props.h} /> }
 }
 
+function chapterColumn(frame: HTMLIFrameElement, shape: ClassroomPageShape) {
+  const box = frame.contentDocument?.querySelector('main, article')?.getBoundingClientRect()
+  if (!box?.width || !frame.offsetWidth) return { left: shape.x, width: shape.props.w }
+  const scale = shape.props.w / frame.offsetWidth
+  return { left: shape.x + box.left * scale, width: box.width * scale }
+}
+
 function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
   const editor = useEditor()
   const navigation = useContext(ClassroomNavigation)
@@ -76,8 +83,11 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
   useEffect(() => {
     if (readingAt === null || pendingAnchor.current !== null || isDeckNavActive(shape.id) || location.hash.startsWith('#/')) return
     const hash = readingAt ? `#${encodeURIComponent(readingAt)}` : ''
-    if (location.hash !== hash) history.replaceState(history.state, '', `${location.pathname}${location.search}${hash}`)
-  }, [readingAt, shape.id])
+    const chapter = navigation?.chapterKey
+    if (location.hash !== hash || (chapter && history.state?.tldaReaderRoom !== chapter)) {
+      history.replaceState(chapter ? { ...history.state, tldaReaderRoom: chapter } : history.state, '', `${location.pathname}${location.search}${hash}`)
+    }
+  }, [readingAt, shape.id, navigation?.chapterKey])
   // The reader's saved canvas loads after the page is created, so a deck's
   // declared size is restored here, on the shape as it was loaded, until
   // ClassroomDeck sizes the shape to its full slide strip.
@@ -98,7 +108,8 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
         const current = editor.getShape(shape.id) as unknown as ClassroomPageShape | undefined
         if (!current || !Number.isFinite(y)) return false
         const scale = element.offsetWidth ? current.props.w / element.offsetWidth : 1
-        editor.centerOnPoint({ x: current.x + current.props.w / 2, y: current.y + y * scale + editor.getViewportPageBounds().h * 0.35 }, { animation: { duration: 200 } })
+        const column = navigation?.initializeChapterCamera ? chapterColumn(element, current) : { left: current.x, width: current.props.w }
+        editor.centerOnPoint({ x: column.left + column.width / 2, y: current.y + y * scale + editor.getViewportPageBounds().h * 0.35 }, { animation: { duration: 200 } })
         return true
       }
       if (data.type === 'tlda-headings' && data.positions) {
@@ -132,6 +143,10 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
     <HtmlPageFrame url={source.href} title="Classroom document" active={active} frameRef={frame}
       onCommit={() => { if (frame.current) {
         noteHtmlIframeLoaded(shape.id, frame.current); applyIframeDarkMode(frame.current, dark); setError('')
+        if (navigation?.initializeChapterCamera && navigation.addressShape === shape.id) {
+          const { left, width } = chapterColumn(frame.current, shape)
+          navigation.initializeChapterCamera(editor, left, width, shape.y)
+        }
         const origin = new URL(frame.current.src).origin
         if (pendingAnchor.current) frame.current.contentWindow?.postMessage({ type: 'tlda-activate-pane', anchor: pendingAnchor.current }, origin)
         frame.current.contentWindow?.postMessage({ type: 'tlda-request-figures' }, origin)

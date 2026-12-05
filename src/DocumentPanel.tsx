@@ -103,8 +103,10 @@ function PanelSearch({
   )
 }
 
-export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref, coursePost }: {
+export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref, coursePost, resetOnClose }: {
   documentTab: (query: string) => ReactNode
+  /** Reopen a published reader on the current chapter, including after a search. */
+  resetOnClose?: boolean
   projectTab?: (query: string) => ReactNode
   prefsTab?: (query: string) => ReactNode
   /** The app's index page, linked at the head of the tabs; absent, no link. */
@@ -121,6 +123,7 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref, co
   const [dragOpen, setDragOpen] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const visible = open || dragOpen
+  if (resetOnClose && !visible && query) setQuery('')
   const openRef = useRef(visible)
   openRef.current = visible
   // Exclusive open mode: button XOR hover. In button mode the hover trigger
@@ -269,7 +272,7 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab, indexHref, co
           </button>}
         </div>
         <PanelSearch query={query} setQuery={setQuery} />
-        {tab === 'document' && documentTab(query)}
+        {tab === 'document' && (visible || !resetOnClose) && documentTab(query)}
         {tab === 'project' && projectContent}
         {tab === 'prefs' && prefsTab?.(query)}
       </div>

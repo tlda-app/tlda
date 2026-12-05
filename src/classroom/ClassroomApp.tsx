@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/set-state-in-effect -- These effects reconcile the external Classroom session, requested document and media loader. Their state resets are bounded by those inputs, rather than derived from a render. Keep them with the corresponding subscriptions until those external loaders expose a subscribable state. */
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Tldraw, AssetRecordType, createShapeId, type Editor, type TLShape, type TLShapePartial } from 'tldraw'
 import { useSync } from '@tldraw/sync'
 import { unzipSync, strFromU8 } from 'fflate'
@@ -25,7 +25,7 @@ import { ClassroomRegistration } from './ClassroomRegistration'
 import { ClassroomLecture } from './ClassroomLecture'
 import { blobToDataUrl, getImageDimensions } from '../loaders/imageLoader'
 import { PAGE_GAP } from '../layoutConstants'
-import { ClassroomNavigation } from './ClassroomNavigation'
+import { ClassroomNavigation, classroomReaderKey } from './ClassroomNavigation'
 import { solutionEntry } from './solutionEntry'
 import { ClassroomDeckNavigator } from './ClassroomDeck'
 import { handedInBeside, receivedPage } from './handedInBeside'
@@ -76,7 +76,10 @@ export async function openClassroomPage(): Promise<ClassroomPage | null> {
   // A posted solution keeps its declaration, which pairs it with the reader's own hand-in.
   if (declared?.variant === 'solutions')
     return { documentKey: names[0], file: location, sourceUrl: target.href, width: 1041, anchor, variant: declared.variant, source: declared.source }
-  return { documentKey: names[0], file: location, sourceUrl: target.href, width: 1041, anchor }
+  // A copied heading link owns its destination. On reload the hash follows the
+  // reader; the chapter's persisted camera remembers the precise place.
+  const returning = window.history.state?.tldaReaderRoom === classroomReaderKey(names[0], location)
+  return { documentKey: names[0], file: location, sourceUrl: target.href, width: 1041, anchor: returning ? undefined : anchor }
 }
 
 export function ClassroomApp() {
@@ -304,7 +307,18 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
     })
     return () => { cancelled = true }
   }, [identity, page.documentKey, targetMine])
+  const freshChapterEditor = useRef<Editor | null>(null)
+  const chapter = !!page.sourceUrl && !page.fixedSize && !media && !beside
+  const readerKey = classroomReaderKey(page.documentKey, page.file)
   const navigation = useMemo(() => ({ anchor: page.anchor, addressShape: shapeId,
+    chapterKey: chapter ? readerKey : undefined,
+    initializeChapterCamera: chapter ? (reader: Editor, left: number, width: number, top: number) => {
+      if (freshChapterEditor.current !== reader) return
+      freshChapterEditor.current = null
+      const viewport = reader.getViewportScreenBounds()
+      const z = Math.min(1, Math.max(0.1, (viewport.w - 16) / width))
+      reader.setCamera({ x: (viewport.w / z - width) / 2 - left, y: 16 / z - top, z })
+    } : undefined,
     fixedSize: page.fixedSize && page.width && page.height ? { w: page.width, h: page.height } : undefined, open: (source: string, path: string, anchor: string | null, title: string | null) => {
     void (async () => {
       const target = new URL(path, source)
@@ -317,7 +331,7 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
       onPage({ documentKey: page.documentKey, file: decodeURIComponent(target.pathname.slice(base.pathname.length)),
         ...(page.sourceUrl ? { sourceUrl: `${target.origin}${target.pathname}` } : {}), title: title || undefined, anchor: anchor || undefined })
     })().catch(failure => setMediaError(failure.message))
-  } }), [page, onPage, shapeId])
+  } }), [page, onPage, shapeId, chapter, readerKey])
   const openTocPage = async (file: string, anchor?: string) => {
     if (!await saveSticky()) return
     if (file === page.file) {
@@ -400,11 +414,13 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
   }, [editor, mine, common, writeTarget])
   return <ClassroomNavigation.Provider value={navigation}><section className="classroom-reader" aria-label={page.title || 'Homework reader'}>
     <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
-      persistenceKey={`classroom-reader:${page.documentKey}/${page.file}:${owner || 'local'}`}
+      persistenceKey={`${readerKey}:${owner || 'local'}`}
       onMount={documentEditor => {
         ;(window as Window & { __tldraw_shape_utils__?: typeof CLASSROOM_SHAPE_UTILS }).__tldraw_shape_utils__ = CLASSROOM_SHAPE_UTILS
         setEditor(documentEditor)
+        freshChapterEditor.current = null
         if (!media && !documentEditor.getShape(shapeId)) {
+          if (chapter) freshChapterEditor.current = documentEditor
           documentEditor.createShape({ id: shapeId, type: 'html-page', x: 16, y: 16, isLocked: true,
             props: { w: page.width || 800, h: page.height || 1100, url: appendToken(documentUrl(page)) } } as unknown as TLShapePartial)
           const zoom = Math.max(0.1, Math.min(1, (documentEditor.getViewportScreenBounds().w - 220) / (page.width || 800)))

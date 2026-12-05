@@ -104,6 +104,8 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const [htmlToc, setHtmlToc] = useState<Array<HtmlTocEntry & { canvasPage?: number }> | null>(null)
   const [outlineVersion, setOutlineVersion] = useState(0)
   const [collapsed, setCollapsed] = useState<Set<number> | null>(null)
+  const published = !!onOpenPublishedPage
+  const [neighbors, setNeighbors] = useState({ before: 1, after: 1 })
   const [reloadCount, setReloadCount] = useState(0)
   const [tocLoaded, setTocLoaded] = useState(false)
   const compactControls = useSyncExternalStore(subscribePref, () => getPref('toc-controls-compact'))
@@ -371,8 +373,10 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
                 .map(entry => ({ ...entry, page: 1 }))
             : projectEnriched
           if (!cancelled) {
-            setHtmlToc(enriched)
-            setCollapsed(computeRealLevelFolded(enriched))
+            // Quarto's margin TOC labels its own navigation with this heading.
+            const outline = published ? enriched.filter(row => !(row.anchor === 'toc-title' && row.title === 'Table of contents')) : enriched
+            setHtmlToc(outline)
+            setCollapsed(published ? null : computeRealLevelFolded(outline))
           }
         }
       } catch (error) {
@@ -382,7 +386,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       }
     })()
     return () => { cancelled = true }
-  }, [doc?.projectName, doc?.format, doc?.targets, doc?.projectPageNumber, doc?.pages, outlineVersion, reloadCount])
+  }, [doc?.projectName, doc?.format, doc?.targets, doc?.projectPageNumber, doc?.pages, outlineVersion, reloadCount, published])
 
   const handleNav = useCallback((entry: LookupEntry) => {
     if (!doc) return
@@ -576,8 +580,19 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const [heldDocument, setHeldDocument] = useState<string | null>(null)
   const inView = documentInView(documentNames, pageUnderCentre, heldDocument)
   useEffect(() => { if (inView.held !== heldDocument) setHeldDocument(inView.held) }, [inView.held, heldDocument])
-  const pageInView = documentsOnCanvas ? inView.page : 1
-  const isOtherDocument = (i: number) => !!documentsOnCanvas && !foreignShapeId && !normalizedQuery && (items[i]?.canvasPage ?? 1) !== pageInView
+  const publishedPages = useMemo(() => published ? [...new Set(htmlToc?.map(row => row.page))] : [], [published, htmlToc])
+  const publishedPage = (pageFilesOverride?.indexOf(doc?.pages[0]?.file ?? '') ?? -1) + 1
+  const currentIndex = publishedPages.indexOf(publishedPage)
+  const windowed = currentIndex >= 0 && !normalizedQuery && !foreignShapeId
+  const first = Math.max(0, currentIndex - neighbors.before)
+  const last = Math.min(publishedPages.length - 1, currentIndex + neighbors.after)
+  const visiblePages = windowed ? new Set(publishedPages.slice(first, last + 1)) : null
+  const earlierChapters = useRef<HTMLDivElement>(null)
+  const laterChapters = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (earlierChapters.current) earlierChapters.current.scrollTop = 0 }, [first])
+  useEffect(() => { if (laterChapters.current) laterChapters.current.scrollTop = laterChapters.current.scrollHeight }, [last])
+  const pageInView = windowed ? publishedPage : documentsOnCanvas ? inView.page : 1
+  const isOtherDocument = (i: number) => (windowed || !!documentsOnCanvas) && !foreignShapeId && !normalizedQuery && (items[i]?.canvasPage ?? 1) !== pageInView
   const isDocumentTitleRow = (i: number) => i === 0 || items[i - 1]?.canvasPage !== items[i]?.canvasPage
 
   // Bipartite correspondence graph across documents in the project:
@@ -1215,9 +1230,11 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     const deckRow = deckIdx == null ? null : items[deckIdx]
     const deckEntry = deckRow ? entryForRow(deckRow) : undefined
     const deckState = deckRow && deckEntry ? rowState(markForRow(deckEntry.marks, deckRow), deckEntry.build) : null
+    const current = windowed && h.canvasPage === publishedPage && isDocumentTitleRow(i)
     return (
       <div
         key={i}
+        aria-current={current ? 'page' : undefined}
         className={`toc-item ${h.level}${h.unbuilt ? ' toc-item-unbuilt' : ''}`}
       >
         {hasChildren ? (
@@ -1249,63 +1266,72 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const activeBipartite = hoveredBipartite ? bipartiteByRow.get(hoveredBipartite.rowIdx) : null
   const activeBipartiteItem = hoveredBipartite ? items[hoveredBipartite.rowIdx] : null
 
+  const rows = items.map((h, i) => {
+    if (visiblePages && !visiblePages.has(h.canvasPage ?? 1)) return null
+    if (isOtherDocument(i) && !isDocumentTitleRow(i)) return null
+    if (h.level === 'divider') {
+      return (
+        <div key={i} className="toc-item toc-divider" onClick={h.nav}>
+          <span className="toc-divider-label">{h.title}</span>
+        </div>
+      )
+    }
+    if (h.level === 'part') {
+      currentPartIdx = i
+      currentChapterIdx = -1
+      currentSectionIdx = -1
+      currentSubsectionIdx = -1
+      return renderFoldableItem(i, h, ['chapter', 'section', 'subsection', 'subsubsection'])
+    }
+    if (!normalizedQuery && currentPartIdx >= 0 && collapsed?.has(currentPartIdx)) return null
+    if (h.level === 'chapter') {
+      currentChapterIdx = i
+      currentSectionIdx = -1
+      currentSubsectionIdx = -1
+      return renderFoldableItem(i, h, ['section', 'subsection', 'subsubsection'])
+    }
+    if (!normalizedQuery && currentChapterIdx >= 0 && collapsed?.has(currentChapterIdx)) return null
+    if (h.level === 'section') {
+      currentSectionIdx = i
+      currentSubsectionIdx = -1
+      return renderFoldableItem(i, h, ['subsection', 'subsubsection'])
+    }
+    if (!normalizedQuery && currentSectionIdx >= 0 && collapsed?.has(currentSectionIdx)) return null
+    if (h.level === 'subsection') {
+      currentSubsectionIdx = i
+      return renderFoldableItem(i, h, 'subsubsection')
+    }
+    if (!normalizedQuery && currentSubsectionIdx >= 0 && collapsed?.has(currentSubsectionIdx)) return null
+    return (
+      <div
+        key={i}
+        className="toc-item subsubsection"
+      >
+        <span className="toc-fold-spacer" />
+        {renderCenterButton(h)}
+        <span className="toc-title" onClick={h.nav} dangerouslySetInnerHTML={{ __html: h.title }} />
+        {renderBipartiteBadges(i)}
+        {renderRowTiming(h)}
+      </div>
+    )
+  })
+  const currentTitleIndex = windowed ? items.findIndex(h => h.canvasPage === publishedPage) : -1
+  const followingIndex = windowed ? items.findIndex((h, i) => i > currentTitleIndex && h.canvasPage !== publishedPage) : -1
+  const end = followingIndex < 0 ? rows.length : followingIndex
   return (
-    <div className="doc-panel-content">
-      {normalizedQuery && items.length === 0 && (
-        <div className="panel-empty">No results</div>
-      )}
-      {tocLoaded && !normalizedQuery && items.length === 0 && (
-        <div className="panel-empty">No headings found</div>
-      )}
-      {/* TOC */}
-      {items.map((h, i) => {
-        if (isOtherDocument(i) && !isDocumentTitleRow(i)) return null
-        if (h.level === 'divider') {
-          return (
-            <div key={i} className="toc-item toc-divider" onClick={h.nav}>
-              <span className="toc-divider-label">{h.title}</span>
-            </div>
-          )
-        }
-        if (h.level === 'part') {
-          currentPartIdx = i
-          currentChapterIdx = -1
-          currentSectionIdx = -1
-          currentSubsectionIdx = -1
-          return renderFoldableItem(i, h, ['chapter', 'section', 'subsection', 'subsubsection'])
-        }
-        if (!normalizedQuery && currentPartIdx >= 0 && collapsed?.has(currentPartIdx)) return null
-        if (h.level === 'chapter') {
-          currentChapterIdx = i
-          currentSectionIdx = -1
-          currentSubsectionIdx = -1
-          return renderFoldableItem(i, h, ['section', 'subsection', 'subsubsection'])
-        }
-        if (!normalizedQuery && currentChapterIdx >= 0 && collapsed?.has(currentChapterIdx)) return null
-        if (h.level === 'section') {
-          currentSectionIdx = i
-          currentSubsectionIdx = -1
-          return renderFoldableItem(i, h, ['subsection', 'subsubsection'])
-        }
-        if (!normalizedQuery && currentSectionIdx >= 0 && collapsed?.has(currentSectionIdx)) return null
-        if (h.level === 'subsection') {
-          currentSubsectionIdx = i
-          return renderFoldableItem(i, h, 'subsubsection')
-        }
-        if (!normalizedQuery && currentSubsectionIdx >= 0 && collapsed?.has(currentSubsectionIdx)) return null
-        return (
-          <div
-            key={i}
-            className="toc-item subsubsection"
-          >
-            <span className="toc-fold-spacer" />
-            {renderCenterButton(h)}
-            <span className="toc-title" onClick={h.nav} dangerouslySetInnerHTML={{ __html: h.title }} />
-            {renderBipartiteBadges(i)}
-            {renderRowTiming(h)}
-          </div>
-        )
-      })}
+    <div className={`doc-panel-content${windowed ? ' toc-chapter-window' : ''}`}>
+      {normalizedQuery && items.length === 0 && <div className="panel-empty">No results</div>}
+      {tocLoaded && !normalizedQuery && items.length === 0 && <div className="panel-empty">No headings found</div>}
+      {windowed ? <>
+        {first > 0 && <button type="button" className="toc-reveal-chapter" aria-label="Show previous chapter"
+          onClick={() => setNeighbors(n => ({ ...n, before: n.before + 1 }))}>↑</button>}
+        <div className="toc-window-neighbors" ref={earlierChapters}>{rows.slice(0, currentTitleIndex)}</div>
+        {rows[currentTitleIndex]}
+        <div className="toc-window-sections">{rows.slice(currentTitleIndex + 1, end)}</div>
+        <div className="toc-window-neighbors" ref={laterChapters}>{rows.slice(end)}</div>
+        {last < publishedPages.length - 1 && <button type="button" className="toc-reveal-chapter" aria-label="Show next chapter"
+          onClick={() => setNeighbors(n => ({ ...n, after: n.after + 1 }))}>↓</button>}
+      </> : rows}
       {hoveredBipartite && activeBipartite && activeBipartiteItem && typeof document !== 'undefined' && createPortal(
         <div
           className="toc-bipartite-hover-fan"
