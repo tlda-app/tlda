@@ -30,6 +30,16 @@ RUN TLDA_CONFIG_DIR=/tmp/tlda-build-cfg node cli/tlda.mjs config init \
     && TLDA_CONFIG_DIR=/tmp/tlda-build-cfg npm install \
     && rm -rf /tmp/tlda-build-cfg
 
+# The revision and image this is, for /api/build-info. Set by the selfhost-image
+# workflow; a build without GIT_SHA writes no stamp, and /api/build-info then
+# answers that the stamp is missing.
+ARG GIT_SHA=
+ARG GIT_REF=
+ARG IMAGE=
+RUN if [ -n "$GIT_SHA" ]; then \
+      node -e 'const [sha, ref, image] = process.argv.slice(1); require("fs").writeFileSync("server/build-info.json", JSON.stringify({ gitSha: sha, sha, ref, branch: ref, dirty: false, builtAt: new Date().toISOString(), ...(image ? { image } : {}) }, null, 2) + "\n")' "$GIT_SHA" "${GIT_REF:-unknown}" "$IMAGE"; \
+    fi
+
 FROM node:22-bookworm-slim
 WORKDIR /app
 

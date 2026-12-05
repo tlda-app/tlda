@@ -37,6 +37,8 @@ export function readBuildInfo(stampPath) {
       dirty: Boolean(info.dirty),
       checkoutPath: info.checkoutPath || null,
       builtAt: info.builtAt,
+      // The published image this server runs, stamped by Dockerfile.selfhost.
+      ...(typeof info.image === 'string' && info.image ? { image: info.image } : {}),
     },
   }
 }

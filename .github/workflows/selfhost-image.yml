@@ -1,0 +1,93 @@
+name: Self-host image
+
+# Builds Dockerfile.selfhost, requires it to serve /api/health ok:true, and
+# pushes it to GHCR, so a self-hosted server deploys a published image instead
+# of building one. Tags: :main and :sha-<short> from main; :vX.Y.Z and :latest
+# from a v* tag, so :latest is the newest release.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/tlda-selfhost
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image is about 5 GB, held twice while it is built and loaded.
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,prefix=sha-,format=short
+            type=semver,pattern=v{{version}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      # Built once and loaded, so the image the smoke test passes is the image
+      # pushed below.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.selfhost
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            GIT_REF=${{ github.ref_name }}
+            IMAGE=${{ env.IMAGE }}:${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha
+
+      - name: Smoke test (/api/health ok:true within 60s, without Tailscale)
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          image=$(printf '%s\n' "$TAGS" | head -1)
+          docker run -d --name smoke -e TLDA_SELFHOST_SKIP_TAILSCALE=1 "$image"
+          for i in $(seq 1 60); do
+            health=$(docker exec smoke curl -fsS http://127.0.0.1:5176/api/health 2>/dev/null || true)
+            if printf '%s' "$health" | grep -q '"ok":true'; then
+              echo "healthy after ${i}s: $health"
+              docker exec smoke curl -fsS http://127.0.0.1:5176/api/build-info
+              docker rm -f smoke >/dev/null
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' smoke)" != true ]; then
+              echo "the container exited after ${i}s with status $(docker inspect -f '{{.State.ExitCode}}' smoke); its log:"
+              docker logs smoke 2>&1 | tail -60
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "/api/health did not answer ok:true within 60s; last answer: ${health:-none}; container log:"
+          docker logs smoke 2>&1 | tail -60
+          exit 1
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: printf '%s\n' "$TAGS" | xargs -n1 docker push

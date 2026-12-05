@@ -3,7 +3,9 @@
 # Copy this file to `fly.toml`, change `app` and `primary_region` to your own
 # values, create a persistent volume (`fly volumes create tlda_data --size 10`),
 # set your Tailscale auth key (`fly secrets set TS_AUTHKEY=tskey-auth-...`),
-# and run `fly deploy`.
+# and run `fly deploy`. Fly pulls the published image, so no Docker, builder or
+# checkout is needed. If the machine was stopped, `fly machine start` after
+# deploying: a deploy updates a stopped machine but leaves it stopped.
 #
 # Deliberately has NO [http_service] or [[services]] block: nothing is exposed
 # to the public internet. Access is strictly over HTTPS inside your own
@@ -13,7 +15,11 @@ app = "my-tlda-host"
 primary_region = "iad"
 
 [build]
-  dockerfile = "Dockerfile.selfhost"
+  image = "ghcr.io/tlda-app/tlda-selfhost:latest"
+  # To build from source instead, in a checkout of tlda, replace the line above
+  # with the one below and run `fly deploy --depot=false` (Fly's default
+  # builder does not work from a Claude cloud session):
+  # dockerfile = "Dockerfile.selfhost"
 
 [env]
   PORT = "5176"
