@@ -92,6 +92,8 @@ export function cleanInlineMarkdown(raw, { onSpanId } = {}) {
     text = text.replace(/(?<![!^])\[([^\[\]]*)\]\{([^}]*)\}/g, (_full, inner, attrStr) => {
       const parsed = parsePandocAttrs(attrStr)
       if (parsed.id && onSpanId) onSpanId(parsed.id, inner)
+      // A labelled cue's words are text; an unlabelled cue's are its label.
+      if (parsed.classes.has('step-cue') && 'data-label' in parsed.attrs) return inner
       if (parsed.classes.has('step-cue') || parsed.classes.has('hidden')) return ''
       return inner
     })

@@ -76,6 +76,57 @@ test('explicit-only .step-cue renders subtle › when empty and › Label when e
   assert.equal(cues[1].textContent, '› Simulation')
 })
 
+test('[words]{.step-cue data-label} shows its words as slide text before the cue; empty words show the label; no label is a bare cue', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>
+    <div class="reveal"><div class="slides">
+      <section>
+        <h2>Then we <span class="step-cue" data-label="Make the calls">decide.</span></h2>
+        <p>Now we make the <span class="step-cue" data-label="Make the calls"><em>calls.</em></span></p>
+        <div class="fragment">First</div>
+        <p>Label only<span class="step-cue" data-label="Draw again"></span></p>
+        <div class="fragment">Second</div>
+        <p>Bare<span class="step-cue" data-label=""></span></p>
+        <div class="fragment">Third</div>
+        <p>Old form<span class="step-cue">Flip coins</span></p>
+        <div class="fragment">Fourth</div>
+      </section>
+    </div></div>
+  </body></html>`)
+  const { document } = dom.window
+  const slide = document.querySelector('section')
+  // Before the runtime runs, the outline keeps a labelled cue's words in the title.
+  assert.equal(extractDeckSlideOutline(slide, 0).title, 'Then we decide.')
+  const reveal = makeRevealStub()
+  installDeckStepCues(document, reveal)
+  const paragraphs = slide.querySelectorAll('p')
+  const cues = slide.querySelectorAll('.step-cue')
+  assert.equal(cues.length, 5)
+
+  // 1. The words read as ordinary text, then the faint zero-width `› label`.
+  assert.equal(paragraphs[0].innerHTML, 'Now we make the <em>calls.</em><span class="step-cue" data-label="Make the calls" data-step-cue-ready="1" data-step-cue-explicit="Make the calls" data-cue-indexv="0" data-cue-step="1" data-cue-fragment="0" data-step-cue-bound="1"><span class="step-cue-label">› Make the calls</span></span>')
+  assert.equal(paragraphs[0].textContent, 'Now we make the calls.› Make the calls')
+  assert.equal(cues[1].textContent, '› Make the calls')
+  // 2. No words: `› label`, as the old `[Label]{.step-cue}` looks.
+  assert.equal(cues[2].textContent, '› Draw again')
+  // 3. No words and no label: a bare `›`.
+  assert.equal(cues[3].textContent, '›')
+  // The older form is unchanged: its words are the label.
+  assert.equal(cues[4].textContent, '› Flip coins')
+  assert.equal(paragraphs[3].textContent, 'Old form› Flip coins')
+
+  // Clicking and hiding are the cue's, as before: each cue steps to the fragment after it.
+  assert.deepEqual([...cues].slice(1).map(cue => cue.getAttribute('data-cue-step')), ['1', '2', '3', '4'])
+  document.querySelectorAll('.fragment')[0].classList.add('visible')
+  syncStepCues(document)
+  assert.equal(cues[1].getAttribute('data-cue-satisfied'), 'true')
+  assert.equal(cues[2].hasAttribute('data-cue-satisfied'), false)
+
+  // After it runs the outline title is unchanged, and running again moves nothing.
+  assert.equal(extractDeckSlideOutline(slide, 0).title, 'Then we decide.')
+  initStepCues(document, reveal)
+  assert.equal(paragraphs[0].textContent, 'Now we make the calls.› Make the calls')
+})
+
 test('zero-layout-width CSS anchors .step-cue at width: 0 with overflowing nowrap label and print hiding', () => {
   const dom = new JSDOM(`<!doctype html><html><head></head><body>
     <div class="reveal"><div class="slides">

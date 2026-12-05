@@ -23,6 +23,11 @@ test('cleanInlineMarkdown unwraps nested Pandoc spans and strips .step-cue while
     'For $w = 1, y = 3$, $P(Y_i \\in [0, 1]) = \\frac{1}{2}$ is preserved'
   )
   assert.deepEqual(seenIds, ['tag-1'])
+  // A labelled cue's words are text; its label, like an unlabelled cue, is not.
+  assert.equal(
+    cleanInlineMarkdown('Now we make the [calls.]{.step-cue data-label="Make the calls"} []{.step-cue data-label="Draw again"}[Flip coins]{.step-cue}'),
+    'Now we make the calls.'
+  )
 })
 
 test('parseDeckOutline & formatDeckOutlineMarkdown respect all 5 depths, .fragment unwrapping, .r-stack frames, .library, .locked, and empty slides', () => {

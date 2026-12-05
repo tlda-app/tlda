@@ -4,6 +4,10 @@
  *
  * Product rules (Skip, 2026-11-12):
  * 1. Explicit-only `.step-cue`:
+ *    - `[words]{.step-cue data-label="label"}`, the one syntax slides and
+ *      chapters share: the words are ordinary slide text, followed by the cue's `› label`; empty words give
+ *      `› label`, and an empty label a bare `›`. Without `data-label` the
+ *      older forms below still hold.
  *    - Empty `[]{.step-cue}` renders a subtle muted `›`.
  *    - Explicit `[Simulation]{.step-cue}` renders `› Simulation`.
  *    - Zero layout width (`display: inline-block; width: 0; overflow: visible;
@@ -105,7 +109,12 @@ export function extractDeckSlideOutline(el, index) {
       if (clone && typeof clone.querySelectorAll === 'function') {
         var stripped = clone.querySelectorAll('.step-cue, .katex-mathml, .MJX_Assistive_MathML, mjx-assistive-mml')
         for (var si = 0; si < stripped.length; si++) {
-          if (stripped[si] && typeof stripped[si].remove === 'function') stripped[si].remove()
+          // A labelled cue's words are heading text; before the cue runtime
+          // moves them out they are still inside it.
+          var keep = stripped[si] && stripped[si].hasAttribute && stripped[si].hasAttribute('data-label')
+            && stripped[si].getAttribute('data-step-cue-ready') !== '1' && stripped[si].ownerDocument
+          if (keep) stripped[si].replaceWith(stripped[si].ownerDocument.createTextNode(stripped[si].textContent || ''))
+          else if (stripped[si] && typeof stripped[si].remove === 'function') stripped[si].remove()
           else if (stripped[si] && stripped[si].parentNode) stripped[si].parentNode.removeChild(stripped[si])
         }
       }
@@ -364,7 +373,18 @@ export function initStepCues(root, reveal) {
   for (var i = 0; i < cues.length; i++) {
     ;(function (cue) {
       if (cue.getAttribute('data-step-cue-ready') !== '1') {
-        var raw = String(cue.textContent || '').replace(/\s+/g, ' ').trim()
+        var raw
+        if (cue.hasAttribute('data-label')) {
+          // `[words]{.step-cue data-label="label"}`, the syntax slides share
+          // with chapters: the words are slide text, so they move out in
+          // front of the cue and read as ordinary text; the cue keeps only
+          // its marker, `› label`.
+          raw = String(cue.getAttribute('data-label') || '').replace(/\s+/g, ' ').trim()
+          while (cue.firstChild && cue.parentNode) cue.parentNode.insertBefore(cue.firstChild, cue)
+        } else {
+          // `[Label]{.step-cue}`: the words are the label.
+          raw = String(cue.textContent || '').replace(/\s+/g, ' ').trim()
+        }
         if (raw.charAt(0) === '›') raw = raw.slice(1).trim()
         cue.setAttribute('data-step-cue-ready', '1')
         cue.setAttribute('data-step-cue-explicit', raw)
