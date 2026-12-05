@@ -3,8 +3,8 @@
 // "quarto render … exited 1" while the cause scrolled past above it.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -44,4 +44,39 @@ test('a successful render passes its output through and exits 0', t => {
   assert.equal(result.status, 0)
   assert.match(result.stdout, /Output created/)
   assert.doesNotMatch(result.stderr, /class-publish-render-book:/)
+})
+
+// Stopping a publish mid-render (Ctrl-C, or a SIGTERM to the publisher) used
+// to kill the wrapper before its cleanup, leaving every stand-in in the
+// course checkout, where the next render refuses to replace it.
+test('a stop signal ends the whole render, removes the stand-ins and exits 128+signal', async t => {
+  const { dir, plan } = book(t)
+  writeFileSync(join(dir, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters:\n    - index.qmd\n    - chapters/bound.qmd\n')
+  const live = join(dir, 'live-bound.qmd')
+  writeFileSync(live, '---\ntitle: "Bound Chapter"\nready: true\n---\n\n# First Heading\n\nBody.\n')
+  writeFileSync(plan, JSON.stringify({ sourcePaths: { 'chapters/bound.qmd': live } }))
+  const standIn = join(dir, 'chapters/bound.qmd')
+  // The render, like Quarto over R, runs a grandchild; both must end.
+  const script = "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });"
+    + " console.log('render ' + process.pid + ' grandchild ' + c.pid); setInterval(() => {}, 1000)"
+  const child = spawn(process.execPath, [WRAPPER, dir, plan, 'index.qmd', '--', process.execPath, '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let stdout = '', stderr = ''
+  child.stderr.on('data', chunk => { stderr += chunk })
+  const pids = await new Promise((resolve, reject) => {
+    child.stdout.on('data', chunk => {
+      stdout += chunk
+      const match = /render (\d+) grandchild (\d+)/.exec(stdout)
+      if (match) resolve([Number(match[1]), Number(match[2])])
+    })
+    child.on('exit', () => reject(new Error(`wrapper exited before the render started: ${stderr}`)))
+  })
+  assert.ok(existsSync(standIn), 'the stand-in is in place during the render')
+  child.kill('SIGTERM')
+  const status = await new Promise(resolve => child.on('exit', code => resolve(code)))
+  assert.equal(status, 143)
+  assert.ok(!existsSync(standIn), 'the stand-in is removed')
+  assert.match(stderr, /stopped by SIGTERM; 1 book stand-in\(s\) removed/)
+  const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+  for (let i = 0; i < 40 && pids.some(alive); i++) await new Promise(resolve => setTimeout(resolve, 50))
+  assert.deepEqual(pids.filter(alive), [], 'the render and its grandchild have ended')
 })

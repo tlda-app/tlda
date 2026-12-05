@@ -34,11 +34,29 @@ function tail() {
   let text = ''
   return { add(chunk) { text = (text + chunk).slice(-TAIL_CHARS) }, get text() { return text.trimEnd() } }
 }
+// A stopped publish must not leave its stand-ins behind: renders run in place
+// in the course checkout, and the next render refuses a stand-in it finds
+// there. The render is its own process group (Quarto is a shell script over
+// Deno over R), so a stop signal goes to the whole render; when it has ended,
+// the stand-ins are removed as after any render, and the stop is reported.
+const STOP_SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }
+let render = null
+let stoppedBy = null
+for (const name of Object.keys(STOP_SIGNALS)) {
+  process.on(name, () => {
+    stoppedBy ??= name
+    if (render && render.exitCode === null && render.signalCode === null) {
+      try { process.kill(-render.pid, name) } catch { render.kill(name) }
+    }
+  })
+}
 const started = new Date()
 try {
   await withBookRenderMetadata(dir, [root], inputs, () => new Promise((resolve, reject) => {
     const out = tail(), err = tail()
-    const child = spawn(command[0], command.slice(1), { cwd: dir, stdio: ['inherit', 'pipe', 'pipe'] })
+    const child = spawn(command[0], command.slice(1), { cwd: dir, stdio: ['inherit', 'pipe', 'pipe'], detached: true })
+    render = child
+    if (stoppedBy) process.kill(-child.pid, stoppedBy)
     child.stdout.on('data', chunk => { process.stdout.write(chunk); out.add(chunk.toString()) })
     child.stderr.on('data', chunk => { process.stderr.write(chunk); err.add(chunk.toString()) })
     child.on('error', reject)
@@ -53,5 +71,9 @@ try {
   }))
 } catch (error) {
   console.error(`class-publish-render-book: ${error?.message || error}`)
+  if (stoppedBy) {
+    console.error(`class-publish-render-book: stopped by ${stoppedBy}; ${inputs.length} book stand-in(s) removed from ${dir}`)
+    process.exit(128 + STOP_SIGNALS[stoppedBy])
+  }
   process.exit(1)
 }
