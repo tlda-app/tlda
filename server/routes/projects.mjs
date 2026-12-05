@@ -1536,11 +1536,17 @@ function bookProjectIdentity(project) {
     .map(field => [field, project[field]]))
 }
 
-// Completion and Edit act on the item's place in the primary book, so they need
-// it to be a member with its retained page. Merging an active item's branch into
-// course main (merge-book) needs only the book whose course checkout it merges
-// into: a homework is not a chapter, and the daemon still refuses an item that
+// A book chapter's completion and Edit act on its place in the primary book, so
+// they need it to be a member with its retained page. An item outside the
+// chapter list (a homework, a deck) has no book page; its own project output is
+// what readers open, and completion leaves that in place. Merging an active
+// item's branch into course main (merge-book) needs only the book whose course
+// checkout it merges into. In every case the daemon still refuses an item that
 // does not share that course's history, or whose branch lacks accepted work.
+//
+// requireMember: true, a member only; false, any active item (merge-book);
+// 'if-member', a member's rules for a member and the item rules otherwise
+// (completion and Edit).
 async function bookActionContext(name, completed, { requireMember = true } = {}) {
   const project = await readProject(name)
   const primary = (await deriveBookCollections()).collections.find(collection => collection.primary)
@@ -1548,6 +1554,11 @@ async function bookActionContext(name, completed, { requireMember = true } = {})
   if (!requireMember) {
     if (!project || project.archived || !primary) {
       throw new Error(`${name}: merging into course main requires an active project and a primary book (${!project ? 'no such project' : project.archived ? 'the project is archived' : 'no primary book'})`)
+    }
+  } else if (requireMember === 'if-member' && project && primary && !member) {
+    if (!!project.archived !== completed || !!project.completedBook !== completed
+      || (completed && project.completedBook.book !== primary.owner)) {
+      throw new Error(`${name}: ${completed ? 'Edit' : 'completion'} of an item outside the book's chapter list requires a ${completed ? 'completed' : 'current active'} item of the primary book's course`)
     }
   } else if (!project || !member || member.state !== 'linked' || !!member.completed !== completed
     || !!project.archived !== completed || !hasRetainedBookPage(name, member.item)) {
@@ -1558,8 +1569,10 @@ async function bookActionContext(name, completed, { requireMember = true } = {})
 }
 
 function sameBookActionContext(start, current, complete) {
-  if (start.primary.owner !== current.primary.owner || start.primary.manifestRev !== current.primary.manifestRev
-    || start.member.item !== current.member.item || (complete && start.acceptedRevision !== current.acceptedRevision)) {
+  // A non-member's action does not depend on the book's chapter list, only on
+  // still not being in it.
+  if (start.primary.owner !== current.primary.owner || (start.member && start.primary.manifestRev !== current.primary.manifestRev)
+    || start.member?.item !== current.member?.item || (complete && start.acceptedRevision !== current.acceptedRevision)) {
     throw new Error(`${start.project.name}: accepted source or primary membership changed while its book action was pending; project metadata was preserved`)
   }
 }
@@ -1627,7 +1640,7 @@ router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
         refuseCompletedBookItem(await readProject(req.params.name))
         return { project: await updateProject(req.params.name, { archived: !!archived }) }
       }
-      const start = await bookActionContext(req.params.name, false)
+      const start = await bookActionContext(req.params.name, false, { requireMember: 'if-member' })
       const send = req.app?.locals?.sendProjectSourceDaemon
       if (!send) throw new Error('Project source daemon routing is not configured')
       const audited = await send(start.project.name, 'project-book-completion', { book: start.primary.owner, acceptedRevision: start.acceptedRevision })
@@ -1635,10 +1648,10 @@ router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
         throw new Error(`${start.project.name}: the source daemon did not confirm its completed course branch`)
       }
       const committed = await serializeBookPublication(start.project.name, start.primary.owner, async () => {
-        sameBookActionContext(start, await bookActionContext(start.project.name, false), true)
+        sameBookActionContext(start, await bookActionContext(start.project.name, false, { requireMember: 'if-member' }), true)
         const completedBook = { ...audited, id: randomUUID() }
         const project = await commitBookAction(start,
-          { [start.project.name]: start.acceptedRevision, [start.primary.owner]: start.primary.manifestRev },
+          { [start.project.name]: start.acceptedRevision, ...(start.member ? { [start.primary.owner]: start.primary.manifestRev } : {}) },
           { archived: true, completedBook })
         return { project, completedBook }
       })
@@ -1661,7 +1674,7 @@ router.post('/:name/edit', requireOperatorWrite, async (req, res) => {
   let linked = null
   try {
     const document = await serializeProjectStoreOperation(req.params.name, async () => {
-      const start = await bookActionContext(req.params.name, true)
+      const start = await bookActionContext(req.params.name, true, { requireMember: 'if-member' })
       const send = req.app?.locals?.sendProjectSourceDaemon
       if (!send) throw new Error('Project source daemon routing is not configured')
       const result = await send(start.primary.owner, 'project-book-edit', {
@@ -1674,8 +1687,8 @@ router.post('/:name/edit', requireOperatorWrite, async (req, res) => {
       }
       linked = result
       return serializeBookPublication(start.project.name, start.primary.owner, async () => {
-        sameBookActionContext(start, await bookActionContext(start.project.name, true), false)
-        return commitBookAction(start, { [start.primary.owner]: start.primary.manifestRev }, { archived: false, completedBook: null })
+        sameBookActionContext(start, await bookActionContext(start.project.name, true, { requireMember: 'if-member' }), false)
+        return commitBookAction(start, start.member ? { [start.primary.owner]: start.primary.manifestRev } : {}, { archived: false, completedBook: null })
       })
     })
     emitGlobalEvent('project-changed', { name: req.params.name })

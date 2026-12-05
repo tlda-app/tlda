@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -19,7 +19,7 @@ test('completed-book completion and Edit revalidate their starting state after t
   writeFileSync(join(root, 'config', 'server.yaml'), 'primaryBook: index\n')
   process.env.TLDA_CONFIG_DIR = join(root, 'config')
   process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = join(root, 'bindings.json')
-  writeFileSync(process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH, JSON.stringify({ bindings: { index: { project: 'index' }, member: { project: 'member' }, homework: { project: 'homework' } } }))
+  writeFileSync(process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH, JSON.stringify({ bindings: { index: { project: 'index' }, member: { project: 'member' }, homework: { project: 'homework' }, unpaged: { project: 'unpaged' } } }))
   // The configuration directory is read when these modules load.
   const { default: projectRoutes } = await import('./projects.mjs')
   const store = await import('../lib/project-store.mjs')
@@ -111,14 +111,30 @@ test('completed-book completion and Edit revalidate their starting state after t
   assert.equal(requests[0].params.mergeIntoMain, true)
   requests.length = 0
 
+  // A chapter of the book still needs its retained page to complete: the
+  // non-member rule below does not reach a member.
+  store.createProject({ name: 'unpaged', documentRoots: [{ path: 'chapters/unpaged.qmd', format: 'qmd' }] })
+  await acceptBook(['index.qmd', 'chapters/member.qmd', 'chapters/unpaged.qmd'])
+  let unpagedResponse = await fetch(`${base}/unpaged/archive`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ archived: true, completeBook: true }),
+  })
+  assert.equal(unpagedResponse.status, 409)
+  assert.match((await unpagedResponse.json()).error, /unpaged: completion requires a current active primary-book item with its own retained page/)
+  assert.deepEqual(requests, [], 'a member without its page never reaches the daemon')
+  await acceptBook(['index.qmd', 'chapters/member.qmd'])
+
   // A homework is an item of the course but not a chapter of its book. It merges
-  // into course main like a chapter; completing it, which acts on its place in
-  // the book, still refuses.
+  // into course main like a chapter, and completes and reopens through the same
+  // routes: the same daemon audit and close, with no book page to retain. Its
+  // own output stays where completion found it.
   store.createProject({ name: 'homework', documentRoots: [{ path: 'homework/homework.qmd', format: 'qmd' }] })
   const homeworkStore = await store.sourceLifecycleStore('homework')
   const homeworkRevision = await (await homeworkStore.gitRepository()).acceptRevision({ project: 'homework',
     files: [{ path: 'homework/homework.qmd', content: '# Homework\n' }], message: 'homework' })
   homeworkStore.recordRevisionAdmission('homework', homeworkRevision, 1)
+  const homeworkOut = store.outputDir('homework')
+  mkdirSync(homeworkOut, { recursive: true })
+  writeFileSync(join(homeworkOut, 'homework.html'), '<h1>Homework page</h1>')
   const homeworkBefore = await store.readProject('homework')
   let homeworkResponse = await fetch(`${base}/homework/merge-book`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
   assert.equal(homeworkResponse.status, 200, JSON.stringify(await homeworkResponse.clone().json()))
@@ -127,13 +143,38 @@ test('completed-book completion and Edit revalidate their starting state after t
     [['homework', 'project-book-completion', true, homeworkRevision]])
   assert.deepEqual(await store.readProject('homework'), homeworkBefore, 'merge keeps the homework active and unchanged')
   requests.length = 0
-  homeworkResponse = await fetch(`${base}/homework/archive`, {
+  const completeHomework = () => fetch(`${base}/homework/archive`, {
     method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ archived: true, completeBook: true }),
   })
+
+  // The daemon's audit refusing (here, a branch not yet in main) leaves it active.
+  during = () => { throw new Error('homework: item branch tlda/homework at 1234567 has not been merged into course main') }
+  homeworkResponse = await completeHomework()
   assert.equal(homeworkResponse.status, 409)
-  assert.match((await homeworkResponse.json()).error, /homework: completion requires a current active primary-book item with its own retained page/)
-  assert.deepEqual(requests, [], 'a refused completion never reaches the daemon')
+  assert.match((await homeworkResponse.json()).error, /has not been merged into course main/)
+  assert.deepEqual(requests.map(request => request.operation), ['project-book-completion'], 'a refused audit is never followed by a close')
   assert.equal(!!(await store.readProject('homework')).archived, false)
+  requests.length = 0
+
+  homeworkResponse = await completeHomework()
+  assert.equal(homeworkResponse.status, 200, JSON.stringify(await homeworkResponse.clone().json()))
+  const homeworkCompleted = (await homeworkResponse.json()).completedBook
+  assert.equal(homeworkCompleted.book, 'index')
+  assert.equal(homeworkCompleted.branch, 'tlda/homework')
+  assert.deepEqual(requests.map(request => [request.operation, request.params.mergeIntoMain ?? null]),
+    [['project-book-completion', null], ['project-book-completion-close', null]])
+  assert.equal((await store.readProject('homework')).archived, true)
+  assert.deepEqual((await store.readProject('homework')).completedBook, homeworkCompleted)
+  assert.ok(existsSync(join(homeworkOut, 'homework.html')), 'completion leaves the homework\'s own page in its output')
+  requests.length = 0
+
+  homeworkResponse = await fetch(`${base}/homework/edit`, { method: 'POST' })
+  assert.equal(homeworkResponse.status, 200, JSON.stringify(await homeworkResponse.clone().json()))
+  assert.deepEqual(requests.map(request => [request.operation, request.params.itemProject]), [['project-book-edit', 'homework']])
+  assert.equal(!!(await store.readProject('homework')).archived, false)
+  assert.equal((await store.readProject('homework')).completedBook ?? null, null)
+  requests.length = 0
+  announced.length = 0
 
   // A newer accepted item revision during the completion audit refuses.
   during = () => acceptMember('second')
