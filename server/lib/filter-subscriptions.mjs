@@ -399,7 +399,7 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
    */
   async function history(filter, {
     humanId = null, humanName = null, before = null, beforeId = null, limit = 50,
-    queryPage, maxPasses = 25,
+    after = null, queryPage, maxPasses = 25,
   } = {}) {
     if (typeof queryPage !== 'function') throw new Error('history requires queryPage()')
     const entry = byFilter.get(filterKey(filter))
@@ -412,7 +412,19 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
     const includeBefore = cursorId !== null
     const spans = await loadMembershipSpans(labels, { from: null, to: before, includeTo: includeBefore })
     temporal.extend(spans, null, before)
-    const blocks = membershipBlocks(spans, labels, { before, includeBefore, humanId })
+    let blocks = membershipBlocks(spans, labels, { before, includeBefore, humanId })
+    // `after` is an inclusive lower bound on the rows read: a reconnect after a
+    // server restart asks only for what arrived since the panel's newest row.
+    // Blocks wholly older than it are dropped and the rest start no earlier, so
+    // the store's ordered indexes stop at it instead of walking to the window.
+    if (after) {
+      blocks = blocks
+        .filter(block => !block.to || block.to > after)
+        .map(block => (!block.from || block.from < after ? { ...block, from: after } : block))
+      // The newest block always survives (its `to` is the open end), but an
+      // empty list must never reach queryPage: its fallback reads unscoped.
+      if (!blocks.length) return { events: [], hasMore: false, nextCursor: null, nextCursorId: null, blocks: 0, reads: 0, truncated: false }
+    }
 
     const kept = []
     let cursor = before

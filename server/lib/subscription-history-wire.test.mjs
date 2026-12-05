@@ -48,15 +48,15 @@ async function waitForServer(child) {
   }
 }
 
-/** Subscribe a filter over the real socket and collect the history page. */
-async function historyOverWebSocket(port, filter, { window = 10, before = null } = {}) {
+/** Subscribe over the real socket and return the whole history reply. */
+async function pageOverWebSocket(port, filter, fields, subId = 'sub-wire') {
   const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/fleet`, { rejectUnauthorized: false })
   await new Promise((resolve, reject) => {
     ws.once('open', resolve)
     ws.once('error', reject)
   })
   try {
-    const events = await new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('no filter-events within 20s')), 20_000)
       // The envelope is `{ event, data }`, not `{ type, ... }`. Matching the
       // wrong shape here returns an empty page forever, which is exactly the
@@ -65,19 +65,21 @@ async function historyOverWebSocket(port, filter, { window = 10, before = null }
       ws.on('message', raw => {
         let msg
         try { msg = JSON.parse(raw.toString()) } catch { return }
-        if (msg.event === 'filter-events' && msg.data?.subId === 'sub-wire') {
+        if (msg.event === 'filter-events' && msg.data?.subId === subId) {
           clearTimeout(timer)
-          resolve(msg.data.events || [])
+          resolve(msg.data)
         }
       })
-      ws.send(JSON.stringify({
-        type: 'subscribe-filter', subId: 'sub-wire', filter, window, before,
-      }))
+      ws.send(JSON.stringify({ type: 'subscribe-filter', subId, filter, ...fields }))
     })
-    return events
   } finally {
     ws.close()
   }
+}
+
+/** Subscribe a filter over the real socket and collect the history page. */
+async function historyOverWebSocket(port, filter, { window = 10, before = null } = {}) {
+  return (await pageOverWebSocket(port, filter, { window, before })).events || []
 }
 
 test('subscribe-filter returns history through the block-scoped query', async () => {
@@ -128,6 +130,68 @@ test('subscribe-filter returns history through the block-scoped query', async ()
 
     const texts = events.map(e => e.text)
     assert.ok(texts.every(t => t.startsWith('wire-m')), `unexpected rows: ${texts.join()}`)
+  } finally {
+    child.kill('SIGKILL')
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a reconnect after a restart reads only rows after the held one; otherwise the full window as before', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-history-catch-up-'))
+  const dbPath = join(dir, 'fleet.db')
+  const store = new FleetStore(dbPath, { taskDoc: false })
+  // Rows a day apart, far outside the catch-up's one-minute overlap.
+  for (let i = 1; i <= 8; i++) {
+    await store.insertEventRecord({
+      type: 'chat', from: 'fleet:aaa', to: 'fleet:bbb', text: `catch-up-m${i}`,
+      timestamp: `2026-08-0${i}T00:00:00.000Z`,
+    }, { notify: false })
+  }
+  store.close?.()
+
+  const port = await unusedPort()
+  const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
+    cwd: join(import.meta.dirname, '..', '..'),
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      PROJECTS_DIR: join(dir, 'projects'),
+      TLDA_FLEET_DB: dbPath,
+      TLDA_DEV_SERVER: '1',
+      TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const filter = [[['from', 'fleet:aaa']]]
+  const texts = page => page.events.map(event => event.text)
+  const contract = page => ({ texts: texts(page), hasMore: page.hasMore, nextCursor: page.nextCursor,
+    nextCursorId: page.nextCursorId, truncated: page.truncated, catchUp: page.catchUp })
+
+  try {
+    await waitForServer(child)
+    const first = await pageOverWebSocket(port, filter, { window: 10 })
+    assert.equal(texts(first).length, 8)
+    assert.ok(Number.isSafeInteger(first.bootId), 'history replies carry the boot that answered them')
+    const held = '2026-08-05T00:00:00.000Z'
+
+    // A different boot: only what arrived since the held row (inclusive, via
+    // the overlap), and nothing older.
+    const restarted = await pageOverWebSocket(port, filter, { window: 10, after: held, afterBootId: first.bootId - 1 })
+    assert.equal(restarted.catchUp, true)
+    assert.deepEqual(texts(restarted), ['catch-up-m5', 'catch-up-m6', 'catch-up-m7', 'catch-up-m8'])
+
+    // The same boot: this tab's socket dropped while the server kept serving.
+    // The full window, exactly as a first subscribe.
+    const sameBoot = await pageOverWebSocket(port, filter, { window: 10, after: held, afterBootId: first.bootId })
+    assert.deepEqual(contract(sameBoot), contract(first))
+
+    // Overflow: more rows since the held one than the window holds. The reply
+    // is the full window with today's exact contract.
+    const plain = await pageOverWebSocket(port, filter, { window: 2 })
+    const overflow = await pageOverWebSocket(port, filter, { window: 2, after: held, afterBootId: first.bootId - 1 })
+    assert.equal(plain.hasMore, true)
+    assert.deepEqual(contract(overflow), contract(plain))
   } finally {
     child.kill('SIGKILL')
     rmSync(dir, { recursive: true, force: true })

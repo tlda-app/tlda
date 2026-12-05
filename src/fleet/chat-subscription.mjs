@@ -26,6 +26,10 @@ let _nextSubId = 1
 
 /** Wire the transport that carries subscribe/unsubscribe. Set once at init. */
 let _send = null
+// The server process that answered this tab's most recent history page. A
+// reconnect names it so the server can tell its own restart from this tab's
+// dropped socket; see resubscribeAll().
+let _serverBootId = null
 export function setChatSubscriptionTransport(send) { _send = send }
 
 // A primitive boundary lets React re-arm on the next ID within the same
@@ -210,6 +214,7 @@ export function dispatchFilterEvents(data) {
     log.metric(NS, 'history query failed for a subscription', { subId: data.subId, error: data.error, filterKey: sub.filterKey })
   }
   const events = Array.isArray(data.events) ? data.events : []
+  if (Number.isSafeInteger(data.bootId)) _serverBootId = data.bootId
   if (!data.error) sub.supportsHistoryIds = Object.hasOwn(data, 'requestBeforeId')
   // Only a page we asked for by boundary says anything about what lies below
   // one. A reconnect or identity refresh replays the NEWEST page, which reaches
@@ -224,7 +229,9 @@ export function dispatchFilterEvents(data) {
     }, asked)
     if (!sub.exhaustedBefore || boundary < sub.exhaustedBefore) sub.exhaustedBefore = boundary
   }
-  if (!data.error) noteHistoryContinuation(sub, data)
+  // A catch-up stands in for the full newest page a reconnect used to fetch,
+  // and that page always reset the continuation, so this one does too.
+  if (!data.error) data.catchUp ? resetHistoryContinuation(sub) : noteHistoryContinuation(sub, data)
   for (const event of events) noteServerDelivery(sub.correlationKey || data.subId, event.id ?? event._dbId, sub.filterKey)
   sub.onEvents(events, {
     subId: data.subId,
@@ -321,6 +328,12 @@ function noteHistoryContinuation(sub, data) {
   for (const listener of _continuationListeners) listener()
 }
 
+function resetHistoryContinuation(sub) {
+  sub.continuation = null
+  _continuationVersion++
+  for (const listener of _continuationListeners) listener()
+}
+
 function continuationBoundary(sub, bufferBoundary) {
   // Older servers return timestamp-only pages and exhaustion boundaries.
   const held = (sub.supportsHistoryIds ? bufferBoundary : bufferBoundary?.split('#')[0]) || null
@@ -385,10 +398,10 @@ export function refreshChatSubscriptionIdentity(humanId, humanName) {
 }
 
 /** One `subscribe-filter` for an existing subscription, tagged with its outcome. */
-function attempt(subId, sub, { humanId = sub.humanId, humanName = sub.humanName } = {}, site) {
+function attempt(subId, sub, { humanId = sub.humanId, humanName = sub.humanName, catchUp = null } = {}, site) {
   return sendSubscription(
     'subscribe-filter',
-    { subId, filter: sub.filter, humanId, humanName, window: sub.window },
+    { subId, filter: sub.filter, humanId, humanName, window: sub.window, ...(catchUp || {}) },
     { subId, filterKey: sub.filterKey, site },
   ).then(ok => ({ subId, ok }))
 }
@@ -425,13 +438,24 @@ function settle(attempts) {
 /**
  * Re-send every live subscription. For use after a reconnect.
  *
+ * A subscription whose buffer holds rows also sends the newest one it holds
+ * (`newestHeld(correlationKey)`) and the boot it last heard from. When the
+ * server has restarted since, it answers with only the rows after that one
+ * instead of the whole window again -- every open panel re-reading its full
+ * window at once is the burst that filled the search pool on each restart.
+ * Without a held row or a known boot, the full window is fetched as before.
+ *
  * Resolves to the settled tally, or null if there was nothing to send. The
  * caller logs it; see settle() for why it is worth waiting for.
  */
-export function resubscribeAll() {
+export function resubscribeAll({ newestHeld = () => null } = {}) {
   if (!_send) return Promise.resolve(null)
   const attempts = []
-  for (const [subId, sub] of _subs) attempts.push(attempt(subId, sub, {}, 'reconnect'))
+  for (const [subId, sub] of _subs) {
+    const after = _serverBootId !== null && sub.correlationKey ? newestHeld(sub.correlationKey) : null
+    const catchUp = after ? { after, afterBootId: _serverBootId } : null
+    attempts.push(attempt(subId, sub, { catchUp }, 'reconnect'))
+  }
   if (!attempts.length) return Promise.resolve(null)
   return settle(attempts)
 }

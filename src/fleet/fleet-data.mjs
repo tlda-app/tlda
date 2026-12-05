@@ -19,6 +19,7 @@ export { convertChatEvent } from './convert-chat-event.mjs'
 // The panel's paging boundary. Read from the buffer at the moment it is
 // needed rather than stored beside it — see the accessor for why.
 export { oldestBufferedEventCursor, requestEarlierBufferedChatHistory } from './fleet-data.ts'
+import { newestBufferedEventTimestamp } from './fleet-data.ts'
 export { noteRenameFilterRewrite } from './fleet-data.ts'
 import { matchesFleetFilter, resolveFleetFilter } from '../../shared/filter-semantics.mjs'
 import { makeEventStore } from './event-store.mjs'
@@ -1339,7 +1340,7 @@ export function connect() {
     // old `count: N` here was the number of subscribes ATTEMPTED — it counted
     // intentions and so could never be wrong, which is why three real timeouts
     // on 2026-08-12 sat beside a record claiming three successes.
-    void resubscribeAll().then(tally => {
+    void resubscribeAll({ newestHeld: newestBufferedEventTimestamp }).then(tally => {
       if (tally) log.metric('chat-subscription', 'reconnect resubscribe settled', tally)
     })
     // Roster verdicts have no subscription to resubscribe: re-read the rows

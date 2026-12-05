@@ -427,6 +427,24 @@ export function oldestBufferedEventCursor(bufferKey: string | null | undefined):
   return typeof timestamp === 'string' ? chatHistoryCursor(timestamp, oldest?._dbId) : null
 }
 
+/**
+ * The timestamp of the newest row this buffer holds that came from the server,
+ * read the same way as the oldest. A reconnect after a server restart asks for
+ * the rows after it. A row without a database ID (one this tab is still
+ * sending) is not evidence of what the server has delivered, so it is skipped.
+ */
+export function newestBufferedEventTimestamp(bufferKey: string | null | undefined): string | null {
+  if (!bufferKey) return null
+  const buffer = eventBuffers.get(bufferKey)
+  if (!buffer) return null
+  let newest: string | null = null
+  for (const event of buffer.store.all()) {
+    if (!Number.isSafeInteger(event?._dbId) || typeof event.timestamp !== 'string') continue
+    if (!newest || event.timestamp > newest) newest = event.timestamp
+  }
+  return newest
+}
+
 export function requestEarlierBufferedChatHistory(bufferKey: string | null, window: number): boolean {
   if (!bufferKey) return false
   const buffer = eventBuffers.get(bufferKey)

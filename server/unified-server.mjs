@@ -1285,6 +1285,9 @@ setInterval(() => {
 const SERVER_OWNER_NAME = process.env.TLDA_USER || (() => { try { return os.userInfo()?.username } catch { return 'user' } })()
 const SERVER_OWNER_ID = `fleet:${SERVER_OWNER_NAME}`
 const SERVER_BOOT_ID = Date.now()   // unique per server start; daemon uses this to detect restarts
+// How far before a reconnecting panel's newest row a post-restart catch-up
+// starts reading; see subscribe-filter.
+const CATCH_UP_OVERLAP_MS = 60_000
 // Pending RPCs awaiting a daemon `rpc-reply`. Keyed by RPC id.
 // Each entry is the shared ws-request-policy shape plus { machine_id, env_name }.
 const pendingRpcs = new Map()
@@ -12607,22 +12610,62 @@ async function dispatchFleetWsMessage(ws, msg) {
 
       const window = Math.min(Math.max(parseInt(msg.window) || 0, 0), 500)
       if (window > 0) {
+        // Which tab, whose panel and which kind of read, on every log line the
+        // pool writes for it, so a burst of history reads names its source.
+        const historyContext = page => ({
+          requestId: `subscribe:${randomUUID()}`, caller: humanId, surface: 'subscribe-filter',
+          connection: ws._wsSessionId || null, subId, window, page,
+        })
+        const readHistory = ({ after = null, page }) => {
+          const _requestContext = historyContext(page)
+          return filterSubscriptions.history(filter || null, {
+            humanId, humanName, limit: window, before: msg.before || null, beforeId: msg.beforeId, after,
+            // history() walks newest-first and cuts at `limit`, so it asks for
+            // newest-first — from SQL, not by reversing an array afterwards.
+            // Blocks carry their own exact agent list per time range, so the
+            // query is that disjunction. `agentIds` remains for the callers that
+            // still hand a flat set.
+            queryPage: ({ before, beforeId, blocks, agentIds, limit }) =>
+              blocks?.length
+                ? fleetSearchStore.queryChatHistoryBlocks({ blocks, before, beforeId, limit, order: 'desc', continuation: true, _requestContext })
+                : fleetSearchStore.queryChatHistory({ before, agents: agentIds || [], limit, order: 'desc', _requestContext }),
+          })
+        }
+        // CATCH-UP AFTER A RESTART. On reconnect a panel names its newest row
+        // (`after`) and the boot it last heard from (`afterBootId`). Only when
+        // this server process is a different boot does it read just the rows
+        // since then: nothing could change while no server was running, so
+        // what the panel holds is still what a full window would return. Any
+        // other reconnect -- the socket dropped while this process kept
+        // serving -- refetches the full window as before, because read
+        // receipts, reviewed actions and timer updates change held rows in
+        // place and reach a panel only as live pushes it may have missed.
+        //
+        // Known hole: an in-place update written between this tab's socket
+        // closing and the old process exiting is not repaired by a catch-up.
+        // That window is the shutdown itself.
+        //
+        // If the rows since then fill the window, the reply is the full window,
+        // read exactly as a first subscribe reads it. The catch-up starts
+        // CATCH_UP_OVERLAP_MS before the anchor: a live push still being
+        // resolved when the socket closed can be older than a row the tab did
+        // receive, and the client merges the overlap by id.
+        const afterBootId = Number(msg.afterBootId)
+        const catchUpFrom = !msg.before && typeof msg.after === 'string' && Number.isFinite(afterBootId)
+          && afterBootId !== SERVER_BOOT_ID && Number.isFinite(Date.parse(msg.after))
+          ? new Date(Date.parse(msg.after) - CATCH_UP_OVERLAP_MS).toISOString()
+          : null
+        const historyRead = catchUpFrom
+          ? readHistory({ after: catchUpFrom, page: 'catch-up' }).then(page =>
+            !page.hasMore && !page.truncated && page.events.length < window
+              ? { ...page, catchUp: true }
+              : readHistory({ page: 'catch-up-overflow' }))
+          : readHistory({ page: msg.before ? 'older' : 'window' })
         // Deliberately after reply(): the subscription is live from the moment
         // subscribe() returns, so an event arriving during this query is pushed
         // rather than lost, and the client dedupes by id. The reverse order
         // would open a window where an event is in neither stream.
-        filterSubscriptions.history(filter || null, {
-          humanId, humanName, limit: window, before: msg.before || null, beforeId: msg.beforeId,
-          // history() walks newest-first and cuts at `limit`, so it asks for
-          // newest-first — from SQL, not by reversing an array afterwards.
-          // Blocks carry their own exact agent list per time range, so the
-          // query is that disjunction. `agentIds` remains for the callers that
-          // still hand a flat set.
-          queryPage: ({ before, beforeId, blocks, agentIds, limit }) =>
-            blocks?.length
-              ? fleetSearchStore.queryChatHistoryBlocks({ blocks, before, beforeId, limit, order: 'desc', continuation: true })
-              : fleetSearchStore.queryChatHistory({ before, agents: agentIds || [], limit, order: 'desc' }),
-        }).then(async page => {
+        historyRead.then(async page => {
           if (ws.readyState !== 1) return
           // Chronological for the panel, which renders oldest at the top. This
           // is the one place the page is turned around, and it is turning around
@@ -12652,6 +12695,7 @@ async function dispatchFleetWsMessage(ws, msg) {
             subId, events, reason: 'history',
             requestBefore: msg.before || null, requestBeforeId: msg.beforeId ?? null,
             nextCursorId: page.nextCursorId, hasMore: page.hasMore, nextCursor: page.nextCursor, truncated: page.truncated,
+            bootId: SERVER_BOOT_ID, ...(page.catchUp ? { catchUp: true } : {}),
           } })
         }).catch(e => {
           // A panel that silently gets no history is the failure being removed,
