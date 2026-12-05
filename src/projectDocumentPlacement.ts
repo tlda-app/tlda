@@ -109,4 +109,3 @@ export async function placeEveryProjectDocument(editor: Editor, projectName: str
   }
   return { documents, roots, nodes: spatialWorldDocuments(editor, projectName, projectTitle) }
 }
-
