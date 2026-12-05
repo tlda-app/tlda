@@ -1050,14 +1050,29 @@ export function scanQuartoConfigInputs(projectDir, root, deps) {
   const readerOptIn = readReaderOptIn(projectDir, root)
   if ('malformed' in readerOptIn) {
     warnings.push(`${root}: tlda.reader must be true or false, got ${JSON.stringify(readerOptIn.malformed)}; its reader profile is not captured until it is`)
-  } else if (readerOptIn.wants) {
-    const reader = READER_PROFILE_FILES.find(file => existsSync(join(projectDir, file)))
-    if (reader) configs.add(reader)
   }
-  for (const file of configs) {
+  const readerProfile = !('malformed' in readerOptIn) && readerOptIn.wants
+    ? READER_PROFILE_FILES.find(file => existsSync(join(projectDir, file))) ?? null
+    : null
+  const scanConfig = file => {
     const resolved = closure.resolve(root, `/${file}`)
     if (resolved) closure.addFile(resolved.refPath, resolved.realAbs)
     closure.collectQuartoRefs(file, readYamlFile(join(projectDir, file)))
+  }
+  for (const file of configs) scanConfig(file)
+  // The reader profile is scanned last so the references it makes that leave
+  // the project are exactly the ones added while scanning it. Those are skipped
+  // with a warning rather than refused: refusing here fails the project's
+  // watcher and stops it syncing, and the profile only adds inputs for one
+  // companion render. Escapes anywhere else still refuse, as before.
+  let readerEscapes = []
+  if (readerProfile && !configs.has(readerProfile)) {
+    const before = closure.outside.length
+    scanConfig(readerProfile)
+    readerEscapes = closure.outside.splice(before)
+  }
+  for (const entry of readerEscapes) {
+    warnings.push(`${readerProfile}: ${entry.ref} escapes the project (${entry.real}); not captured`)
   }
   if (existsSync(join(projectDir, root))) {
     closure.collectQuartoRefs(root, frontMatterOf(readFileSync(join(projectDir, root), 'utf8')))

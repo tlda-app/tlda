@@ -86,3 +86,38 @@ test('the build still refuses a malformed tlda.reader', t => {
   const root = project(t, files('"yes"'))
   assert.throws(() => wantsReaderCompanion(root, 'decks/deck.qmd'), /decks\/deck\.qmd: tlda\.reader must be true or false/)
 })
+
+// The reader profile can point outside the project (a KaTeX asset directory beside
+// the checkout). Refusing that failed the daemon's watcher for the whole project, so
+// the project stopped syncing. It is skipped with a warning naming the file and path.
+const escaping = () => ({
+  ...files('true'),
+  '_quarto-reader.yml': 'project:\n  output-dir: _reader\nformat:\n  live-html:\n    html-math-method:\n      method: katex\n      url: ../katex-assets/dist/\n    filters:\n      - sequence\n',
+})
+
+test('a reader profile reference that leaves the project is skipped with a warning, and the rest is still captured', t => {
+  const root = project(t, escaping())
+  const { files: inputs, warnings } = scanQuartoConfigInputs(root, 'decks/deck.qmd', deps)
+  assert.ok(inputs.includes('_quarto-reader.yml'), `the reader profile is still captured; got ${inputs.join(', ')}`)
+  assert.ok(inputs.includes('_extensions/sequence/sequence.lua'), 'its filter is still captured')
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /^_quarto-reader\.yml: /)
+  assert.match(warnings[0], /\.\.\/katex-assets\/dist\//)
+})
+
+test('the daemon member walk carries the escape warning and does not throw', async t => {
+  const root = project(t, escaping())
+  const { computeDiskSourceMembers } = await import('../daemon/disk-source-members.mjs')
+  const members = await computeDiskSourceMembers({ sourceDir: root, configuredRoots: ['decks/deck.qmd'] })
+  assert.ok(members.watchFiles.includes('_quarto-reader.yml'))
+  assert.equal(members.warnings.length, 1)
+  assert.match(members.warnings[0], /katex-assets/)
+})
+
+test('the same escape from the base config still refuses, as before', t => {
+  const root = project(t, {
+    ...files(undefined),
+    '_quarto.yml': 'project:\n  type: default\nformat:\n  html:\n    html-math-method:\n      method: katex\n      url: ../katex-assets/dist/\n',
+  })
+  assert.throws(() => scanQuartoConfigInputs(root, 'decks/deck.qmd', deps), /escapes the project/)
+})
