@@ -17,7 +17,10 @@ process.env.FLEET_ID = 'fleet:parent01'
 delete process.env.CLAUDE_CODE_REMOTE
 
 const { nativeChildBinding } = await import('../mcp-server/fleet-tools.mjs')
-const call = () => nativeChildBinding('thread-not-mine-abc', null, {})
+// A fresh thread each call: a binding, once found, is remembered per thread
+// (test/native-binding-cache.test.mjs), and each case here is its own caller.
+let thread = 0
+const call = () => nativeChildBinding(`thread-not-mine-${++thread}`, null, {})
 
 test('404 means NO binding — null, so the caller keeps its own identity', async () => {
   hits = 0; respond = () => ({ status: 404 })

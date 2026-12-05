@@ -132,7 +132,7 @@ import { createFleetOperationTransport } from '../shared/fleet-operation-transpo
 import { formatLoginMarker } from '../agent-runtime/daemon-jsonl-hot-path.mjs';
 import { codexFooterContent, codexIdleFooter, dialogAwaitingKeypress, paneReadyForInput, stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
 import { resolveMintFacts } from '../daemon/mint-store.mjs';
-import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHaveNativeChildren } from './lib/native-parent-thread.mjs';
+import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHaveNativeChildren, subagentForToolUse } from './lib/native-parent-thread.mjs';
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
 import { regionTransferDiff, transferRegion } from './lib/region-transfer.mjs';
 import { brokerSocketUrl, createBrokerInbox } from './lib/broker-inbox.mjs';
@@ -3511,12 +3511,22 @@ function processRunsWithoutDaemon() {
   return process.env.CLAUDE_CODE_REMOTE === 'true';
 }
 
+// A native child's binding never changes once the daemon has registered it, so
+// each subagent asks the server once: its later calls reuse the answer instead
+// of a round trip through the daemon, which a daemon disconnect or stall
+// turned into refused calls. Keyed by the native agent id (a Codex thread id,
+// or the Claude subagent whose transcript holds the tool use). Only a binding
+// is kept: "no binding" can change when the daemon registers a child late.
+const _nativeBindings = new Map();
+
 export async function nativeChildBinding(threadId, toolUseId, { retry = false } = {}) {
   if ((!threadId && !toolUseId) || !PARENT_AGENT_ID) return null;
   if (processRunsWithoutDaemon()) return null;
   if (threadId && isLocalParentThread(threadId)) return null;
   if (toolUseId && isLocalParentToolUse(toolUseId)) return null;
   if (!threadId && toolUseId && !sessionMayHaveNativeChildren(parentMintFacts().sessionPath || null)) return null;
+  const nativeAgentId = threadId || subagentForToolUse(parentMintFacts().sessionPath || null, toolUseId);
+  if (nativeAgentId && _nativeBindings.has(nativeAgentId)) return _nativeBindings.get(nativeAgentId);
   const selectors = [
     threadId ? { value: threadId, kind: 'native' } : null,
     toolUseId ? { value: toolUseId, kind: 'tool-use' } : null,
@@ -3558,7 +3568,12 @@ export async function nativeChildBinding(threadId, toolUseId, { retry = false } 
         lastError = new Error(`native child identity lookup failed: ${detail}`);
         continue;
       }
-      return await res.json();
+      const binding = await res.json();
+      if (binding?.child_agent_id) {
+        if (nativeAgentId) _nativeBindings.set(nativeAgentId, binding);
+        if (binding.native_agent_id) _nativeBindings.set(binding.native_agent_id, binding);
+      }
+      return binding;
     }
     if (answered === selectors.length) return null;
     if (Date.now() >= deadline) throw lastError;
