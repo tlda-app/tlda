@@ -88,3 +88,41 @@ test('a suggest-restart inside the cooldown is not due', () => {
   assert.equal(suggestRestartDue(1_000_000, 1_000_000 + 1, cooldown), false)
   assert.equal(suggestRestartDue(1_000_000, 1_000_000 + cooldown - 1, cooldown), false)
 })
+
+test('a wake refused at the cap holds that agent\'s next notification wakes back until a slot frees or a minute passes', async () => {
+  const { createAgentCapGate } = await import('./agent-cap.mjs')
+  const { createWakeCapCooldown, WAKE_CAP_COOLDOWN_MS } = await import('./notification-symptom-action.mjs')
+  let clock = Date.parse('2026-12-05T04:53:00Z')
+  const now = () => clock
+  let names = ['fleet-a', 'fleet-b']
+  const gate = createAgentCapGate({ readCap: () => 2, probe: async () => ({ probed: true, names }), daemonKey: 'example:testing', now })
+  const cooldown = createWakeCapCooldown({ census: () => gate.lastCensus(), now })
+  // What the daemon does per notification symptom: skip if held back, else
+  // ask the gate for a wake and note a refusal.
+  let wakeAttempts = 0
+  const notify = async agent => {
+    if (cooldown.skip(agent)) return 'skipped'
+    wakeAttempts++
+    try { (await gate.reserve('wake', { name: agent })).release(); return 'woken' } catch (error) { cooldown.noteFailure(agent, error); return error.code }
+  }
+
+  assert.equal(await notify('fleet:sol'), 'cap-refused')
+  // The burst: every further notification at a full cap is skipped, without a census.
+  for (let i = 0; i < 10; i++) { clock += 5_000; assert.equal(await notify('fleet:sol'), 'skipped') }
+  assert.equal(wakeAttempts, 1)
+  // Another agent's wake is its own.
+  assert.equal(await notify('fleet:other'), 'cap-refused')
+  // A census that finds a slot free ends the hold at once.
+  names = ['fleet-a']
+  clock += 1_000
+  await gate.reserve('mint', { name: 'unrelated' }).then(slot => slot.release())
+  assert.equal(await notify('fleet:sol'), 'woken')
+
+  // With no census since, the hold ends when the cooldown does.
+  names = ['fleet-a', 'fleet-b']
+  assert.equal(await notify('fleet:late'), 'cap-refused')
+  clock += WAKE_CAP_COOLDOWN_MS - 1
+  assert.equal(await notify('fleet:late'), 'skipped')
+  clock += 1
+  assert.equal(await notify('fleet:late'), 'cap-refused')
+})

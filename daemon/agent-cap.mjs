@@ -114,6 +114,9 @@ export function createAgentCapGate({
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
 }) {
   const inFlight = new Set()
+  // The last awake count a census established, and when. Read by callers that
+  // must know whether a slot has freed without paying for a census of their own.
+  let lastCensus = null
   let checking = Promise.resolve()
   function underAdmissionLock(execute) {
     const attempt = checking.then(execute)
@@ -137,6 +140,10 @@ export function createAgentCapGate({
         slot.terminated = true
         inFlight.delete(slot)
       }
+    }
+    if (state.probed) {
+      const pending = [...inFlight].filter(slot => !slot.session || !names.has(slot.session))
+      lastCensus = { awake: names.size + pending.length, atMs: now() }
     }
     return state
   }
@@ -278,5 +285,5 @@ export function createAgentCapGate({
       return await slot.fail(error)
     } finally { await slot.release() }
   }
-  return { reserve, run }
+  return { reserve, run, lastCensus: () => lastCensus }
 }

@@ -113,7 +113,7 @@ import { requireServerQuietWindowClear } from '../shared/teaching-guard.mjs'
 import { resolveMintCwd } from '../daemon/mint-cwd.mjs'
 import { prepareProjectAgentDirectoryMove } from '../daemon/project-agent-directory-move.mjs'
 import { createJsonlIngestor } from '../daemon/jsonl-ingestor.mjs'
-import { actionForSymptom, notificationIsStale, performNotificationSymptomAction, suggestRestartDue } from '../daemon/notification-symptom-action.mjs'
+import { actionForSymptom, createWakeCapCooldown, notificationIsStale, performNotificationSymptomAction, suggestRestartDue } from '../daemon/notification-symptom-action.mjs'
 import { clearChannelGap, noteChannelGapNoOp } from '../daemon/channel-unreachable.mjs'
 import {
   createJsonlProcessBindingReconciler,
@@ -1330,6 +1330,9 @@ const lastSuggestRestartByAgent = new Map()
 // cooldown above: a daemon restart clears it, and the bounded worst case is
 // a continuing gap re-firing after two more symptoms.
 const channelGapByAgent = new Map()
+// Notification wakes refused at the agent cap, per agent id
+// (daemon/notification-symptom-action.mjs). In memory, like the maps above.
+const wakeCapCooldown = createWakeCapCooldown({ census: () => launchCap.lastCensus() })
 async function rpcNotificationSymptom({ agent_id, symptom, observed_at, detail, trace_id }) {
   if (!agent_id) throw new Error('missing agent_id')
   if (!symptom) throw new Error('missing symptom')
@@ -1372,6 +1375,14 @@ async function rpcNotificationSymptom({ agent_id, symptom, observed_at, detail, 
       return { ok: true, agent_id, symptom, recorded: true, acted: false, action: null, cooldown: true }
     }
     lastSuggestRestartByAgent.set(agent_id, Date.now())
+  }
+
+  if (actionForSymptom(symptom) === 'ensure-process') {
+    const refusal = wakeCapCooldown.skip(agent_id)
+    if (refusal) {
+      log.warn(`[notification-symptom] ${agent_id}: ${symptom} -> not acted (wake refused at the cap ${Math.round((Date.now() - refusal.atMs) / 1000)}s ago with ${refusal.awake} awake; no slot freed since)`)
+      return { ok: true, agent_id, symptom, recorded: true, acted: false, action: null, cap_cooldown: true }
+    }
   }
 
   try {
@@ -1430,6 +1441,7 @@ async function rpcNotificationSymptom({ agent_id, symptom, observed_at, detail, 
     // show in its own log, and the next symptom report will try again because
     // both actions converge. See AGENTS.md §"DEATH IS A FLAG IN THE DATABASE".
     log.warn(`[notification-symptom] ${agent_id}: remedy failed: ${e?.message || e}`)
+    wakeCapCooldown.noteFailure(agent_id, e)
     return { ok: false, agent_id, symptom, recorded: true, acted: false, error: e?.message || String(e) }
   }
 }
