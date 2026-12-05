@@ -535,6 +535,25 @@ async function declinedLaunchMessage(tmuxSession, params = {}) {
   return `tmux session ${tmuxSession} already has ${holds}; a launch never replaces a live pane`
 }
 
+// A fresh mint whose kickoff never landed is a failed mint, and the harness it
+// started is ours to stop: nothing else will. The server's retirement did not
+// reach the daemon for disk-triage (2026-12-05), and a harness that never had a
+// turn has no idle evidence, so automatic hibernation never considered it. Its
+// Codex ran for six hours holding a cap slot. A wake is left as it was: the
+// session it resumed has history.
+async function stopUndeliveredMint(assertDelivered, { tmuxSession, resumeId, params }) {
+  try {
+    assertDelivered()
+  } catch (error) {
+    if (resumeId) throw error
+    const terminate = params._deps?.terminateTmuxSession || terminateTmuxSession
+    const stopped = await Promise.resolve(terminate(tmuxSession, { tmuxSocket: params.tmuxSocket }))
+      .then(gone => gone !== false ? 'stopped' : 'still present after kill-session', e => `not stopped: ${e?.message || e}`)
+    error.message += `; the session this mint started, ${tmuxSession}, was ${stopped}`
+    throw error
+  }
+}
+
 async function spawnPreparedCommand(params, spawnFn, cleanupCommand, ...args) {
   let launched = false
   const options = args[3] || (args[3] = {})
@@ -803,11 +822,11 @@ export async function launchMintProcess(params) {
       codex.kickoffPrompt(name),
       { tmuxSocket: params.tmuxSocket, report: kickoffReport },
     )
-    assertCodexKickoffDelivered(delivered, tmuxSession, {
+    await stopUndeliveredMint(() => assertCodexKickoffDelivered(delivered, tmuxSession, {
       crashLogPath: params.kickoffLogPath || params.crashLogPath,
       detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint', stage: kickoffReport.stage || null,
         elapsedMs: kickoffReport.elapsedMs ?? null, paneTail: kickoffReport.pane || null },
-    })
+    }), { tmuxSession, resumeId, params })
   }
   if (requestedKind === 'agy') {
     const kickoffReport = {}
@@ -815,10 +834,10 @@ export async function launchMintProcess(params) {
       tmuxSession,
       { tmuxSocket: params.tmuxSocket, report: kickoffReport },
     )
-    assertAgyKickoffDelivered(delivered, tmuxSession, {
+    await stopUndeliveredMint(() => assertAgyKickoffDelivered(delivered, tmuxSession, {
       crashLogPath: params.kickoffLogPath || params.crashLogPath,
       detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint', stage: kickoffReport.stage || null, paneTail: kickoffReport.pane || null },
-    })
+    }), { tmuxSession, resumeId, params })
   }
   return {
     mint_id: mintId,
