@@ -41,10 +41,12 @@ function publishedRecord(record, revision, texBase) {
     pages: count(staged?.pages, 'page count'),
     name: text(record.name, 'name'),
     title: text(record.title || record.name, 'title'),
-    format: text(record.format, 'format'),
-    sourceFormat: text(record.sourceFormat, 'source format'),
-    renderer: text(record.renderer, 'renderer'),
-    documentFormat: text(record.documentFormat, 'document format'),
+    // A paper snapshot is one TeX target's pages, so these are what it is --
+    // not the project's, which has no format of its own.
+    format: 'svg',
+    sourceFormat: 'tex',
+    renderer: 'latex',
+    documentFormat: 'paged',
     targets: record.targets.filter(target => target.texBase === texBase).map(target => ({ texBase: text(target.texBase, 'target name'), pages: count(target.pages, 'target page count') })),
     sourceRevision: revision,
   }
@@ -110,8 +112,10 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
   if (before.sourceRevision !== revision) {
     throw new Error(`Paper snapshot: ${project} serves revision ${before.sourceRevision || '(none)'} (build ${before.buildStatus || 'unknown'}), not the requested ${revision}; nothing staged`)
   }
-  if (before.buildStatus !== 'success' || before.documentFormat !== 'paged' || !Array.isArray(before.targets) || !before.targets.length) {
-    throw new Error(`Paper snapshot: ${project} is not a successfully built paged document (buildStatus ${before.buildStatus}, documentFormat ${before.documentFormat}, ${before.targets?.length ?? 0} targets); nothing staged`)
+  // Recorded targets are a LaTeX build's; the manifest check below refuses
+  // anything but SVG pages.
+  if (before.buildStatus !== 'success' || !Array.isArray(before.targets) || !before.targets.length) {
+    throw new Error(`Paper snapshot: ${project} is not a successfully built TeX paper (buildStatus ${before.buildStatus}, ${before.targets?.length ?? 0} targets); nothing staged`)
   }
   // One snapshot is one document. A project that builds several stages one
   // of them, named by its target; with one target, that is the one.

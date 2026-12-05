@@ -97,6 +97,7 @@ import { projectWorldsPath, readProjectWorlds, writeProjectWorld } from '../shar
 import { exactTmuxTarget, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
 import { documentRootsToDeclare, formatForDocumentPath, normalizeDocumentRoots } from '../shared/document-roots.mjs'
+import { ownerFormatOfRoots } from '../shared/root-formats.mjs'
 import { mergeAbort, mergeContinue, mergeReplay, mergeStatus } from '../server/lib/merge-replay.mjs'
 import { resolveMainDaemonScript } from '../shared/daemon-identity.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
@@ -561,6 +562,18 @@ async function apiAt(server, method, path, body = null, { timeoutMs = 30000, tok
 // server change, so it takes effect against an already-deployed server. A
 // failure here is not worth failing a create over — the project exists and the
 // clutter is the lesser problem — so it warns and carries on.
+// The roots a project is created or relinked with: `primary` first, with
+// `format` its own format when one is given. A project has no main file or
+// format of its own -- the first root is its landing document.
+function declaredRoots(roots, primary, format = null) {
+  const list = (Array.isArray(roots) ? roots : []).map(root => typeof root === 'string' ? { path: root } : { ...root })
+  const clean = value => String(value || '').replace(/\\/g, '/').replace(/^\.?\//, '')
+  const at = primary ? list.findIndex(root => clean(root.path) === clean(primary)) : -1
+  const named = at >= 0 ? list.splice(at, 1)[0] : primary ? { path: primary } : null
+  if (named && format) named.format = format
+  return (named ? [named, ...list] : list).map(root => root.format ? root : root.path)
+}
+
 async function createProjectApi(body) {
   const project = await api('POST', '/api/projects', body)
   if (!process.env.TLDA_DEV_CLI) return project
@@ -1180,7 +1193,8 @@ async function cmdBookEdit() {
     throw new Error('Usage: tlda book edit <project>')
   }
   const result = await api('POST', `/api/projects/${encodeURIComponent(name)}/edit`, {})
-  console.log(green(`✓ Reopened ${name} for editing (${result.document?.mainFile || name})`))
+  const reopened = result.document?.documentRoots?.[0]
+  console.log(green(`✓ Reopened ${name} for editing (${(typeof reopened === 'string' ? reopened : reopened?.path) || name})`))
 }
 
 /**
@@ -1278,7 +1292,7 @@ async function cmdBookLinkManifest() {
         if (!result.ok) throw new Error(`git ${add.join(' ')} failed: ${result.stderr || result.error}`)
         if (haveBranch) console.log(`  ${dim('·')} ${name} ${dim(`attached to existing ${branch}`)}`)
       }
-      await createProjectApi({ name, title: bookItemTitle(item), format: 'qmd', mainFile: item })
+      await createProjectApi({ name, title: bookItemTitle(item), documentRoots: [{ path: item, format: 'qmd' }] })
       const projectMetadata = await api('GET', `/api/projects/${name}`)
       await callLocalDaemonLifecycle('project-source-link', {
         project: name,
@@ -1369,7 +1383,7 @@ async function cmdScratch() {
 
   // Create or update markdown project
   try {
-    await createProjectApi({ name, title, mainFile: fileName, format: 'markdown' })
+    await createProjectApi({ name, title, documentRoots: [{ path: fileName, format: 'markdown' }] })
     console.log(green(`Created scratch project "${name}".`))
   } catch (e) {
     if (e.message.includes('already exists')) {
@@ -1429,7 +1443,9 @@ async function cmdCreate() {
   const expectedDocumentRoots = relinkBase?.documentRoots
   const existingRecord = rootArgs.length === 0 ? relinkBase : null
   const explicitFormat = getFlag('format') ?? null
-  let format = explicitFormat || existingRecord?.format || null
+  // An existing project's format is the one its roots' build is owned by; a
+  // record that declares no roots predates them and keeps its own.
+  let format = explicitFormat || (existingRecord?.documentRoots?.length ? ownerFormatOfRoots(existingRecord) : existingRecord?.format) || null
   let dir = resolve('.')
   let repoRoot
   try {
@@ -1461,7 +1477,8 @@ async function cmdCreate() {
     console.log('Ordinary synchronization still requires the project work branch; off-branch notices remain enabled.')
     return
   }
-  let mainArg = getFlag('main') || existingRecord?.mainFile || documentRoots[0] || null
+  // --main names the landing root, which goes first; else the first root given.
+  let mainArg = getFlag('main') || documentRoots[0] || null
   const title = getFlag('title') || name
   const version = getFlag('version')
   const acceptContainedServerHistory = hasFlag('accept-contained-server-history')
@@ -1590,7 +1607,7 @@ async function cmdCreate() {
 
     // Create or update project
     try {
-      const project = await createProjectApi({ name, title, mainFile: slidesMain || deckHtml[0], format: 'slides', documentRoots: projectDocumentRoots, expectedDocumentRoots, relink: true })
+      const project = await createProjectApi({ name, title, documentRoots: declaredRoots(projectDocumentRoots, slidesMain || deckHtml[0], 'slides'), expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created slides project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1622,7 +1639,7 @@ async function cmdCreate() {
 
     // Create or update project
     try {
-      const project = await createProjectApi({ name, title, mainFile: mainArg || null, format: 'html', documentRoots: projectDocumentRoots, expectedDocumentRoots, relink: true })
+      const project = await createProjectApi({ name, title, documentRoots: declaredRoots(projectDocumentRoots, mainArg, 'html'), expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created HTML project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1678,7 +1695,7 @@ async function cmdCreate() {
     console.log(dim(`  Main file: ${mainFile}`))
 
     try {
-      const project = await api('POST', '/api/projects', { name, title, mainFile, format: 'qmd', documentRoots: projectDocumentRoots, expectedDocumentRoots, relink: true })
+      const project = await api('POST', '/api/projects', { name, title, documentRoots: declaredRoots(projectDocumentRoots, mainFile, 'qmd'), expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created Quarto project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1755,7 +1772,7 @@ async function cmdCreate() {
     console.log(dim(`  Main file: ${mainFile}`))
 
     try {
-      const project = await createProjectApi({ name, title, mainFile, format: 'markdown', documentRoots: projectDocumentRoots, expectedDocumentRoots, relink: true })
+      const project = await createProjectApi({ name, title, documentRoots: declaredRoots(projectDocumentRoots, mainFile, 'markdown'), expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created markdown project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1802,8 +1819,8 @@ async function cmdCreate() {
   console.log(dim(`  Main file: ${mainFile}`))
 
   // Create or update project on server
-  const project = await createProjectApi({ name, title, mainFile, format: format || undefined,
-    documentRoots: effectiveDocumentRoots, relink: true, expectedDocumentRoots })
+  const project = await createProjectApi({ name, title,
+    documentRoots: declaredRoots(effectiveDocumentRoots, mainFile, format || null), relink: true, expectedDocumentRoots })
   console.log(green(project.relinked ? relinkedMessage(name, project) : `Created project "${name}".`))
   const linked = await activateLocalSource([mainFile], { forceRebuild: Boolean(project.relinked) })
   printSubmittedRevision(linked.submission)
@@ -4628,7 +4645,7 @@ function requiredClassroomSetupFlag(name) {
 
 async function createOrUpdateClassroomProject({ name, title, mainFile, format }) {
   try {
-    await createProjectApi({ name, title, mainFile, format })
+    await createProjectApi({ name, title, documentRoots: declaredRoots([], mainFile, format || null) })
   } catch (error) {
     if (!error.message?.includes('already exists')) throw error
   }
@@ -5078,7 +5095,7 @@ async function cmdClassroomNew() {
     throw Object.assign(new Error(`${what} failed after ${item.path} was committed on ${item.branch} at ${item.worktree}: ${error?.message || error}. `
       + `The checkout is complete; to finish: cd ${item.worktree} && tlda project link ${name} ${item.path}`), { status: error?.status, code: error?.code })
   }
-  await createProjectApi({ name, title: item.title, format: 'qmd', mainFile: item.path }).catch(linkFailure('Creating project'))
+  await createProjectApi({ name, title: item.title, documentRoots: [{ path: item.path, format: 'qmd' }] }).catch(linkFailure('Creating project'))
   const projectMetadata = await api('GET', `/api/projects/${encodeURIComponent(name)}`).catch(linkFailure('Reading the new project'))
   await callLocalDaemonLifecycle('project-source-link', {
     project: name,
@@ -5264,8 +5281,6 @@ async function cmdMoveProject() {
     await apiAt(targetServer, 'POST', '/api/projects', {
       name: project.name,
       title: project.title || project.name,
-      mainFile: project.mainFile,
-      format: project.format,
       documentRoots: project.documentRoots,
       sourceDir,
     })
