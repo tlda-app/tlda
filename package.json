@@ -55,7 +55,7 @@
     "@shikijs/engine-javascript": "^4.6.0",
     "@shikijs/langs": "^4.6.0",
     "@tanstack/react-virtual": "^3.13.23",
-    "@tldraw/editor": "https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/734324d039c5061d09cb21e26661a2a6f36b189e",
+    "@tldraw/editor": "github:tlda-app/tldraw-fork#734324d039c5061d09cb21e26661a2a6f36b189e",
     "@tldraw/mermaid": "5.2.0",
     "@tldraw/state": "5.2.0",
     "@tldraw/store": "5.2.0",

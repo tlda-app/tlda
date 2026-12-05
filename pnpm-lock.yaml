@@ -163,7 +163,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@tldraw/editor': https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/734324d039c5061d09cb21e26661a2a6f36b189e
+  '@tldraw/editor': github:tlda-app/tldraw-fork#734324d039c5061d09cb21e26661a2a6f36b189e
 
 importers:
 
@@ -257,7 +257,7 @@ importers:
         specifier: ^3.13.23
         version: 3.14.9(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@tldraw/editor':
-        specifier: https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/734324d039c5061d09cb21e26661a2a6f36b189e
+        specifier: github:tlda-app/tldraw-fork#734324d039c5061d09cb21e26661a2a6f36b189e
         version: https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/734324d039c5061d09cb21e26661a2a6f36b189e(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@tldraw/mermaid':
         specifier: 5.2.0
