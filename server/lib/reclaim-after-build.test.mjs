@@ -388,3 +388,26 @@ test('workspace reclaim evicts deleted and idle top-level caches without source/
     rmSync(outside, { recursive: true, force: true })
   }
 })
+
+// An archived (completed) project keeps its record but builds no more, so its
+// workspace is reclaimed like a deleted project's; it rebuilds cold on Edit.
+test('workspace reclaim evicts an archived project\'s workspace and keeps a live one', () => {
+  const execRoot = store()
+  const projRoot = store()
+  try {
+    for (const [name, record] of [['finished-chapter', { archived: true }], ['live-chapter', {}]]) {
+      mkdirSync(join(projRoot, name), { recursive: true })
+      writeFileSync(join(projRoot, name, 'project.json'), JSON.stringify({ name, ...record }))
+      mkdirSync(join(execRoot, name, '.source-lifecycle'), { recursive: true })
+      writeFileSync(join(execRoot, name, '.executor-seed.json'), '{"version":1,"revision":"abc"}')
+    }
+    const run = spawnSync(process.execPath, [SCRIPT, '--executor-cache', execRoot, '--projects', projRoot, '--idle-days', '7', '--apply', '--list'], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stderr || run.stdout)
+    assert.match(run.stdout, /project is archived/)
+    assert.ok(!existsSync(join(execRoot, 'finished-chapter')), run.stdout)
+    assert.ok(existsSync(join(execRoot, 'live-chapter')), run.stdout)
+  } finally {
+    rmSync(execRoot, { recursive: true, force: true })
+    rmSync(projRoot, { recursive: true, force: true })
+  }
+})

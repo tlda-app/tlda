@@ -25,6 +25,12 @@ const HOUR_MS = 60 * 60 * 1000
 export function createStagingSweep({
   executorRoot,
   executorPort,
+  // The server's projects directory, when the executor shares its disk. Then
+  // each sweep also runs the workspace rule (rule 1): a workspace whose
+  // project is gone or archived, or idle for `idleDays`. Unset, it does not
+  // run: without the server's records every workspace would look live.
+  projectsDir = null,
+  idleDays = 7,
   spawnProcess = spawn,
   log = console.error,
   setTimer = setTimeout,
@@ -50,21 +56,34 @@ export function createStagingSweep({
       log('[staging-sweep] skipped: the previous sweep is still running')
       return null
     }
+    const runs = [[script,
+      '--executor-cache', executorRoot, '--staging',
+      '--executor-url', `http://127.0.0.1:${executorPort}`, '--server-url', serverOrigin,
+      '--apply']]
+    if (projectsDir) runs.push([script, '--executor-cache', executorRoot, '--projects', projectsDir, '--idle-days', String(idleDays), '--apply'])
+    return next(runs)
+  }
+
+  // One reclaim at a time: the workspace rule starts when the staging sweep
+  // has exited, whatever its outcome.
+  function next(runs) {
+    const args = runs.shift()
+    if (!args) { running = null; return null }
+    const label = args.includes('--staging') ? 'staging-sweep' : 'workspace-reclaim'
     let child
     try {
-      child = spawnProcess(process.execPath, [script,
-        '--executor-cache', executorRoot, '--staging',
-        '--executor-url', `http://127.0.0.1:${executorPort}`, '--server-url', serverOrigin,
-        '--apply'], { stdio: ['ignore', 'inherit', 'inherit'] })
+      child = spawnProcess(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'] })
     } catch (error) {
-      log(`[staging-sweep] did not start: ${error?.message || error}`)
-      return null
+      log(`[${label}] did not start: ${error?.message || error}`)
+      return next(runs)
     }
     running = child
-    child.on('error', error => { running = null; log(`[staging-sweep] did not start: ${error?.message || error}`) })
+    let done = false
+    const finish = () => { if (!done) { done = true; next(runs) } }
+    child.on('error', error => { log(`[${label}] did not start: ${error?.message || error}`); finish() })
     child.on('exit', (code, signal) => {
-      running = null
-      if (code || signal) log(`[staging-sweep] ${signal ? `was killed by ${signal}` : `exited with code ${code}`}`)
+      if (code || signal) log(`[${label}] ${signal ? `was killed by ${signal}` : `exited with code ${code}`}`)
+      finish()
     })
     return child
   }

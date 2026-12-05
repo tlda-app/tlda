@@ -41,6 +41,8 @@
  *   TLDA_BUILD_EXECUTOR_PORT    default 7711
  *   TLDA_BUILD_EXECUTOR_HOST    interface to bind (default: every interface)
  *   TLDA_BUILD_EXECUTOR_RSYNC_PORT  rsync daemon port (default: PORT + 1)
+ *   TLDA_BUILD_EXECUTOR_PROJECTS_DIR  the server's projects dir, when co-located
+ *                                (enables the scheduled workspace reclaim)
  *
  * THE BIND ADDRESS IS A DEPLOYMENT PROPERTY, WHICH IS WHY IT IS SETTABLE AND
  * WHY ITS DEFAULT IS THE PERMISSIVE ONE. This process has no transport security
@@ -75,6 +77,10 @@ const ROOT = process.env.TLDA_BUILD_EXECUTOR_ROOT || join(homedir(), '.cache', '
 const PORT = Number(process.env.TLDA_BUILD_EXECUTOR_PORT || 7711)
 const HOST = process.env.TLDA_BUILD_EXECUTOR_HOST || ''
 const RSYNC_PORT = Number(process.env.TLDA_BUILD_EXECUTOR_RSYNC_PORT || (PORT + 1))
+// The server's projects directory, set only where the executor shares the
+// server's disk; it lets the scheduled sweep drop workspaces of gone or
+// archived projects (server/lib/staging-sweep-schedule.mjs).
+const PROJECTS_DIR = process.env.TLDA_BUILD_EXECUTOR_PROJECTS_DIR || null
 const RSYNC_MODULE = 'instances'
 const RSYNC_PARENT = join(ROOT, 'rsync-instances')
 const RSYNC_CONF = join(ROOT, 'rsyncd.conf')
@@ -335,7 +341,7 @@ async function changedFileCount(gitDir, revision) {
 
 // What a killed build leaves in rsync-instances is swept by the staging rule,
 // on a schedule (server/lib/staging-sweep-schedule.mjs).
-const stagingSweep = createStagingSweep({ executorRoot: ROOT, executorPort: PORT })
+const stagingSweep = createStagingSweep({ executorRoot: ROOT, executorPort: PORT, projectsDir: PROJECTS_DIR })
 
 function handleJob(socket, frame) {
   const receivedAt = new Date().toISOString()

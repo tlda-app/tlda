@@ -16,7 +16,7 @@
 //   1. A WORKSPACE under executor-cache is "a cache and must stay one"
 //      (bin/build-executor.mjs); a missing one is a cold build, which is
 //      correct and slower. A workspace nothing has touched for --idle-days, or
-//      whose project no longer exists, is removed.
+//      whose project no longer exists or is archived, is removed.
 //   2. A RETAINED ARTIFACT (server/lib/build-artifacts.mjs) is one immutable
 //      build of one root. Preview reads the SELECTED one, else the NEWEST
 //      (server/lib/preview-integration.mjs). Every artifact that is neither
@@ -136,6 +136,12 @@ const judged = { builds: 0, kept: 0 }
 // recognize any workspace marker while skipping `rsync-instances` and non-cache
 // directories such as `profiles`.
 const projectExists = name => existsSync(join(PROJECTS, name, 'project.json'))
+// An archived (completed) project keeps its record but builds no more; its
+// workspace is a cache it will rebuild cold if it is ever reopened for editing.
+const projectArchived = name => {
+  try { return JSON.parse(readFileSync(join(PROJECTS, name, 'project.json'), 'utf8'))?.archived === true }
+  catch { return false }
+}
 const isWorkspaceCache = dir =>
   existsSync(join(dir, 'source'))
   || existsSync(join(dir, '.executor-seed.json'))
@@ -148,6 +154,7 @@ for (const name of PROJECTS && !STAGING ? readdirSync(EXECUTOR) : []) {
   try { st = lstatSync(dir) } catch { continue /* vanished since listing: nothing to reclaim */ }
   if (!st.isDirectory() || !isWorkspaceCache(dir)) continue
   if (!projectExists(name)) { plan('workspace', dir, sizeOf(dir), 'project no longer exists'); continue }
+  if (projectArchived(name)) { plan('workspace', dir, sizeOf(dir), 'project is archived'); continue }
   const touched = newestMtime(dir)
   if (touched < idleCutoff) plan('workspace', dir, sizeOf(dir), `idle ${Math.floor((now - touched) / 86400000)} days`)
 }
