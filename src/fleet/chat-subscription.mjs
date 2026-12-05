@@ -20,7 +20,7 @@ import { noteServerDelivery } from './filter-equivalence.mjs'
 
 const NS = 'chat-subscription'
 
-/** @type {Map<string, {filter: unknown, window: number, onEvents: (events: readonly object[], meta: {subId: string, reason: string, browserReceivedAtMs?: number, hasMore?: boolean, nextCursor?: string|null, truncated?: boolean, error?: string|null}) => void, humanId: string|null, humanName: string|null, correlationKey: string|null, filterKey: string, supportsHistoryIds: boolean, exhaustedBefore: string|null, continuation: {anchor: string|null, cursor: string}|null}>} */
+/** @type {Map<string, {filter: unknown, window: number, onEvents: (events: readonly object[], meta: {subId: string, reason: string, browserReceivedAtMs?: number, hasMore?: boolean, nextCursor?: string|null, truncated?: boolean, error?: string|null}) => void, humanId: string|null, humanName: string|null, correlationKey: string|null, newestHeld: (() => string|null)|null, filterKey: string, supportsHistoryIds: boolean, exhaustedBefore: string|null, continuation: {anchor: string|null, cursor: string}|null}>} */
 const _subs = new Map()
 let _nextSubId = 1
 
@@ -98,9 +98,12 @@ async function sendSubscription(operation, payload, { subId, filterKey = null, s
  * @param {number} window How many messages this chat can show. The shape knows
  *   its own size; there is no magic number here on purpose.
  * @param {(events: readonly object[], meta: {subId: string, reason: string, browserReceivedAtMs?: number, hasMore?: boolean, nextCursor?: string|null, truncated?: boolean, error?: string|null}) => void} onEvents
- * @param {{humanId?: string|null, humanName?: string|null, correlationKey?: string|null}} [identity]
+ * @param {{humanId?: string|null, humanName?: string|null, correlationKey?: string|null, newestHeld?: (() => string|null)|null}} [identity]
+ *   `newestHeld` is for a subscriber that holds its rows outside the event
+ *   buffers: it returns the timestamp of the newest server row it holds, which
+ *   a reconnect after a server restart asks the rows after. See resubscribeAll().
  */
-export function subscribeChat(filter, window, onEvents, { humanId = null, humanName = null, correlationKey = null } = {}) {
+export function subscribeChat(filter, window, onEvents, { humanId = null, humanName = null, correlationKey = null, newestHeld = null } = {}) {
   const subId = `sub${_nextSubId++}`
   // filter and window are retained so a reconnect can re-send the subscription
   // without the caller having to remember it — resubscribeAll needs them.
@@ -124,7 +127,7 @@ export function subscribeChat(filter, window, onEvents, { humanId = null, humanN
   // new, later boundary the end of history. Remember only the boundary below
   // which the server established there are no rows, not a permanent stop flag.
   _subs.set(subId, {
-    filter, window, onEvents, humanId, humanName, correlationKey,
+    filter, window, onEvents, humanId, humanName, correlationKey, newestHeld,
     filterKey: JSON.stringify(filter ?? null),
     supportsHistoryIds: false,
     exhaustedBefore: null,
@@ -159,7 +162,7 @@ export function subscribeChat(filter, window, onEvents, { humanId = null, humanN
  *
  * @param {unknown} filter
  * @param {(events: readonly object[], meta: {subId: string, reason: string, browserReceivedAtMs?: number, hasMore?: boolean, nextCursor?: string|null, truncated?: boolean, error?: string|null}) => void} onEvents
- * @param {{humanId?: string|null, humanName?: string|null, correlationKey?: string|null}} [options]
+ * @param {{humanId?: string|null, humanName?: string|null, correlationKey?: string|null, newestHeld?: (() => string|null)|null}} [options]
  */
 export function subscribeChatArrivals(filter, onEvents, options) {
   return subscribeChat(filter, 0, onEvents, options)
@@ -465,7 +468,9 @@ export function resubscribeAll({ newestHeld = () => null } = {}) {
   if (!_send) return Promise.resolve(null)
   const attempts = []
   for (const [subId, sub] of _subs) {
-    const after = _serverBootId !== null && sub.correlationKey ? newestHeld(sub.correlationKey) : null
+    const after = _serverBootId === null ? null
+      : sub.newestHeld ? sub.newestHeld()
+        : sub.correlationKey ? newestHeld(sub.correlationKey) : null
     const catchUp = after ? { after, afterBootId: _serverBootId } : null
     attempts.push(attempt(subId, sub, { catchUp }, 'reconnect'))
   }

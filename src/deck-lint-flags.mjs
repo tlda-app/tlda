@@ -229,3 +229,18 @@ export function deckLintPillPalette(severity) {
     background: 'color-mix(in srgb, var(--tlda-canvas-background, var(--tl-color-background, #ffffff)) 85%, transparent)',
   }
 }
+
+/**
+ * The timestamp of the newest row a subscription holds that the server stored
+ * (it has a numeric id). A reconnect after a server restart asks only for rows
+ * after it; null asks for the full window.
+ */
+export function newestHeldRowTimestamp(rows) {
+  let newest = null
+  for (const row of rows || []) {
+    const id = row?.id ?? row?.event_id
+    if (!Number.isSafeInteger(id) || typeof row.timestamp !== 'string') continue
+    if (!newest || row.timestamp > newest) newest = row.timestamp
+  }
+  return newest
+}

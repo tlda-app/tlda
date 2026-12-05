@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditor, useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { SlideLintIndicator } from './DeckNavControls'
 import { DECK_FRAME_OUTSET, type DeckSlideRect } from './loaders/deckLayout'
@@ -12,6 +12,7 @@ import {
   flagDismissKey,
   lintExceptionMessage,
   metadataOf,
+  newestHeldRowTimestamp,
   placeFlagsOnSlides,
   slideAtPoint,
   slideLintIndicator,
@@ -62,6 +63,11 @@ function useSubscribedRows(filter: [string, string][][] | null, humanId: string 
   // starts empty without clearing state from inside the effect.
   const subscriptionKey = `${key}\n${filterKey}\n${humanId ?? ''}`
   const [held, setHeld] = useState<{ key: string; rows: Map<string, FleetRow> }>(() => ({ key: '', rows: new Map() }))
+  // These rows live here, not in an event buffer, so the subscription is told
+  // how to read its newest one: a reconnect after a restart asks for what came
+  // after it instead of the whole window again.
+  const heldRef = useRef(held)
+  useEffect(() => { heldRef.current = held }, [held])
   useEffect(() => {
     if (!filterKey || !humanId) return
     const parsed = JSON.parse(filterKey) as [string, string][][]
@@ -74,7 +80,10 @@ function useSubscribedRows(filter: [string, string][][] | null, humanId: string 
         }
         return { key: subscriptionKey, rows: next }
       })
-    }, { humanId, humanName, correlationKey: key })
+    }, {
+      humanId, humanName, correlationKey: key,
+      newestHeld: () => (heldRef.current.key === subscriptionKey ? newestHeldRowTimestamp([...heldRef.current.rows.values()]) : null),
+    })
   }, [filterKey, humanId, humanName, key, subscriptionKey])
   return useMemo(() => (held.key === subscriptionKey ? [...held.rows.values()] : []), [held, subscriptionKey])
 }
