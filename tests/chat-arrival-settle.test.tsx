@@ -521,6 +521,14 @@ test('a follow-off snapshot says whether touch or key input preceded it', async 
     const bare = list.transitions.at(-1)?.detail
     assert.equal(bare?.touchAgeMs, null, 'no touch recorded')
     assert.equal(bare?.keyAgeMs, null, 'no key recorded')
+    // The scroll that armed the departure, as it was seen then: the snapshot's
+    // own geometry is read after the settle, when a clamp has been undone.
+    const armed = bare?.departureScroll
+    assert.ok(armed, 'the arming scroll is recorded')
+    assert.equal(armed.scrollTop, armed.prevSensorTop - 100, 'its own scrollTop, 100px above the sensor before it')
+    assert.equal(armed.nativeMax, armed.scrollHeight - armed.clientHeight)
+    assert.equal(armed.clampGuard, 'max-not-below-sensor', 'an ordinary scroll up is not a clamp: the extent did not shrink')
+    assert.ok(Number.isFinite(armed.ageMs) && armed.ageMs >= 0, 'with its age')
     list.listRef.current.scrollToTail()
     await list.fireOnScroller('touchstart')
     await list.fireOnScroller('keydown', { key: 'PageUp' })

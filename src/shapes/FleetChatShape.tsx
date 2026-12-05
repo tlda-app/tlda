@@ -249,6 +249,16 @@ const ANCHORED_FOLLOW_OFF_SETTLE_MS = 250
 // How recent a wheel must be to be the one that moved the list. A wheel scrolls
 // the list within a frame, so this only has to cover one scroll event.
 const ANCHORED_WHEEL_ATTRIBUTION_MS = 150
+
+type AnchoredUpScroll = {
+  at: number
+  scrollTop: number
+  scrollHeight: number
+  clientHeight: number
+  prevSensorTop: number
+  nativeMax: number
+  clampGuard: 'no-scroll-height' | 'max-not-below-sensor' | 'raw-off-max'
+}
 // Both reads here force synchronous layout — `getComputedStyle` flushes style,
 // `clientHeight` flushes layout — and the caller runs this inside a
 // ResizeObserver callback, which is the textbook way to thrash: the browser has
@@ -3129,6 +3139,12 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // so a follow-off snapshot shows whether any input preceded it.
   const lastTouchRef = useRef<{ at: number } | null>(null)
   const lastKeyRef = useRef<{ at: number, key: string } | null>(null)
+  // What the last upward native scroll saw, and the copy kept when one arms a
+  // departure. A follow-off snapshot is taken after the settle, when the sensor
+  // extent has been re-synced, so it cannot show a clamp; this keeps the
+  // arming event's own geometry and why the clamp guard let it through.
+  const lastUpScrollRef = useRef<AnchoredUpScroll | null>(null)
+  const departureScrollRef = useRef<AnchoredUpScroll | null>(null)
   const followOffSettleTimerRef = useRef(0)
   // True while a departure is armed but not yet committed. The geometry/
   // resize effects and the new-content effect below re-sync modelTopRef to
@@ -3221,6 +3237,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     const wheel = lastWheelRef.current
     const touch = lastTouchRef.current
     const key = lastKeyRef.current
+    const departure = departureScrollRef.current
     const now = Date.now()
     return {
       requestedTop,
@@ -3247,6 +3264,15 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       touchAgeMs: touch ? now - touch.at : null,
       key: key?.key ?? null,
       keyAgeMs: key ? now - key.at : null,
+      departureScroll: departure ? {
+        scrollTop: departure.scrollTop,
+        scrollHeight: departure.scrollHeight,
+        clientHeight: departure.clientHeight,
+        prevSensorTop: departure.prevSensorTop,
+        nativeMax: departure.nativeMax,
+        clampGuard: departure.clampGuard,
+        ageMs: now - departure.at,
+      } : null,
     }
   }, [itemKeys, tailTop, viewportHeight])
 
@@ -3361,6 +3387,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
         // The settle gives an ordinary bounce a chance to return on its own
         // before it counts as leaving; only staying away commits.
         pendingDepartureRef.current = true
+        departureScrollRef.current = lastUpScrollRef.current
         followOffSettleTimerRef.current = window.setTimeout(() => {
           followOffSettleTimerRef.current = 0
           pendingDepartureRef.current = false
@@ -4212,8 +4239,8 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // before ResizeObserver runs. That negative delta is layout clamping, not
       // an upward user gesture: absorb it into the slice transform without
       // arming departure or moving the model.
+      const nativeMax = Math.max(0, el.scrollHeight - el.clientHeight)
       if (delta < -0.5 && el.scrollHeight > 0) {
-        const nativeMax = Math.max(0, el.scrollHeight - el.clientHeight)
         if (nativeMax < prevSensorTop - 0.5 && Math.abs(rawSensorTop - nativeMax) <= 1.5) {
           sensorMaxRef.current = nativeMax
           syncSlice()
@@ -4228,6 +4255,20 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // explicit jump that may change follow intent.
       const gestureDown = delta > 0.5
       const gestureUp = delta < -0.5
+      if (gestureUp) {
+        lastUpScrollRef.current = {
+          at: Date.now(),
+          scrollTop: rawSensorTop,
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          prevSensorTop,
+          nativeMax,
+          // The first clamp-guard condition this scroll failed.
+          clampGuard: el.scrollHeight <= 0 ? 'no-scroll-height'
+            : nativeMax >= prevSensorTop - 0.5 ? 'max-not-below-sensor'
+              : 'raw-off-max',
+        }
+      }
       // A sideways trackpad pan over the list carries a small vertical drift,
       // and the scroll it causes is not the reader leaving the bottom.
       const wheel = lastWheelRef.current
