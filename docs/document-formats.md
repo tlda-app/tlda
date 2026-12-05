@@ -32,6 +32,13 @@ format: `buildFormatOf()` (`shared/document-roots.mjs`) names the one root
 format that owns the build and its manifest, TeX roots beside another owner
 build as peers, and a root of a second built format is named in the build log
 as not built.
+
+Beside the project's `document-manifest.json`, every build also writes one
+manifest per declared root, `output/documents/<root>.json`, in the same
+`tlda-document` shape, and an index, `output/documents.json`, listing every
+declared root with whether it was built and, if not, why
+(`server/lib/root-manifests.mjs`). Readers still use the project manifest;
+they move to the per-root files in the next step.
 Each returns one `BuildResult`, and `buildDocument()` is the completion
 boundary. For an adapter that does not set `ownsCompletion` it owns the build
 log — those run inside `withBuildLog`, so a build that throws still leaves its

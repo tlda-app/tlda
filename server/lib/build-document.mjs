@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { outputDir } from './project-store.mjs'
 import { completeBuildSuccess, finalizeBuildVersion } from './build-runner.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
@@ -6,8 +7,19 @@ import { withBuildLog } from './format-builders.mjs'
 import { buildAdapterFor } from './build-adapter-registry.mjs'
 import { normalizeBuildTimings } from './build-timings.mjs'
 import { buildOtherDocuments, stashOtherDocumentOutputs } from './other-documents.mjs'
-import { compileTexDocument } from './build-runner.mjs'
+import { compileTexDocument, dviPaperSize } from './build-runner.mjs'
+import { writeRootManifests } from './root-manifests.mjs'
 import { buildFormatOf, rootsOutsideBuild } from '../../shared/document-roots.mjs'
+
+// One manifest per declared root, and their index, beside the project manifest
+// (root-manifests.mjs).
+function writeProjectRootManifests(name, project, result) {
+  const out = outputDir(name)
+  writeRootManifests(out, project, result.manifest, {
+    otherTexTargets: result.otherTexTargets ?? [],
+    paperSize: texBase => dviPaperSize(join(out, `${texBase}.dvi`)),
+  })
+}
 
 /**
  * The one success boundary for every renderer adapter.
@@ -35,6 +47,7 @@ export async function buildDocument(project, context, services = {}) {
   const versioner = services.versioner || finalizeBuildVersion
   const finalizer = services.finalizer || finalizeDocumentBuild
   const completer = services.completer || completeBuildSuccess
+  const rootWriter = services.rootWriter || writeProjectRootManifests
 
   // The build log, for every adapter that does not write its own. `withBuildLog`
   // captures the builder's output and writes `build.log` into the build
@@ -94,6 +107,7 @@ export async function buildDocument(project, context, services = {}) {
 
   if (adapter.ownsCompletion) {
     writeDocumentManifest(outputDir(context.name), result.manifest)
+    rootWriter(context.name, project, result)
     return { adapter: adapter.id, manifest: result.manifest, timings: mergedTimings }
   }
 
@@ -122,6 +136,7 @@ export async function buildDocument(project, context, services = {}) {
   // truthfully; adapters that predate them report success exactly as before.
   const afterVersionerAt = Date.now()
   const documentOk = result.ok !== false
+  rootWriter(context.name, project, result)
   await finalizer(context.name, { ...result, ...(documentOk ? { recordLastBuildSuccess: true } : {}) }, context.reporter)
   const afterFinalizerAt = Date.now()
   // The three awaited steps of this function. The adapter reports its own phases;

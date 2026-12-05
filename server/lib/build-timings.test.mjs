@@ -261,6 +261,7 @@ test('buildDocument merges Quarto render/stageRetain/link timings and keeps them
       versioner: async details => { versionedQuarto.push(details) },
       finalizer: async () => {},
       completer: () => {},
+      rootWriter: () => {},
     },
   )
   assert.equal(quartoOut.timings.renderMs, 2150)
@@ -286,6 +287,7 @@ test('buildDocument merges Quarto render/stageRetain/link timings and keeps them
       versioner: async details => { versionedNonQuarto.push(details) },
       finalizer: async () => {},
       completer: () => {},
+      rootWriter: () => {},
     },
   )
   assert.equal(nonQuartoOut.timings.renderMs, null)

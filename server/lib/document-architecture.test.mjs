@@ -38,6 +38,7 @@ test('one BuildResult completion boundary versions then publishes every adapter'
     versioner: async () => calls.push('version'),
     finalizer: async (_name, result) => { calls.push('finalize'); assert.equal(result.recordLastBuildSuccess, true) },
     completer: () => calls.push('complete'),
+    rootWriter: () => calls.push('roots'),
   })
-  assert.deepEqual(calls, ['build', 'version', 'finalize', 'complete'])
+  assert.deepEqual(calls, ['build', 'version', 'roots', 'finalize', 'complete'])
 })
