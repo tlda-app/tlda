@@ -178,7 +178,9 @@ export function useDeckKeys(keys: DeckKeys, deckShapeId: () => string | null, fr
     let deckDocument: Document | null = null
     try { deckDocument = slideIframe(shapeId)?.contentDocument ?? null } catch { deckDocument = null }
     const cueClick = (event: MouseEvent) => {
-      const cue = (event.target as Element | null)?.closest?.('.step-cue')
+      // A cue's label, off the slide to the right, stands for its cue.
+      const hit = (event.target as Element | null)?.closest?.('.step-cue, .step-cue-margin-label') as (Element & { __tldaCue?: Element }) | null
+      const cue = hit?.__tldaCue ?? hit
       if (!cue || cue.getAttribute('data-cue-satisfied') === 'true') return
       event.preventDefault()
       event.stopPropagation()

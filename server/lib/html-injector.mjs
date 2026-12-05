@@ -3360,7 +3360,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           var secRect = typeof sec.getBoundingClientRect === 'function' ? sec.getBoundingClientRect() : null;
           if (secRect && secRect.height > 0 && typeof sec.querySelectorAll === 'function') {
             var scale = (sec.offsetHeight || secRect.height) / secRect.height;
-            var nodes = sec.querySelectorAll('p, li, dd, dt, blockquote, figcaption, caption, h1, h2, h3, h4, h5, h6, pre, table, .math.display, mjx-container[display="true"], .katex-display, .callout, img, svg, canvas, video, figure, .cell-output-display');
+            var nodes = sec.querySelectorAll('p, li, dd, dt, blockquote, figcaption, caption, h1, h2, h3, h4, h5, h6, pre, table, .math.display, mjx-container[display="true"], .katex-display, .callout, img, svg, canvas, video, figure, .cell-output-display, .step-cue-margin-label');
             for (var j = 0; j < nodes.length; j++) {
               var n = nodes[j];
               if (!n || typeof n.getBoundingClientRect !== 'function') continue;
@@ -3405,7 +3405,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         var secRect = typeof sec.getBoundingClientRect === 'function' ? sec.getBoundingClientRect() : null;
         if (secRect && secRect.width > 0 && typeof sec.querySelectorAll === 'function') {
           var scale = (sec.offsetWidth || secRect.width) / secRect.width;
-          var nodes = sec.querySelectorAll('.math.display, mjx-container[display="true"], .katex-display, pre, table, img, svg, canvas, video, figure, .cell-output-display');
+          // Step-cue labels sit in a column off the slide to the right.
+          var nodes = sec.querySelectorAll('.math.display, mjx-container[display="true"], .katex-display, pre, table, img, svg, canvas, video, figure, .cell-output-display, .step-cue-margin-label');
           for (var j = 0; j < nodes.length; j++) {
             var n = nodes[j];
             if (!n || typeof n.getBoundingClientRect !== 'function') continue;

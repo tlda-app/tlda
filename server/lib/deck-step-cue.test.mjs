@@ -56,12 +56,11 @@ test('explicit-only .step-cue renders subtle › when empty and › Label when e
   const cues = document.querySelectorAll('.step-cue')
   assert.equal(cues.length, 2)
 
-  // Empty []{.step-cue} stays bare '›' even though the next fragment has data-fragment-title="Simulation"
-  assert.equal(cues[0].textContent, '›')
+  // Empty []{.step-cue} is a margin cue: nothing in the text, and a bare '›'
+  // label off the slide, even though the next fragment has data-fragment-title="Simulation"
+  assert.equal(cues[0].textContent, '')
+  assert.equal(cues[0].getAttribute('data-step-cue-margin'), '1')
   assert.equal(cues[0].getAttribute('data-step-cue-explicit'), '')
-  const label0 = cues[0].querySelector('.step-cue-label')
-  assert.ok(label0, 'inner overflowing .step-cue-label span created')
-  assert.equal(label0.textContent, '›')
 
   // Explicit [Simulation]{.step-cue} renders '› Simulation'
   assert.equal(cues[1].textContent, '› Simulation')
@@ -72,20 +71,20 @@ test('explicit-only .step-cue renders subtle › when empty and › Label when e
 
   // Re-running initStepCues is idempotent and does not double '›'
   initStepCues(document, reveal)
-  assert.equal(cues[0].textContent, '›')
+  assert.equal(cues[0].textContent, '')
   assert.equal(cues[1].textContent, '› Simulation')
 })
 
-test('[words]{.step-cue data-label} shows only its words on the slide; empty words show the label; no label is a bare cue', () => {
+test('cue forms: [words]{.step-cue data-label} keeps its words inline, a cue without words is a margin cue, the old [Label]{.step-cue} keeps its inline marker', () => {
   const dom = new JSDOM(`<!doctype html><html><head></head><body>
     <div class="reveal"><div class="slides">
       <section>
         <h2>Then we <span class="step-cue" data-label="Make the calls">decide.</span></h2>
-        <p>Now we make the <span class="step-cue" data-label="Make the calls"><em>calls.</em></span></p>
+        <p>Now we make the <span class="step-cue" data-label="Make the calls"><em>calls.</em></span> And more.</p>
         <div class="fragment">First</div>
         <p>Label only<span class="step-cue" data-label="Draw again"></span></p>
         <div class="fragment">Second</div>
-        <p>Bare<span class="step-cue" data-label=""></span></p>
+        <p>Bare<span class="step-cue"></span></p>
         <div class="fragment">Third</div>
         <p>Old form<span class="step-cue">Flip coins</span></p>
         <div class="fragment">Fourth</div>
@@ -94,40 +93,112 @@ test('[words]{.step-cue data-label} shows only its words on the slide; empty wor
   </body></html>`)
   const { document } = dom.window
   const slide = document.querySelector('section')
-  // Before the runtime runs, the outline keeps a labelled cue's words in the title.
   assert.equal(extractDeckSlideOutline(slide, 0).title, 'Then we decide.')
   const reveal = makeRevealStub()
   installDeckStepCues(document, reveal)
   const paragraphs = slide.querySelectorAll('p')
   const cues = slide.querySelectorAll('.step-cue')
-  assert.equal(cues.length, 5)
-
-  // 1. The words read as ordinary text, and nothing else is drawn: the cue is
-  // not displayed, so no marker or label reaches the slide.
-  assert.equal(paragraphs[0].firstChild.textContent + paragraphs[0].children[0].outerHTML, 'Now we make the <em>calls.</em>')
+  // 1. The words stay where they were, as ordinary inline text: the cue is
+  // an inline span around them with nothing else inside.
+  assert.equal(paragraphs[0].innerHTML.replace(/ data-[a-z-]+="[^"]*"/g, ''), 'Now we make the <span class="step-cue"><em>calls.</em></span> And more.')
+  assert.equal(paragraphs[0].textContent, 'Now we make the calls. And more.')
+  assert.equal(cues[1].getAttribute('data-step-cue-margin'), '1')
   assert.equal(cues[1].getAttribute('data-step-cue-words'), '1')
-  assert.equal(dom.window.getComputedStyle(cues[1]).display, 'none')
-  assert.equal(dom.window.getComputedStyle(cues[0]).display, 'none', 'a heading cue with words draws nothing either')
-  // 2. No words: `› label`, as the old `[Label]{.step-cue}` looks.
-  assert.equal(cues[2].textContent, '› Draw again')
-  for (const shown of [cues[2], cues[3], cues[4]]) assert.notEqual(dom.window.getComputedStyle(shown).display, 'none')
-  // 3. No words and no label: a bare `›`.
-  assert.equal(cues[3].textContent, '›')
-  // The older form is unchanged: its words are the label.
+  assert.equal(dom.window.getComputedStyle(cues[1]).display, 'inline')
+  // 2 and 3. No words: a margin cue, empty on the slide, with or without a label.
+  for (const cue of [cues[2], cues[3]]) {
+    assert.equal(cue.getAttribute('data-step-cue-margin'), '1')
+    assert.equal(cue.textContent, '')
+  }
+  assert.equal(cues[2].getAttribute('data-step-cue-explicit'), 'Draw again')
+  assert.equal(cues[3].getAttribute('data-step-cue-explicit'), '')
+  // The older form is unchanged: its words are its inline label.
+  assert.equal(cues[4].hasAttribute('data-step-cue-margin'), false)
   assert.equal(cues[4].textContent, '› Flip coins')
-  assert.equal(paragraphs[3].textContent, 'Old form› Flip coins')
-
-  // Clicking and hiding are the cue's, as before: each cue steps to the fragment after it.
+  // Click and hide stay the cue's: each steps to the fragment after it.
   assert.deepEqual([...cues].slice(1).map(cue => cue.getAttribute('data-cue-step')), ['1', '2', '3', '4'])
-  document.querySelectorAll('.fragment')[0].classList.add('visible')
-  syncStepCues(document)
-  assert.equal(cues[1].getAttribute('data-cue-satisfied'), 'true')
-  assert.equal(cues[2].hasAttribute('data-cue-satisfied'), false)
-
-  // After it runs the outline title is unchanged, and running again moves nothing.
+  // The outline keeps a labelled cue's words, before and after the runtime.
   assert.equal(extractDeckSlideOutline(slide, 0).title, 'Then we decide.')
   initStepCues(document, reveal)
-  assert.equal(paragraphs[0].textContent, 'Now we make the calls.')
+  assert.equal(paragraphs[0].textContent, 'Now we make the calls. And more.')
+})
+
+test('margin labels sit in one column off the slide to the right, stacked by line; arrows sit under the cued words and turn once reached', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>
+    <div class="reveal"><div class="slides">
+      <section>
+        <p id="p1">We <span id="a" class="step-cue" data-label="sample">take</span> some and <span id="b" class="step-cue" data-label="rerun">rerun</span> it.</p>
+        <p id="p2">Then <span id="c" class="step-cue"></span></p>
+        <div class="fragment">one</div>
+        <div class="fragment">two</div>
+        <div class="fragment">three</div>
+      </section>
+    </div></div>
+  </body></html>`)
+  const { document } = dom.window
+  const section = document.querySelector('section')
+  // A 1290-wide slide drawn at half size, 300 wide of content overflow.
+  const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height })
+  let contentWidth = 1290, contentHeight = 700
+  Object.defineProperty(section, 'offsetWidth', { value: 1290 })
+  Object.defineProperty(section, 'scrollWidth', { get: () => contentWidth })
+  Object.defineProperty(section, 'scrollHeight', { get: () => contentHeight })
+  section.getBoundingClientRect = () => box(100, 50, 645, 350)
+  // Cue a and b share a line (y 60..70 on screen = 20..40 on the slide); c is below.
+  const lineOf = { a: [box(130, 60, 20, 10)], b: [box(200, 60, 25, 10)], c: [box(140, 90, 0, 10)] }
+  for (const id of Object.keys(lineOf)) document.getElementById(id).getClientRects = () => lineOf[id]
+  const reveal = makeRevealStub()
+  installDeckStepCues(document, reveal)
+  const label = id => document.getElementById(id).__tldaMarginLabel
+  const size = 16 * 0.72
+  // One column, just past the slide's edge, whatever the line.
+  for (const id of ['a', 'b', 'c']) assert.equal(label(id).style.left, Math.round(1290 + 16 * 0.5) + 'px', id)
+  assert.equal(label('a').textContent, '› sample')
+  assert.equal(label('c').textContent, '›')
+  // Beside its line; a second label on the same line stacks 4px below the first.
+  const topA = parseInt(label('a').style.top), topB = parseInt(label('b').style.top), topC = parseInt(label('c').style.top)
+  assert.equal(topA, Math.round(20 + (20 - size) / 2))
+  assert.equal(topB, Math.round(topA + size + 4))
+  assert.equal(topC, Math.round(80 + (20 - size) / 2))
+  // Labels live in the slide's own layer, never in the text.
+  const layer = section.querySelector(':scope > .step-cue-layer')
+  assert.ok(layer && layer.contains(label('a')))
+  assert.equal(document.getElementById('p1').textContent, 'We take some and rerun it.')
+  // An arrow pair under each cued word, none under a cue without words.
+  const arrows = layer.querySelectorAll('.step-cue-under .quiet-arrow')
+  assert.equal(arrows.length, 4)
+  const shaft = layer.querySelector('.step-cue-under .arrow-fwd line')
+  assert.equal(Number(shaft.getAttribute('x1')), 60)
+  assert.equal(Number(shaft.getAttribute('y1')), Math.round((40 + 3.5) * 2) / 2)
+  assert.equal(layer.querySelectorAll('.quiet-arrow.arrow-fwd.shown').length, 2, 'not reached: arrows point on')
+  // Its step reached: the arrow turns back and the label is done.
+  document.querySelectorAll('.fragment')[0].classList.add('visible')
+  reveal.emit('fragmentshown')
+  const a = document.getElementById('a')
+  assert.equal(a.getAttribute('data-cue-satisfied'), 'true')
+  assert.equal(label('a').getAttribute('data-cue-satisfied'), 'true')
+  // All three cues come before the same first fragment, so both arrows turn.
+  assert.equal(layer.querySelectorAll('.quiet-arrow.arrow-bwd.shown').length, 2)
+  // A done margin cue keeps its words: only its label goes.
+  assert.notEqual(dom.window.getComputedStyle(a).opacity, '0')
+  // A step that moves the text moves the arrow and label with it.
+  lineOf.a = [box(130, 120, 20, 10)]
+  reveal.emit('fragmentshown')
+  assert.ok(parseInt(label('a').style.top) > 100, 'label follows its line')
+  const arrowOfA = [...layer.querySelectorAll('.step-cue-under .arrow-bwd line')].find(line => Number(line.getAttribute('x2')) === 100)
+  assert.equal(Number(arrowOfA.getAttribute('y1')), Math.round((160 + 3.5) * 2) / 2, 'arrow follows its line')
+  // A label click is its cue's click.
+  let clicked = 0
+  document.getElementById('b').addEventListener('click', () => clicked++)
+  label('b').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  assert.equal(clicked, 1)
+  // The canvas asks for a label's place and gets its cue's.
+  assert.deepEqual(dom.window.__tldaStepCueTarget(label('b')), dom.window.__tldaStepCueTarget(document.getElementById('b')))
+  // Overflowing content moves the column out past it.
+  contentWidth = 1500
+  contentHeight = 720
+  reveal.emit('slidechanged')
+  assert.equal(label('a').style.left, Math.round(1500 + 16 * 0.5) + 'px')
 })
 
 test('zero-layout-width CSS anchors .step-cue at width: 0 with overflowing nowrap label and print hiding', () => {
@@ -398,7 +469,7 @@ test('injectSlidesBridge and injectPublicationBridge wire step-cue head CSS, ins
     // Verify .step-cue spans were decorated by installDeckStepCues
     const cues = document.querySelectorAll('.step-cue')
     assert.equal(cues.length, 2)
-    assert.equal(cues[0].textContent, '›')
+    assert.equal(cues[0].getAttribute('data-step-cue-margin'), '1')
     assert.equal(cues[1].textContent, '› Simulation')
 
     // Clicking a cue goes to its own place: its slide at its fragment's step.
@@ -583,4 +654,38 @@ test('cue steps are numbered as chapters number them: k is the state once fragme
   } finally {
     dom.window.close()
   }
+})
+
+test('a margin cue inside a fragment that is not shown has no label or arrow', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body><div class="reveal"><div class="slides"><section>
+    <div class="r-stack">
+      <p class="fragment current-visible" data-fragment-index="0">First <span id="x" class="step-cue" data-label="one">layer</span></p>
+      <p class="fragment" data-fragment-index="1">Second <span id="y" class="step-cue" data-label="two">layer</span></p>
+    </div>
+  </section></div></div></body></html>`)
+  const { document } = dom.window
+  const section = document.querySelector('section')
+  const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height })
+  Object.defineProperty(section, 'offsetWidth', { value: 1000 })
+  section.getBoundingClientRect = () => box(0, 0, 1000, 600)
+  for (const id of ['x', 'y']) document.getElementById(id).getClientRects = () => [box(50, 50, 40, 20)]
+  const reveal = makeRevealStub()
+  installDeckStepCues(document, reveal)
+  const x = document.getElementById('x'), y = document.getElementById('y')
+  const arrowsShown = () => section.querySelectorAll('.quiet-arrow.shown').length
+  assert.equal(x.__tldaMarginLabel.getAttribute('data-cue-offstage'), 'true')
+  assert.equal(y.__tldaMarginLabel.getAttribute('data-cue-offstage'), 'true')
+  assert.equal(arrowsShown(), 0)
+  const [first, second] = document.querySelectorAll('.fragment')
+  first.classList.add('visible', 'current-fragment')
+  reveal.emit('fragmentshown')
+  assert.equal(x.__tldaMarginLabel.hasAttribute('data-cue-offstage'), false)
+  assert.equal(y.__tldaMarginLabel.getAttribute('data-cue-offstage'), 'true')
+  assert.equal(arrowsShown(), 1)
+  // The next layer replaces the first: a current-visible layer past its step is gone.
+  first.classList.remove('current-fragment')
+  second.classList.add('visible', 'current-fragment')
+  reveal.emit('fragmentshown')
+  assert.equal(x.__tldaMarginLabel.getAttribute('data-cue-offstage'), 'true')
+  assert.equal(y.__tldaMarginLabel.hasAttribute('data-cue-offstage'), false)
 })
