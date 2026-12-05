@@ -31,7 +31,6 @@ test('declared TeX documents are build targets without an externaldocument edge'
     { path: 'revision/supplementary_appendix.tex', format: 'svg' },
   ], {
     mainFile: 'revision/manuscript.tex',
-    format: 'svg',
     xrSiblings: ['revision/manuscript.tex'],
   }), [
     'revision/manuscript.tex',

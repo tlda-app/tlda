@@ -42,8 +42,38 @@ export function normalizeDocumentRoots(documentRoots, { mainFile = null, mainFor
   return result
 }
 
-export function latexDocumentRootPaths(documentRoots, { mainFile = null, format = 'svg', xrSiblings = [] } = {}) {
-  const declared = normalizeDocumentRoots(documentRoots, { mainFile, format })
+/**
+ * The root format whose adapter runs a project's build.
+ *
+ * A project has no format; its roots do. A build still writes one manifest per
+ * project, so until each root has its own, one format among the declared roots
+ * owns it: the first of BUILD_OWNER_ORDER present. TeX roots beside another
+ * owner build as peer documents in the same build (other-documents.mjs).
+ * Markdown and Lean roots are served from source and own the build only when
+ * nothing else does. Null when the project declares no document.
+ */
+const BUILD_OWNER_ORDER = ['qmd', 'html', 'slides', 'svg', 'pdf', 'markdown']
+
+export function buildFormatOf(project) {
+  const formats = new Set(normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null }).map(root => root.format))
+  return BUILD_OWNER_ORDER.find(format => formats.has(format)) ?? null
+}
+
+/**
+ * Declared roots this build does not render: a second format that needs its
+ * own build (a PDF beside a paper) while one owner writes the project's single
+ * manifest. TeX roots are not among them unless TeX owns the build — they are
+ * peers (other-documents.mjs) — and Markdown and Lean need no build.
+ */
+export function rootsOutsideBuild(project) {
+  const owner = buildFormatOf(project)
+  const built = new Set([owner, 'svg', 'markdown', 'lean'])
+  return normalizeDocumentRoots(project?.documentRoots, { mainFile: project?.mainFile ?? null })
+    .filter(root => !built.has(root.format))
+}
+
+export function latexDocumentRootPaths(documentRoots, { mainFile = null, xrSiblings = [] } = {}) {
+  const declared = normalizeDocumentRoots(documentRoots, { mainFile })
     .filter(root => root.format === 'svg' && /\.tex$/i.test(root.path))
     .map(root => root.path)
   return [...new Set([mainFile, ...declared, ...xrSiblings].filter(Boolean))]

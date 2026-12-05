@@ -7,6 +7,7 @@ import { buildAdapterFor } from './build-adapter-registry.mjs'
 import { normalizeBuildTimings } from './build-timings.mjs'
 import { buildOtherDocuments, stashOtherDocumentOutputs } from './other-documents.mjs'
 import { compileTexDocument } from './build-runner.mjs'
+import { buildFormatOf, rootsOutsideBuild } from '../../shared/document-roots.mjs'
 
 /**
  * The one success boundary for every renderer adapter.
@@ -58,11 +59,15 @@ export async function buildDocument(project, context, services = {}) {
   // builder. `buildDocument` already holds the record -- it is this function's
   // first argument -- so passing it removes the re-read rather than adding a
   // source of truth.
-  // A LaTeX project's TeX roots are its own adapter's targets; in a project of
-  // another format they are peer documents built in the same build
+  // When TeX roots own the build they are the adapter's own targets; beside
+  // roots of another format they are peer documents built in the same build
   // (other-documents.mjs), with this build's one completion.
   const stash = adapter.renderer === 'latex' ? null : stashOtherDocumentOutputs(context.name, project)
+  const outside = rootsOutsideBuild(project)
   const run = async addLog => {
+    for (const root of outside) {
+      (addLog ?? context.log ?? console.log)(`[documents] ${root.path} (${root.format}) is not built: a build writes one manifest per project, and this project's belongs to its ${buildFormatOf(project)} roots`)
+    }
     const built = await adapter.build({ ...context, project, log: addLog ?? context.log, view: adapter.view })
     if (!stash || !built?.manifest || built.disposition === 'superseded') return built
     return buildOtherDocuments(context.name, stash, built, {

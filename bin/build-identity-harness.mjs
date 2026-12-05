@@ -70,6 +70,18 @@ const CASES = {
   'markdown': { format: 'markdown', mainFile: 'index.md', files: { 'index.md': '# Notes\n\nSome *text*.\n' } },
   'qmd-chapter': { format: 'qmd', mainFile: 'chapter.qmd', files: { 'chapter.qmd': '---\ntitle: Chapter\n---\n\n## One\n\nProse.\n' } },
   'qmd-deck': { format: 'qmd', mainFile: 'deck.qmd', files: { 'deck.qmd': '---\ntitle: Deck\nformat: revealjs\n---\n\n## One\n\nFirst.\n\n## Two\n\nSecond.\n' } },
+  'html': { format: 'html', mainFile: 'page.html', files: { 'page.html': '<!doctype html><html><head><title>Page</title></head><body><h1>Page</h1><p>Text.</p></body></html>\n' } },
+  'slides': { format: 'slides', mainFile: 'deck.html', roots: [{ path: 'deck.html', format: 'slides' }],
+    files: { 'deck.html': '<!doctype html><html><head><title>Deck</title></head><body><div class="reveal"><div class="slides"><section class="slide level2"><h2>One</h2></section><section class="slide level2"><h2>Two</h2></section></div></div></body></html>\n' } },
+  // Mixed roots: the owner by precedence, and TeX as a peer beside a deck.
+  'latex-with-notes': { format: 'svg', mainFile: 'main.tex', roots: [{ path: 'main.tex', format: 'svg' }, { path: 'notes.md', format: 'markdown' }],
+    files: { 'main.tex': '\\documentclass{article}\\begin{document}Paper.\\end{document}\n', 'notes.md': '# Notes\n' } },
+  // Control, and the intended change: a stale project format that disagrees
+  // with the declared roots. Main routes it by the format; the roots route it now.
+  'stale-format': { format: 'qmd', mainFile: 'main.tex', roots: [{ path: 'main.tex', format: 'svg' }],
+    files: { 'main.tex': '\\documentclass{article}\\begin{document}Paper.\\end{document}\n' } },
+  'qmd-with-tex': { format: 'qmd', mainFile: 'deck.qmd', roots: [{ path: 'deck.qmd', format: 'qmd' }, { path: 'paper.tex', format: 'svg' }],
+    files: { 'deck.qmd': '---\ntitle: Deck\nformat: revealjs\n---\n\n## One\n\nFirst.\n', 'paper.tex': '\\documentclass{article}\\begin{document}Paper.\\end{document}\n' } },
 }
 
 const results = {}

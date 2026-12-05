@@ -4,6 +4,7 @@ import { buildQuartoProject } from './build-quarto-project.mjs'
 import { buildPdfDocument } from './build-pdf.mjs'
 import { buildHtmlDocument, buildSlidesDocument } from './format-builders.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
+import { buildFormatOf } from '../../shared/document-roots.mjs'
 
 const adapters = [
   { id: 'latex-slides', renderer: 'latex', documentFormat: 'slides', ownsCompletion: true, view: {
@@ -43,12 +44,25 @@ export function registeredBuildAdapters() {
   return adapters.map(({ build: _build, ...descriptor }) => ({ ...descriptor }))
 }
 
+// The adapter for each root format that owns a build (buildFormatOf).
+const ADAPTER_FOR_ROOT_FORMAT = {
+  svg: 'latex', markdown: 'markdown', qmd: 'quarto', pdf: 'native-pdf', html: 'identity-html', slides: 'identity-slides',
+}
+
 export function buildAdapterFor(project) {
+  const format = buildFormatOf(project)
+  // Beamer is the one LaTeX root whose build differs, and it is still read off
+  // the record's axes; a per-root \documentclass{beamer} check replaces this.
   const axes = documentAxes(project)
-  const adapter = adapters.find(candidate => candidate.renderer === axes.renderer
-    && (!candidate.sourceFormat || candidate.sourceFormat === axes.sourceFormat)
-    && (!candidate.documentFormat || candidate.documentFormat === axes.documentFormat))
-  if (!adapter) throw new Error(`No build adapter registered for ${axes.sourceFormat}/${axes.renderer}/${axes.documentFormat}`)
+  const id = format === 'svg' && axes.renderer === 'latex' && axes.documentFormat === 'slides'
+    ? 'latex-slides' : ADAPTER_FOR_ROOT_FORMAT[format]
+  const adapter = adapters.find(candidate => candidate.id === id)
+  if (!adapter) {
+    const roots = JSON.stringify(project?.documentRoots ?? null)
+    throw new Error(format
+      ? `No build adapter registered for document root format ${format}`
+      : `Project ${project?.name ?? '(unnamed)'} declares no document root to build (documentRoots ${roots}, mainFile ${JSON.stringify(project?.mainFile ?? null)})`)
+  }
   return adapter
 }
 

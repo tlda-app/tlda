@@ -2,11 +2,31 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildAdapterFor, registeredBuildAdapters } from './build-adapter-registry.mjs'
 import { buildDocument } from './build-document.mjs'
+import { rootsOutsideBuild } from '../../shared/document-roots.mjs'
 
-test('PDF and Beamer resolve through the document build registry', () => {
-  assert.equal(buildAdapterFor({ sourceFormat: 'pdf', renderer: 'identity', documentFormat: 'paged' }).id, 'native-pdf')
-  assert.equal(buildAdapterFor({ sourceFormat: 'tex', renderer: 'latex', documentFormat: 'slides' }).id, 'latex-slides')
+test('the build adapter comes from the declared roots, never a project format', () => {
+  const rooted = (...roots) => ({ documentRoots: roots.map(([path, format]) => ({ path, format })) })
+  assert.equal(buildAdapterFor(rooted(['paper.pdf', 'pdf'])).id, 'native-pdf')
+  assert.equal(buildAdapterFor(rooted(['main.tex', 'svg'])).id, 'latex')
+  // A stale project format does not route the build.
+  assert.equal(buildAdapterFor({ format: 'qmd', ...rooted(['main.tex', 'svg']) }).id, 'latex')
+  // One root format owns the build while it writes one manifest per project.
+  assert.equal(buildAdapterFor(rooted(['main.tex', 'svg'], ['notes.md', 'markdown'])).id, 'latex')
+  assert.equal(buildAdapterFor(rooted(['deck.qmd', 'qmd'], ['paper.tex', 'svg'])).id, 'quarto')
+  assert.equal(buildAdapterFor(rooted(['main.tex', 'svg'], ['scan.pdf', 'pdf'])).id, 'latex')
+  assert.equal(buildAdapterFor(rooted(['notes.md', 'markdown'])).id, 'markdown')
+  // Beamer is still read from the record's axes until a per-root check replaces it.
+  assert.equal(buildAdapterFor({ ...rooted(['talk.tex', 'svg']), sourceFormat: 'tex', renderer: 'latex', documentFormat: 'slides' }).id, 'latex-slides')
+  assert.throws(() => buildAdapterFor({ name: 'empty', documentRoots: [] }), /declares no document root/)
   assert.ok(registeredBuildAdapters().some(adapter => adapter.renderer === 'latex'))
+})
+
+test('a root of a second built format is named as outside the build', () => {
+  const project = { documentRoots: [
+    { path: 'main.tex', format: 'svg' }, { path: 'scan.pdf', format: 'pdf' }, { path: 'notes.md', format: 'markdown' },
+  ] }
+  assert.deepEqual(rootsOutsideBuild(project), [{ path: 'scan.pdf', format: 'pdf' }])
+  assert.deepEqual(rootsOutsideBuild({ documentRoots: [{ path: 'deck.qmd', format: 'qmd' }, { path: 'paper.tex', format: 'svg' }] }), [])
 })
 
 test('one BuildResult completion boundary versions then publishes every adapter', async () => {

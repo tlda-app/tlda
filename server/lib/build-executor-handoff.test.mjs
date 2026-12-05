@@ -349,7 +349,7 @@ test('cache a published paper reading refresh for the next accepted worker', asy
   const { root, instance } = instanceTree()
   try {
     const cached = []
-    const handoff = createHandoff({ job: { name: 'paper', project: { format: 'svg' }, stagePath: join(root, 'stage') },
+    const handoff = createHandoff({ job: { name: 'paper', project: { documentRoots: [{ path: 'main.tex', format: 'svg' }] }, stagePath: join(root, 'stage') },
       send() {}, onCache: from => cached.push(from) })
     const channel = { send() {} }
     for (const [id, items] of [['source'], ['source', 'output']].entries()) {

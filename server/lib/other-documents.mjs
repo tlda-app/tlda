@@ -7,15 +7,15 @@ import { otherTexRootPaths } from './document-columns.mjs'
 /**
  * A project is a set of peer documents, and each builds with its own format's
  * adapter inside the one project build (Skip, 2026-12-01: "yes thank you each
- * document"; "i thought we didnt have main documents"). The project record's
- * format names the adapter for the roots of that format; this module builds
+ * document"; "i thought we didnt have main documents"). One root format owns
+ * the build and its manifest (buildFormatOf); this module builds
  * the roots of the other formats beside them -- today TeX roots, a TeX paper
  * beside a deck -- through the same compile phase a LaTeX project's own build
  * runs, and one completion for the whole build. Markdown and Lean roots need
  * no build: they are served from source.
  *
  * Their outputs are texBase-prefixed files in the project's output, where the
- * live page renderer looks. The record format's adapter may clear the output (a Quarto
+ * live page renderer looks. The owning format's adapter may clear the output (a Quarto
  * link does), so the previous outputs are set aside before it runs and put
  * back when nothing the document reads has changed; otherwise it recompiles.
  */
@@ -25,7 +25,7 @@ function texFilesOf(dir, texBases) {
   return readdirSync(dir).filter(file => texBases.some(base => file.startsWith(`${base}.`) || file.startsWith(`${base}-`)))
 }
 
-/** Before the record format's adapter runs: set the other documents' previous outputs aside. */
+/** Before the owning format's adapter runs: set the other documents' previous outputs aside. */
 export function stashOtherDocumentOutputs(name, project) {
   const roots = otherTexRootPaths(project)
   const previous = (Array.isArray(project?.otherTexTargets) ? project.otherTexTargets : []).filter(target => target?.texBase)
@@ -63,7 +63,7 @@ function unchanged(stash, changedFiles) {
 }
 
 /**
- * After the record format's adapter: compile (or carry forward) the other
+ * After the owning format's adapter: compile (or carry forward) the other
  * documents and fold their outcome into the build's one result. A failure
  * leaves every other document published and the build `partial`, naming it.
  */
@@ -115,7 +115,7 @@ export async function buildOtherDocuments(name, stash, result, { sourceRevision 
 
 /**
  * Whether a change is read by one of the other documents, so a project build
- * the record format's roots would skip still runs. Unknown -- a root without a recorded
+ * the owning format's roots would skip still runs. Unknown -- a root without a recorded
  * previous build, or no dependency list for it -- reads as yes.
  */
 export function otherDocumentsRead(project, changedFiles, liveOutputDir) {

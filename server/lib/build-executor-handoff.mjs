@@ -3,6 +3,7 @@ import { relative, sep } from 'node:path'
 
 import { EXECUTOR_PATH_ARGUMENTS, colocatedPublishStagePath } from './build-executor-protocol.mjs'
 import { cloneTree } from './tree-clone.mjs'
+import { buildFormatOf } from '../../shared/document-roots.mjs'
 
 /**
  * The instance's address on the executor's rsync module.
@@ -86,7 +87,7 @@ export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, o
   function forwardPublication(message, channel, instanceProject, envelope) {
     // A reading refresh publishes the whole ordinary paper output as well.
     const items = message.a?.[5]
-    const completePaper = job.project?.format === 'svg' && items?.includes('source') && items.includes('output')
+    const completePaper = buildFormatOf(job.project) === 'svg' && items?.includes('source') && items.includes('output')
     if (message.m === 'publishBuildInstance' && (!Array.isArray(items) || completePaper)) {
       publications.set(message.id, { instanceProject, channel })
     }

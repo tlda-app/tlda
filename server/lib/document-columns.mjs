@@ -7,7 +7,7 @@ import { readProjectPartsManifestAsync } from './project-parts-scanner.mjs'
 import { scanMarkdownDependencyClosureAsync } from '../../shared/markdown-deps.mjs'
 import { titleFromMarkdown } from '../../shared/markdown-title.mjs'
 import { readSourceScanText } from './source-scan-text.mjs'
-import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+import { buildFormatOf, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { isSourcePart } from '../../shared/project-parts.mjs'
 import { sourcePartOutputFile } from './source-parts-index.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
@@ -107,11 +107,11 @@ export function unbuiltSourcePageFile(path) {
   return `${String(path || '').replace(/\\/g, '/').replace(/^\/+/, '')}.html`
 }
 
-// The TeX roots of a project whose record format is not LaTeX: peer documents
-// built beside the record format's roots (other-documents.mjs). Empty for a
-// LaTeX project, whose TeX roots are its own adapter's targets.
+// The TeX roots of a project whose build another root format owns: peer
+// documents built beside that format's roots (other-documents.mjs). Empty when
+// TeX owns the build, since its TeX roots are then its own adapter's targets.
 export function otherTexRootPaths(project) {
-  if (!project || documentAxes(project).renderer === 'latex') return []
+  if (!project || buildFormatOf(project) === 'svg') return []
   const paths = []
   for (const root of Array.isArray(project.documentRoots) ? project.documentRoots : []) {
     if (root?.format !== 'svg' || typeof root.path !== 'string' || !/\.tex$/i.test(root.path)) continue

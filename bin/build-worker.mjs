@@ -11,7 +11,7 @@ import { finalizeBuildVersion, getBuildReporter, setBuildReporter, setBuildOutpu
 import { getProjectsDir, initProjectStore, readProject, projectDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
 import { reasonWithStack } from '../server/lib/child-output.mjs'
 import { ordinaryRootsToCompile } from '../server/lib/build-quarto-project.mjs'
-import { quartoDocumentRootPaths } from '../shared/document-roots.mjs'
+import { buildFormatOf, quartoDocumentRootPaths } from '../shared/document-roots.mjs'
 import { describeArtifactMiss, retainedArtifact } from '../server/lib/build-artifacts.mjs'
 import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
@@ -227,7 +227,7 @@ export function declaredRootOf(project) {
   const stored = Array.isArray(project?.documentRoots) ? project.documentRoots : []
   const paths = stored.map(entry => (typeof entry === 'string' ? entry : entry?.path)).filter(Boolean)
   const roots = paths.length > 0 ? [...new Set(paths.map(clean))] : project?.mainFile ? [clean(project.mainFile)] : []
-  return project?.format === 'qmd' ? quartoDocumentRootPaths(roots, project) : roots
+  return buildFormatOf(project) === 'qmd' ? quartoDocumentRootPaths(roots, project) : roots
 }
 
 
@@ -315,7 +315,7 @@ export async function renderRelevance(msg, lifecycle) {
     // would silently adopt any suppression the function grows later, and two of
     // the verdicts it already returns must not suppress a render.
     const outsideTree = decision.build === false && decision.reason === 'outside-tree'
-    const inspectReading = outsideTree && !forceRebuild && project.format === 'svg' && scopeChangedFiles.some(candidateReadingChange)
+    const inspectReading = outsideTree && !forceRebuild && buildFormatOf(project) === 'svg' && scopeChangedFiles.some(candidateReadingChange)
     const ordinaryRoots = declaredRootOf(project)
     // Item-local config, extensions and shared inputs may occur only in the
     // named build tree. Equal source closures alone cannot suppress a render.
@@ -358,7 +358,7 @@ export async function renderRelevance(msg, lifecycle) {
     const unchangedBuiltSource = !rootsChanged && sameBuildTree
       && scopeChangedFiles.length === 0
       && existsSync(join(projectDir(msg.name), 'output'))
-      && (project?.format !== 'qmd' || roots.every(root => !!retainedArtifact(msg.name, root, msg.branch || 'main')))
+      && (buildFormatOf(project) !== 'qmd' || roots.every(root => !!retainedArtifact(msg.name, root, msg.branch || 'main')))
     return {
       inspectReading, successfulBuildHead,
       skip: (unchangedBuiltSource || (outsideTree && !rootsChanged)) && !forceRebuild,
@@ -607,7 +607,7 @@ process.on('message', async (msg) => {
     const relevance = msg.kind === 'parts' ? null : await renderRelevance(msg, lifecycle)
     // One row is one full project build. The document coordinate is gone from
     // the queue, so there is no chapter row and no scope row to distinguish.
-    const isQmd = acceptedProject?.format === 'qmd'
+    const isQmd = buildFormatOf(acceptedProject) === 'qmd'
     const beforeMaterializeAt = Date.now()
     // Declared here because the buildDocument call is in a nested block and the
     // span line reads them.
@@ -698,7 +698,7 @@ process.on('message', async (msg) => {
       }
 
       // THE DISPATCH IS GONE. Every format now goes through `buildDocument()`,
-      // which picks the adapter from the project's three axes and owns the
+      // which picks the adapter from the project's root formats and owns the
       // completion tail. What used to be here was a map from `project.format`
       // to a builder, plus a fall-through to `runBuild` for everything else.
       //

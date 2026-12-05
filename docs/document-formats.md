@@ -27,6 +27,11 @@ searchable-text geometry, and the available source-mapping mode. Its `view`
 capabilities are the sole runtime viewer behavior contract.
 
 Renderer adapters are registered in `server/lib/build-adapter-registry.mjs`.
+The adapter is chosen from the project's document roots, never from a project
+format: `buildFormatOf()` (`shared/document-roots.mjs`) names the one root
+format that owns the build and its manifest, TeX roots beside another owner
+build as peers, and a root of a second built format is named in the build log
+as not built.
 Each returns one `BuildResult`, and `buildDocument()` is the completion
 boundary. For an adapter that does not set `ownsCompletion` it owns the build
 log — those run inside `withBuildLog`, so a build that throws still leaves its

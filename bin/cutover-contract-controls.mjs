@@ -36,7 +36,7 @@ import { join } from 'node:path'
 const { setBuildReporter } = await import('../server/lib/build-runner.mjs')
 const {
   closeProjectStore, createProject, initProjectStore, outputDir, projectDir, readProject,
-  sourceLifecycleStore, updateProject,
+  sourceLifecycleStore,
 } = await import('../server/lib/project-store.mjs')
 const { missingDeclaredMainFile } = await import('../server/lib/build-decision.mjs')
 const { buildAdapterFor } = await import('../server/lib/build-adapter-registry.mjs')
@@ -293,10 +293,9 @@ await control('both halves of the boundary load', 'GREEN', null, async () => {
 await control('a failed build through the boundary writes build.log', 'GREEN', null, async () => {
   const root = trackTemp('cutover-buildlog-')
   await initProjectStore(root)
-  createProject({ name: 'deck', mainFile: 'deck.html' })
+  createProject({ name: 'deck', documentRoots: [{ path: 'deck.html', format: 'slides' }] })
   mkdirSync(join(root, 'deck', 'source'), { recursive: true })
   writeFileSync(join(root, 'deck', 'source', 'deck.html'), '<html><body><p>not a reveal deck</p></body></html>')
-  await updateProject('deck', { format: 'slides' })
   setBuildReporter(QUIET_REPORTER)
   const project = await readProject('deck')
   await assert.rejects(

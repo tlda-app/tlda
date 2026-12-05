@@ -77,12 +77,11 @@ import { clearSynctexCache } from './synctex-query.mjs'
 import { generateWordSynctexSourceTree } from './word-synctex.mjs'
 import { bibliographyInputs, bibliographyInputsChanged, bibliographyRunReason } from './build-bibliography-decision.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
-import { latexDocumentRootPaths } from '../../shared/document-roots.mjs'
+import { buildFormatOf, latexDocumentRootPaths } from '../../shared/document-roots.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 import { normalizeBuildTimings } from './build-timings.mjs'
 import { completedBuildEvent } from './build-completion.mjs'
-import { documentAxes, sourceFormat } from '../../shared/document-formats.mjs'
 import { orientationWarnings } from './orientation-warnings.mjs'
 import { sourceLabelNames, sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
 import { collectReadingBlocks, currentReadingIndex, leanReadingWarnings, leanReadingRefusalWarnings } from './lean-reading.mjs'
@@ -2083,7 +2082,7 @@ function detectXrSiblings(srcDir, mainFile, tree) {
 export function texRenderRoots(project, srcDir, tree) {
   const mainFile = project.mainFile || 'main.tex'
   return latexDocumentRootPaths(project.documentRoots, {
-    mainFile, format: project.format, xrSiblings: detectXrSiblings(srcDir, mainFile, tree),
+    mainFile, xrSiblings: detectXrSiblings(srcDir, mainFile, tree),
   })
 }
 
@@ -2273,7 +2272,7 @@ export async function recordBuildVersion({
   const afterCommitSnapshotAt = Date.now()
   // A paper's section orientations, read from the version just recorded, go
   // in its document warnings (orientation-warnings.mjs).
-  if (project && sourceFormat(project) === 'tex') {
+  if (project && buildFormatOf(project) === 'svg') {
     warnings = [...(warnings || []), ...await orientationWarnings(shadowRepoDir(name))]
     // A cited Lean quotation that diverges from the paper is a build warning.
     warnings = [...warnings, ...leanReadingWarnings(outputDir(name))]
@@ -2450,7 +2449,7 @@ export async function finalizeBuildVersion({
     // successes legitimately have no page-info; they still publish a completion
     // with no eligible decks. Missing Quarto metadata remains an actual failure.
     const project = await readProject(name)
-    const pages = documentAxes(project).renderer === 'quarto'
+    const pages = buildFormatOf(project) === 'qmd'
       ? JSON.parse(await import('node:fs/promises').then(fs =>
         fs.readFile(join(projDir || projectDir(name), 'output', 'page-info.json'), 'utf8')))
       : []

@@ -7314,8 +7314,8 @@ app.use('/docs', async (req, res, next) => {
       }
     }
 
-    // A LaTeX project's targets, and the TeX documents of a project whose
-    // record format is another (other-documents.mjs).
+    // The LaTeX build's targets, and the TeX documents built beside another
+    // owning format (other-documents.mjs).
     const targets = [
       ...(Array.isArray(project?.targets) ? project.targets : []),
       ...(Array.isArray(project?.otherTexTargets) ? project.otherTexTargets : []),
@@ -7416,7 +7416,7 @@ app.use('/docs', async (req, res, next) => {
           const source = sourceBytes.toString('utf8')
           markdownTiming.mark()
           if (column.format === 'tex-source') {
-            // A TeX root of a project whose record format is another: its built
+            // A TeX root beside another owning format: its built
             // pages when the last build compiled it, else its live source, unbuilt.
             const { renderBuiltTexHtml, renderUnbuiltSourceHtml } = await import('./lib/unbuilt-source-page.mjs')
             // The document's own synctex lookup lays its source bands over the pages.

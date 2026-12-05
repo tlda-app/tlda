@@ -225,6 +225,7 @@ import { buildAsQueued, setBuildSubmissionReader } from './project-revision-stat
 import { planLifecycleReconciliation, summarizeReconciliation } from './lifecycle-reconciliation.mjs'
 import { reportBuildFailure } from './build-runner.mjs'
 import { emitBuildComplete } from './webhooks.mjs'
+import { buildFormatOf } from '../../shared/document-roots.mjs'
 
 async function patchShape(docName, shapeId, propsPatch) {
   try {
@@ -602,7 +603,7 @@ function pathEntryExists(path) {
 }
 
 function latexTargetRenderMaps(project) {
-  if (!project || project.format !== 'svg') return []
+  if (!project || buildFormatOf(project) !== 'svg') return []
   const targets = Array.isArray(project.targets) && project.targets.length > 0
     ? project.targets
     : [{
@@ -1223,7 +1224,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     // comparison would refuse every build of it forever.
     if (replacedItems.includes('source')
       && staging.includes('output')
-      && !MARKERLESS_FORMATS.has((await readProject(name))?.format)
+      && !MARKERLESS_FORMATS.has(buildFormatOf(await readProject(name)))
       && existsSync(join(liveProject, 'output', 'page-info.json'))
       && !existsSync(join(instanceProject, 'output', 'page-info.json'))) {
       const reason = 'the staged output has no page-info.json, so this render never reached end assembly; refusing to swap it over a live tree that has one'
@@ -1360,7 +1361,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         && !scopedApply.has('source')
       const carryProject = carrySourceMaps ? await readProject(name) : null
       let trackedInExpectedHead = null
-      if (carryProject?.format === 'svg' && expectedHead) {
+      if (carryProject && buildFormatOf(carryProject) === 'svg' && expectedHead) {
         const priorRev = await lifecycle.readRevision(expectedHead)
         if (priorRev?.manifest) trackedInExpectedHead = new Set(priorRev.manifest)
       }
@@ -1375,7 +1376,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
           moveLiveAssetsIntoStaged(transaction, old[item], staged, movedIn)
           mark('assetMovesEnd')
         }
-        if (item === 'source' && carryProject?.format === 'svg' && old.source && existsSync(staged)) {
+        if (item === 'source' && carryProject && buildFormatOf(carryProject) === 'svg' && old.source && existsSync(staged)) {
           carryLiveRenderMapsIntoStagedSource(carryProject, old.source, staged, trackedInExpectedHead)
         }
         if (existsSync(staged)) {
@@ -2570,7 +2571,7 @@ export async function rerunFailedRevision(project, expectedRevision) {
   // documents under its current membership — never an obsolete full-book
   // scope. Document-addressed rows and every other format keep the
   // per-row path below; TeX behavior is unchanged.
-  if ((await readProject(project))?.format === 'qmd'
+  if (buildFormatOf(await readProject(project)) === 'qmd'
     && rows.length > 0
     && rows.every(row => !(row.document_root || ''))
     && typeof queue.store.removeTerminalRevision === 'function') {

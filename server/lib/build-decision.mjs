@@ -9,6 +9,7 @@
 import { existsSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { outputDir, sourceDir } from './project-store.mjs'
+import { buildFormatOf } from '../../shared/document-roots.mjs'
 
 /**
  * The project's declared main file, when the source tree does not contain it.
@@ -54,7 +55,7 @@ export function missingMainFileMessage(name, declared) {
  *   - reason: human-readable explanation
  */
 export function shouldBuildOnPush(project, name, { changedFiles = [], anyChanged = false, building = false, ready = false } = {}) {
-  const format = project.format
+  const format = buildFormatOf(project)
 
   if (format === 'svg' && Number(project.pages || 0) === 0 && building) {
     return { build: false, eager: false, reason: 'already-building' }
