@@ -1,7 +1,6 @@
 import { join } from 'node:path'
 import { outputDir } from './project-store.mjs'
 import { completeBuildSuccess, finalizeBuildVersion } from './build-runner.mjs'
-import { writeDocumentManifest } from './document-manifest.mjs'
 import { finalizeDocumentBuild } from './document-build-finalizer.mjs'
 import { withBuildLog } from './format-builders.mjs'
 import { buildAdapterFor } from './build-adapter-registry.mjs'
@@ -24,22 +23,15 @@ function writeProjectRootManifests(name, project, result) {
 /**
  * The one success boundary for every renderer adapter.
  *
- * Two shapes of adapter reach here and the difference is not cosmetic:
+ * Every adapter -- LaTeX, markdown, Quarto, HTML, slides, native PDF --
+ * returns a manifest and what its version needs; this owns the version, the
+ * manifest publication, the project record, the reload and the completion,
+ * exactly once per build. That consolidation is the point of the boundary:
+ * each of those behaviours used to live in a private tail inside each
+ * builder, where they had drifted apart.
  *
- * **Adapters that own their completion** — the two `latex` ones, whose build
- * IS `runBuild`. That function has always ended with its own project update,
- * reload signal, `build.log`, version finalization and build-complete webhook.
- * Running the common tail over the top would version twice, complete twice and
- * reload the viewer twice, which is exactly what "exactly once" forbids. So for
- * those, this boundary does the one thing `runBuild` does NOT do: put the
- * manifest on disk.
- *
- * **Every other adapter** — markdown, Quarto, HTML, slides, native PDF. Their
- * builders now return a manifest and nothing else; this owns the log, the
- * version, the manifest publication, the project record, the reload and the
- * completion. That consolidation is the point of the boundary, and each of
- * those behaviours previously lived in a private tail inside each builder,
- * where four of the five had drifted apart.
+ * The LaTeX adapters write their own `build.log` (`ownsLog`), from the log
+ * runBuild keeps; every other adapter's log is captured by `withBuildLog`.
  */
 export async function buildDocument(project, context, services = {}) {
   const startedAt = Date.now()
@@ -90,7 +82,7 @@ export async function buildDocument(project, context, services = {}) {
     })
   }
   const beforeAdapterAt = Date.now()
-  const result = adapter.ownsCompletion ? await run() : await withBuildLog(context.name, run)
+  const result = adapter.ownsLog ? await run() : await withBuildLog(context.name, run)
   const afterAdapterAt = Date.now()
 
   if (result?.disposition === 'superseded') return { adapter: adapter.id, disposition: 'superseded' }
@@ -104,12 +96,6 @@ export async function buildDocument(project, context, services = {}) {
         linkMs: result?.timings?.linkMs ?? context.timings?.linkMs ?? null,
       })
     : null
-
-  if (adapter.ownsCompletion) {
-    writeDocumentManifest(outputDir(context.name), result.manifest)
-    rootWriter(context.name, project, result)
-    return { adapter: adapter.id, manifest: result.manifest, timings: mergedTimings }
-  }
 
   const beforeVersionerAt = Date.now()
   await versioner({

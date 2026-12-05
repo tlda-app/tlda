@@ -160,6 +160,7 @@ test('ordinary current TeX adapter emits reader metadata only on its owned targe
   writeFileSync(join(sourceDir(name), 'checks/main/full-input-only.lean'), author)
   await buildDocument({ name, mainFile: 'main.tex', format: 'svg' }, {
     name, sourceRevision: revision, readingInput: input, readAcceptedReadings: paths => acceptedReadingFiles(sourceDir(name), revision, paths),
+    reporter: getBuildReporter(),
   })
   const ctx = { name, outDir: outputDir(name), srcDir: sourceDir(name), texBase: 'main' }
   const page = (await pageReading(ctx, 'main', 1))?.metadata

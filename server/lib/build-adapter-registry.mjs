@@ -7,10 +7,10 @@ import { documentAxes } from '../../shared/document-formats.mjs'
 import { buildFormatOf } from '../../shared/document-roots.mjs'
 
 const adapters = [
-  { id: 'latex-slides', renderer: 'latex', documentFormat: 'slides', ownsCompletion: true, view: {
+  { id: 'latex-slides', renderer: 'latex', documentFormat: 'slides', ownsLog: true, view: {
     kind: 'svg-pages', capabilities: { presentation: true, sourceMapping: true, searchableText: false },
   }, build: (context) => runBuild(context.name, { ...context, preambleFormat: false }), relevantFiles: true },
-  { id: 'latex', renderer: 'latex', documentFormat: 'paged', ownsCompletion: true, view: {
+  { id: 'latex', renderer: 'latex', documentFormat: 'paged', ownsLog: true, view: {
     kind: 'svg-pages', capabilities: { presentation: false, sourceMapping: true, searchableText: false },
   }, build: (context) => runBuild(context.name, context), relevantFiles: true },
   { id: 'markdown', renderer: 'markdown', build: (context) => buildMarkdownDocument(context.name, context.log, { view: context.view }) },

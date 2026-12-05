@@ -2350,8 +2350,8 @@ export async function recordBuildVersion({
  * broadcast a reload, and nothing told the webhook or the progress pill that
  * the build was over.
  *
- * `buildDocument()` calls this for every adapter that does not own its own
- * completion, which is what makes "one build, one completion" a property of
+ * `buildDocument()` calls this for every adapter, LaTeX included, which is
+ * what makes "one build, one completion" a property of
  * the boundary rather than of each builder remembering.
  *
  * It was imported by `build-document.mjs` from the day that module landed and
@@ -3028,33 +3028,6 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
       ctx.addLog(`shadow bootstrap from project repo skipped (non-fatal): ${e.message}`)
     })
 
-    try {
-      await finalizeBuildVersion({
-        name,
-        ctx,
-        projDir,
-        expectedPages,
-        svgsReadyAt,
-        buildErrSnapshot,
-        buildWarnSnapshot,
-        sourceRevision,
-        acceptSeq,
-        lastBuildSuccess,
-        timings,
-      })
-    } catch (e) {
-      ctx.addLog(`build publish/finalize failed: ${e.message}`)
-      await _reporter.updateProject(name, { buildStatus: 'finalize-failed' })
-      signalBuildProgress(name, 'failed', `publish failed: ${e.message}`)
-      // Direct, not staged: this rethrows into the worker catch where no
-      // publication follows, so a staged webhook would be dropped with it.
-      // A terminal failure announces itself now; only success waits for the swap.
-      emitBuildCompleteWebhook(name, { status: 'failed', elapsed: elapsed(), pages: expectedPages ?? 0, errors: [e.message] })
-      throw e
-    }
-
-    signalReload(name, null)
-
     // Describe what was built, so a LaTeX render can pass through the same
     // completion boundary as every other renderer.
     //
@@ -3070,10 +3043,6 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
     // a LaTeX document's size comes from its class, and dvisvgm's viewBox is
     // `-72 -72 612 792`. Only a PDF needs its size measured.
     //
-    // ADDITIVE for now. Nothing consumes this yet; `runBuild` still performs
-    // its own completion below, and the worker still dispatches directly. The
-    // cutover removes both, and doing it in one commit is how the behaviours
-    // main grew after the RC branch get deleted without anyone noticing.
     const manifest = createDocumentManifest(
       { ...(await readProject(name)), mainFile: targetMeta[0]?.mainFile || null },
       targetMeta.flatMap(t => {
@@ -3096,23 +3065,23 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
     )
     status.manifest = manifest
 
-    await _reporter.updateProject(name, {
-      buildStatus: 'success',
-      lastBuild: new Date().toISOString(),
-      lastBuildSuccess: new Date().toISOString(),
-    })
-
+    // Versioning, the record, the reload and the completion are the build
+    // boundary's (buildDocument), as for every other adapter; this returns
+    // what they need. Only what is LaTeX's own stays above: the relevant-files
+    // union, the targets, the synctex cache, build.stamp, the changelog and the
+    // shadow bootstrap.
     const totalElapsed = elapsed()
-    ctx.addLog(`Build complete in ${totalElapsed}s`)
-    signalBuildProgress(name, 'done', `${totalElapsed}s`)
-    _reporter.emitBuildComplete(name, { status: 'success', elapsed: totalElapsed, pages: expectedPages ?? 0, errors: [] })
-
+    ctx.addLog(`Compiled in ${totalElapsed}s`)
     status.building = false
     status.phase = 'done'
     status.completedAt = new Date().toISOString()
-
     writeFileSync(join(projDir, 'build.log'), log.join('\n'))
-    return status
+    return {
+      manifest,
+      targets: targetMeta.map(t => ({ texBase: t.texBase, mainFile: t.mainFile, pages: t.expectedPages })),
+      version: { ctx, projDir, expectedPages, svgsReadyAt, buildErrSnapshot, buildWarnSnapshot, lastBuildSuccess },
+      completion: { elapsed: totalElapsed, pages: expectedPages ?? 0 },
+    }
   } catch (e) {
     ctx.addLog(`BUILD FAILED: ${e.message}`)
     status.building = false
