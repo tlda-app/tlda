@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
-import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
+import { qmdChunkSourcedFiles, qmdDeckRenderRoots, wantsReaderCompanion } from './qmd-deck-roots.mjs'
 import { scanQuartoConfigInputs } from './qmd-doc-closure.mjs'
 
 const deps = { deriveCourseBookSpec, qmdDeckRenderRoots, qmdChunkSourcedFiles }
@@ -59,3 +59,30 @@ for (const [label, reader] of [['without tlda.reader', undefined], ['with tlda.r
     assert.ok(!inputs.includes('_extensions/sequence/sequence.lua'))
   })
 }
+
+// A typo in the opt-in must not stop the project syncing: the daemon's capture
+// walk reads it too, and a throw there fails every settle. Capture treats it as no
+// reader profile and reports it; the build still refuses it with its own error.
+test('a malformed tlda.reader does not throw in capture: no reader profile, and a warning naming the file and value', t => {
+  const root = project(t, files('"yes"'))
+  const { files: inputs, warnings } = scanQuartoConfigInputs(root, 'decks/deck.qmd', deps)
+  assert.ok(!inputs.includes('_quarto-reader.yml'), `no reader profile is captured; got ${inputs.join(', ')}`)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /decks\/deck\.qmd/)
+  assert.match(warnings[0], /"yes"/)
+})
+
+test('the daemon member walk carries the warning instead of throwing', async t => {
+  const root = project(t, files('"yes"'))
+  const { computeDiskSourceMembers } = await import('../daemon/disk-source-members.mjs')
+  const members = await computeDiskSourceMembers({ sourceDir: root, configuredRoots: ['decks/deck.qmd'] })
+  assert.ok(members.captureFiles.includes('decks/deck.qmd'), 'the deck itself is still captured')
+  assert.ok(!members.captureFiles.includes('_quarto-reader.yml'))
+  assert.equal(members.warnings.length, 1)
+  assert.match(members.warnings[0], /tlda\.reader must be true or false/)
+})
+
+test('the build still refuses a malformed tlda.reader', t => {
+  const root = project(t, files('"yes"'))
+  assert.throws(() => wantsReaderCompanion(root, 'decks/deck.qmd'), /decks\/deck\.qmd: tlda\.reader must be true or false/)
+})

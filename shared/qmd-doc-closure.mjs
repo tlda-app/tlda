@@ -78,7 +78,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { scanMarkdownDeps } from './markdown-deps.mjs'
-import { READER_PROFILE_FILES, quartoRootProfile, wantsReaderCompanion } from './qmd-deck-roots.mjs'
+import { READER_PROFILE_FILES, quartoRootProfile, readReaderOptIn } from './qmd-deck-roots.mjs'
 import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, bookRootsFrom, executesFromProjectRoot, findQuartoProjectConfig, findQuartoProjectConfigSync, isAnyProjectConfig, metadataChainFor } from './quarto-project-config.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from './source-manifest.mjs'
 
@@ -1045,7 +1045,12 @@ export function scanQuartoConfigInputs(projectDir, root, deps) {
   }
   // A deck with a reader companion is also rendered with the reader profile,
   // so that profile and what it names (a filter's extension) are its inputs.
-  if (wantsReaderCompanion(projectDir, root)) {
+  // Reported to the caller, which logs it; the capture walk never throws on it.
+  const warnings = []
+  const readerOptIn = readReaderOptIn(projectDir, root)
+  if ('malformed' in readerOptIn) {
+    warnings.push(`${root}: tlda.reader must be true or false, got ${JSON.stringify(readerOptIn.malformed)}; its reader profile is not captured until it is`)
+  } else if (readerOptIn.wants) {
     const reader = READER_PROFILE_FILES.find(file => existsSync(join(projectDir, file)))
     if (reader) configs.add(reader)
   }
@@ -1061,7 +1066,7 @@ export function scanQuartoConfigInputs(projectDir, root, deps) {
   if (closure.outside.length) {
     throw new DocClosureError(closure.outside.map(entry => `${entry.from}: ${entry.ref} escapes the project (${entry.real})`).join('\n'))
   }
-  return { files: [...closure.sources.keys()], missing: closure.missing }
+  return { files: [...closure.sources.keys()], missing: closure.missing, warnings }
 }
 
 /**

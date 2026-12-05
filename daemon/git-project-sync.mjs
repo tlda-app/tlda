@@ -3018,6 +3018,7 @@ export function createGitProjectSync({
     return (await git(['ls-tree', '-r', '--name-only', revision])).stdout.split('\n').filter(Boolean)
   }
 
+  const reportedMemberWarnings = new Set()
   async function diskSourceMembers() {
     // Reuse the membership walk, not a second file registry. It runs in a
     // worker (daemon/disk-source-members.mjs): synchronous on this thread, a
@@ -3025,7 +3026,14 @@ export function createGitProjectSync({
     const tracked = !configuredRoots.length && fs.existsSync(path.join(sourceDir, 'checks'))
       ? (await git(['ls-files', '--cached', '-z'])).stdout.split('\0').filter(Boolean)
       : []
-    return walkDiskSourceMembersImpl({ sourceDir, configuredRoots, tracked })
+    const result = await walkDiskSourceMembersImpl({ sourceDir, configuredRoots, tracked })
+    // Each distinct warning once: this walk reruns on every settle and watch refresh.
+    for (const warning of result.warnings || []) {
+      if (reportedMemberWarnings.has(warning)) continue
+      reportedMemberWarnings.add(warning)
+      log.warn?.(`${project}: ${warning}`)
+    }
+    return result
   }
 
   async function watchedMembers() {

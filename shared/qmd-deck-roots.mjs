@@ -33,16 +33,24 @@ export const READER_PROFILE_FILES = [`_quarto-${READER_PROFILE}.yml`, `_quarto-$
 // historical builds carry it with the same immutable source as the deck itself.
 // The build renders the companion with the reader profile, and the daemon
 // captures and watches that profile's inputs, so both ask this one question.
-export function wantsReaderCompanion(projectDir, root) {
-  if (!/\.(qmd|md)$/i.test(root) || !existsSync(join(projectDir, root))) return false
+//
+// `malformed` holds a value that is neither true nor false. The build refuses
+// it (wantsReaderCompanion); the daemon's capture walk must not, since a throw
+// there stops every edit of the project from syncing.
+export function readReaderOptIn(projectDir, root) {
+  if (!/\.(qmd|md)$/i.test(root) || !existsSync(join(projectDir, root))) return { wants: false }
   const text = readFileSync(join(projectDir, root), 'utf8')
   const front = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
-  if (!front) return false
+  if (!front) return { wants: false }
   const value = parseYaml(front[1])?.tlda?.reader
-  if (value !== undefined && typeof value !== 'boolean') {
-    throw new Error(`[qmd] ${root}: tlda.reader must be true or false`)
-  }
-  return value === true
+  if (value !== undefined && typeof value !== 'boolean') return { wants: false, malformed: value }
+  return { wants: value === true }
+}
+
+export function wantsReaderCompanion(projectDir, root) {
+  const optIn = readReaderOptIn(projectDir, root)
+  if ('malformed' in optIn) throw new Error(`[qmd] ${root}: tlda.reader must be true or false`)
+  return optIn.wants
 }
 
 // The profile the build renders `root` with (compileQuartoRoot), or null for

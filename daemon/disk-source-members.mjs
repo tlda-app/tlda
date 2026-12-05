@@ -81,12 +81,13 @@ export async function computeDiskSourceMembers({ sourceDir, configuredRoots, tra
       ? fs.promises.readFile(path.join(realRoot, file), 'utf8') : null)
     roots = discovered.map(root => root.path).filter(file => /\.tex$/i.test(file))
   }
-  if (!roots.length) return { captureFiles: [], watchFiles: [] }
+  if (!roots.length) return { captureFiles: [], watchFiles: [], warnings: [] }
   const closureConfig = readClosureConfig(sourceDir)
   const config = findQuartoProjectConfigSync(sourceDir, { eligible: isAnyProjectConfig, fallback: true })
   const manifestItems = config ? bookRootsFrom(config.parsed) : []
   // One walk reads each companion once, whichever roots attach it.
   const memo = createTexClosureMemo()
+  const warnings = []
   for (const root of roots) {
     if (/\.tex$/i.test(root)) {
       const closure = scanTexDependencyClosure(root, sourceDir, { exclude: closureConfig.excludes, documentRoots: roots, memo })
@@ -112,6 +113,7 @@ export async function computeDiskSourceMembers({ sourceDir, configuredRoots, tra
       // mentions them. Capture these in the full build tree; the filtered
       // revision's book-owned membership rules remain in filteredProjectCommit.
       const inputs = scanQuartoConfigInputs(sourceDir, root, { deriveCourseBookSpec, qmdDeckRenderRoots, qmdChunkSourcedFiles })
+      warnings.push(...inputs.warnings)
       const realRoot = fs.realpathSync.native(sourceDir)
       for (const file of inputs.files) {
         for (const member of diskMemberPaths(file, realRoot) || []) {
@@ -126,7 +128,7 @@ export async function computeDiskSourceMembers({ sourceDir, configuredRoots, tra
       }
     }
   }
-  return { captureFiles: [...captureFiles], watchFiles: [...watchFiles] }
+  return { captureFiles: [...captureFiles], watchFiles: [...watchFiles], warnings }
 }
 
 // One persistent worker, started on first use. It keeps the daemon alive only
