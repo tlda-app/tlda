@@ -151,7 +151,7 @@ try {
     assert.equal(o.jobReceipt, 0)
     if (scenario === 'startup-timing') {
       assert.equal(record.outcome, 'worker-received')
-      assert.equal(fetchCount, 3, 'the fetch sequence: refs and revision into the object pool, then the workspace refs from it')
+      assert.equal(fetchCount, 2, 'the existing fetch sequence is preserved')
       assert.ok(o.fetchLockAcquired - o.fetchLockStart >= 30, 'positive lock-wait control')
       assert.ok(o.refsFetchEnd - o.refsFetchStart >= 30, 'positive first-fetch control')
       assert.ok(o.revisionFetchEnd - o.revisionFetchStart >= 30, 'positive second-fetch control')
@@ -208,7 +208,7 @@ try {
       assert.ok(events.includes('cancel:first'))
     } else {
       assert.equal(delivered.length, 1)
-      assert.equal(fetchCount, 3, 'both server fetches and the workspace ref fetch complete before delivery')
+      assert.equal(fetchCount, 2, 'both revision fetches complete before delivery')
       if (scenario === 'priority-during-fetch') assert.equal(delivered[0].osPriority, 5)
     }
   } else {

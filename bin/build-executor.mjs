@@ -70,7 +70,6 @@ import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-exec
 import { readBuildInfo } from '../server/lib/build-info.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
 import { createStagingSweep } from '../server/lib/staging-sweep-schedule.mjs'
-import { ensurePool, fetchThroughPool, poolDirOf } from '../server/lib/executor-object-pool.mjs'
 import { createContinuousProfiler } from '../server/lib/continuous-profiler.mjs'
 
 const TOKEN = process.env.TLDA_BUILD_EXECUTOR_TOKEN || ''
@@ -312,22 +311,15 @@ async function materializeRevision(projectWorkspace, job, mark = () => {}) {
   // The server allows the sha fetch (see `allowFetchBySha` in
   // server/lib/git-http.mjs); a ref is written HERE, locally, so the object has
   // something holding it against this repository's own gc.
-  //
-  // THROUGH THE SHARED POOL (server/lib/executor-object-pool.mjs): both
-  // fetches land in the executor's one object store, under this project's
-  // pool refs, and the workspace's refs are then pointed at those objects.
-  // The workspace reads them through its alternate, so each object is stored
-  // once for every project that shares it. Pool fetches are serialized by the
-  // pool's own lock, always taken after the workspace's.
-  const poolDir = poolDirOf(ROOT)
-  mkdirSync(poolDir, { recursive: true })
-  await withFetchLock(poolDir, async () => {
-    await ensurePool(poolDir, run)
-    await fetchThroughPool({
-      gitDir, poolDir, project: job.name, remote: remote.toString(), revision: job.sourceRevision,
-      buildingRef: `refs/tlda/executor-building/${encodeURIComponent(job.name)}`, run, mark,
-    })
-  })
+  mark('refsFetchStart')
+  await run('git', ['--git-dir', gitDir, 'fetch', '--quiet', remote.toString(), '+refs/tlda/*:refs/tlda/*'])
+  mark('refsFetchEnd')
+  mark('revisionFetchStart')
+  await run('git', [
+    '--git-dir', gitDir, 'fetch', '--quiet', remote.toString(),
+    `+${job.sourceRevision}:refs/tlda/executor-building/${encodeURIComponent(job.name)}`,
+  ])
+  mark('revisionFetchEnd')
   const present = await run('git', ['--git-dir', gitDir, 'cat-file', '-t', job.sourceRevision]).catch(() => '')
   if (present.trim() !== 'commit') {
     throw new Error(`fetched ${job.name} from the server but revision ${job.sourceRevision} is not in the result`)

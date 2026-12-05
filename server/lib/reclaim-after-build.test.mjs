@@ -401,21 +401,11 @@ test('workspace reclaim evicts an archived project\'s workspace and keeps a live
       mkdirSync(join(execRoot, name, '.source-lifecycle'), { recursive: true })
       writeFileSync(join(execRoot, name, '.executor-seed.json'), '{"version":1,"revision":"abc"}')
     }
-    // Both projects hold refs in the shared object pool, on one commit.
-    const pool = join(execRoot, '.git-pool')
-    const git = (...args) => spawnSync('git', ['--git-dir', pool, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } }).stdout.trim()
-    spawnSync('git', ['init', '--bare', '--quiet', pool])
-    const commit = git('commit-tree', git('mktree'), '-m', 'course history')
-    for (const ref of ['refs/pool/finished-chapter/tlda/source/finished-chapter', 'refs/pool/finished-chapter/building', 'refs/pool/live-chapter/building']) git('update-ref', ref, commit)
     const run = spawnSync(process.execPath, [SCRIPT, '--executor-cache', execRoot, '--projects', projRoot, '--idle-days', '7', '--apply', '--list'], { encoding: 'utf8' })
     assert.equal(run.status, 0, run.stderr || run.stdout)
     assert.match(run.stdout, /project is archived/)
     assert.ok(!existsSync(join(execRoot, 'finished-chapter')), run.stdout)
     assert.ok(existsSync(join(execRoot, 'live-chapter')), run.stdout)
-    // The reclaimed project's pool refs go; the live project's stay, and the object stays.
-    assert.equal(git('for-each-ref', '--format=%(refname)', 'refs/pool/'), 'refs/pool/live-chapter/building', run.stdout)
-    assert.equal(git('cat-file', '-t', commit), 'commit')
-    assert.ok(existsSync(pool), 'the pool itself is never a reclaim candidate')
   } finally {
     rmSync(execRoot, { recursive: true, force: true })
     rmSync(projRoot, { recursive: true, force: true })
