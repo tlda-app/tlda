@@ -19,14 +19,14 @@ const { createFleetRouter } = await import('../routes/fleet.mjs')
 let fixtureSequence = 0
 // Lower the evidence floor for existing 10/5 GB tests; early-warning cases
 // below pass the running store's floor explicitly.
-function fixture({ enabled = true, failSend = false, nobodyOnCall = false, clientEvidenceMinFreeBytes = 0, statePath = join(configDir, `state-${++fixtureSequence}.json`) } = {}) {
+function fixture({ enabled = true, failSend = false, nobodyOnCall = false, clientEvidenceMinFreeBytes = 0, totalBytes = 100e9, statePath = join(configDir, `state-${++fixtureSequence}.json`) } = {}) {
   let free = 12e9, fail = false
   const sent = [], paths = [], errors = []
   const monitor = createDataDiskHealth({
     dbPath: '/isolated/data/fleet.db', config: { alertsEnabled: enabled }, clientEvidenceMinFreeBytes,
     statePath, log: { error: message => errors.push(message), warn: message => errors.push(message) },
     now: () => new Date('2026-01-01T00:00:00Z'),
-    measure: async p => { paths.push(p); if (fail) throw new Error('/secret/path: EIO'); return { bavail: free, bsize: 1, blocks: 100e9 } },
+    measure: async p => { paths.push(p); if (fail) throw new Error('/secret/path: EIO'); return { bavail: free, bsize: 1, blocks: totalBytes } },
     sendChat: async payload => {
       sent.push(payload)
       if (failSend) throw new Error('unconfirmed insert')
@@ -131,6 +131,23 @@ test('early warning preserves disabled, uncertain-send and unwritable-latch beha
   unwritable.free(21 * GiB); await unwritable.monitor.check()
   assert.equal(unwritable.sent.length, 0)
   assert.equal(unwritable.monitor.snapshot().lastAlert.status, 'state-unavailable')
+})
+
+test('a small volume scales the decimal thresholds to 10% and 5% of its size', async () => {
+  // A fresh 10 GB volume is not low; 1 GB and 0.5 GB free are the crossings.
+  // (This fixture's evidence warning sits at 2 GiB and is left out below.)
+  const f = fixture({ totalBytes: 10e9 })
+  const decimal = () => f.sent.filter(p => p.metadata.thresholdBytes !== 2 * GiB)
+  for (const free of [9.5e9, 3e9, 1.5e9]) { f.free(free); await f.monitor.check() }
+  assert.equal(decimal().length, 0)
+  for (const free of [0.9e9, 0.4e9, 1.1e9, 0.9e9]) { f.free(free); await f.monitor.check() }
+  assert.deepEqual(decimal().map(p => p.metadata.thresholdBytes), [1e9, 0.5e9, 1e9])
+  assert.match(decimal()[0].message, /^Server-data disk space below 1\.00 GB \(10% of this 10\.0 GB volume, in place of 10 GB\):/)
+  // A volume of 100 GB or more keeps the fixed values.
+  const large = fixture({ totalBytes: 460e9 })
+  large.free(9e9); await large.monitor.check()
+  assert.deepEqual(large.sent.map(p => p.metadata.thresholdBytes), [10e9])
+  assert.match(large.sent[0].message, /^Server-data disk space below 10 GB:/)
 })
 
 test('early warning and lower thresholds remain independent in the same episode', async () => {

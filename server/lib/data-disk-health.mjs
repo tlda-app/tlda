@@ -13,9 +13,17 @@ export function createDataDiskHealth({ dbPath, config, clientEvidenceMinFreeByte
   if (!Number.isFinite(clientEvidenceMinFreeBytes) || clientEvidenceMinFreeBytes < 0) throw new Error('client evidence disk floor is required')
   const evidenceThreshold = clientEvidenceMinFreeBytes + 2 * GiB
   const legacyThresholds = [10_000_000_000, 5_000_000_000] // decimal GB
+  // Each decimal threshold is also capped at a share of the volume (10% and
+  // 5%), so a fresh 10 GB volume is not already below its 10 GB threshold.
+  // A volume of 100 GB or more keeps the fixed values. The key stays the fixed
+  // value, which is what the crossing state persists.
+  const volumeShare = { [10_000_000_000]: 0.10, [5_000_000_000]: 0.05 }
   const thresholds = [
-    { key: 'evidence', bytes: evidenceThreshold, recovered: free => free >= evidenceThreshold + GiB },
-    ...legacyThresholds.map(bytes => ({ key: bytes, bytes, recovered: free => free > bytes })),
+    { key: 'evidence', bytes: () => evidenceThreshold, recovered: free => free >= evidenceThreshold + GiB },
+    ...legacyThresholds.map(key => {
+      const bytes = total => Math.min(key, Math.floor(total * volumeShare[key]))
+      return { key, bytes, recovered: (free, total) => free > bytes(total) }
+    }),
   ]
   let armed = new Set(thresholds.map(threshold => threshold.key))
   let restored = false
@@ -64,14 +72,15 @@ export function createDataDiskHealth({ dbPath, config, clientEvidenceMinFreeByte
     try {
       await restore()
       const rearmed = new Set(armed)
-      for (const threshold of thresholds) if (threshold.recovered(snapshot.freeBytes)) rearmed.add(threshold.key)
+      for (const threshold of thresholds) if (threshold.recovered(snapshot.freeBytes, snapshot.totalBytes)) rearmed.add(threshold.key)
       if (rearmed.size !== armed.size) await persist(rearmed)
     } catch (error) {
       log.error(`[disk-health] Crossing state unavailable at ${observedAt}: ${error.message}`)
       lastAlert = { observedAt, status: 'state-unavailable' }
       return
     }
-    for (const { key, bytes: thresholdBytes } of thresholds) {
+    for (const { key, bytes } of thresholds) {
+      const thresholdBytes = bytes(snapshot.totalBytes)
       if (snapshot.freeBytes >= thresholdBytes) continue
       if (!alertsEnabled || !armed.has(key) || stopped) continue
       const next = new Set(armed)
@@ -84,7 +93,7 @@ export function createDataDiskHealth({ dbPath, config, clientEvidenceMinFreeByte
       const observation = snapshot
       const label = key === 'evidence'
         ? `${thresholdBytes / GiB} GiB (warning baseline ${clientEvidenceMinFreeBytes / GiB} GiB; re-arms at ${(thresholdBytes + GiB) / GiB} GiB)`
-        : `${thresholdBytes / 1e9} GB`
+        : thresholdBytes === key ? `${key / 1e9} GB` : `${(thresholdBytes / 1e9).toFixed(2)} GB (${volumeShare[key] * 100}% of this ${(observation.totalBytes / 1e9).toFixed(1)} GB volume, in place of ${key / 1e9} GB)`
       const message = `Server-data disk space below ${label}: ${observation.freeBytes} bytes available of ${observation.totalBytes} at ${observation.observedAt}.`
       try {
         await sendChat({ from: 'fleet:tlda', to: APP_LANE_ADDRESS, message, metadata: { type: 'disk_space_warning', thresholdBytes, ...observation } })

@@ -34,7 +34,9 @@ Shutdown stops the timer. Alerts are enabled by default; set
 When enabled, three thresholds are monitored: an `evidence` threshold at
 `clientEvidenceMinFreeBytes + 2 GiB` (re-arming at `+ 1 GiB`) plus two decimal
 thresholds at 10,000,000,000 and 5,000,000,000 available bytes (10 and 5
-**decimal GB**). Each crossing attempts one warning per threshold, addressed to
+**decimal GB**). On a volume under 100 GB the decimal thresholds are instead 10%
+and 5% of its capacity, so a fresh 10 GB self-host volume warns at 1 GB and
+0.5 GB rather than starting below both. Each crossing attempts one warning per threshold, addressed to
 `on-call & !human & !bot` (`APP_LANE_ADDRESS`) from `fleet:tlda` through the
 existing `dispatchInternalChat` path. Remaining low does not repeat; rising
 strictly above a threshold (or above `+ 1 GiB` for the `evidence` threshold)
