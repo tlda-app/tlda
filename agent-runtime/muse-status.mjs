@@ -42,6 +42,14 @@ export function extractMuseStatusFacts(record, state) {
       return { ts, turn: complete ? 'close' : 'unknown', turnId: p.run_id,
         ...(complete && e.terminal !== 'completed' ? { outcome: e.terminal } : {}) }
     }
+    // A workflow's subagent is a task that never gets a task-level terminal:
+    // muse records its end on the run, as a child lifecycle `terminal`
+    // naming the task (measured in a real store: 24 of 24 subagent tasks
+    // ended this way and no other). Without this the task stays open for
+    // the rest of the session and every later run terminal reads unknown.
+    if (e.kind === 'workflow_child_lifecycle' && e.status === 'terminal' && typeof e.task_id === 'string') {
+      state.tasks.delete(e.task_id)
+    }
     // Later activity always invalidates an earlier terminal, including queued
     // inbox deliveries, compaction and background execution updates.
     return work()
