@@ -200,9 +200,9 @@ test('a command that times out after queuing the doorbell is the queued doorbell
   }
 })
 
-test('the Codex queue call gets a 10s deadline', async () => {
+test('the Codex queue call gets a 20s deadline', async () => {
   const { readFileSync } = await import('node:fs')
   const source = readFileSync(new URL('../fleet-tools.mjs', import.meta.url), 'utf8')
-  assert.match(source, /const CODEX_QUEUE_TIMEOUT_MS = 10_000;/)
+  assert.match(source, /const CODEX_QUEUE_TIMEOUT_MS = 20_000;/)
   assert.match(source, /enqueueCodexInboxNotice\(\{\s*threadId: resolvedThreadId,\s*timeoutMs: CODEX_QUEUE_TIMEOUT_MS,/)
 })

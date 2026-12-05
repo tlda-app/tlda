@@ -8338,10 +8338,12 @@ export function codexParkedNotice(composerText, typed = CODEX_TYPED_NOTICES) {
 
 const CODEX_NOTIFY_TYPE_TIMEOUT_MS = 5000;
 const CODEX_NOTIFY_SUBMIT_TIMEOUT_MS = 5000;
-// `codex queue` starts an app-server for each call: 2.95-5.54s measured on
-// a loaded agent machine at load ~20 (2026-12-05, 20 calls), so 5s killed one in
-// ten and every kill was reported as a failed notice.
-const CODEX_QUEUE_TIMEOUT_MS = 10_000;
+// `codex queue` starts an app-server for each call: 2.95-5.54s measured on a
+// loaded agent machine at load ~20 and 6.2-9.5s at load ~30 (2026-12-05), so
+// 5s killed about one call in ten and every kill was reported as a failed
+// notice. A failed call is checked against Codex's queue before any retry, so
+// a longer deadline costs only waiting.
+const CODEX_QUEUE_TIMEOUT_MS = 20_000;
 const CODEX_NOTIFY_SUBMIT_ATTEMPTS = 3;
 // How many failed showings of one Codex notice before the broker gives up.
 export const CODEX_NOTIFY_DELIVERIES = 3;
