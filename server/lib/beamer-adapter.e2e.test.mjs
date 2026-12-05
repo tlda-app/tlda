@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import test from 'node:test'
@@ -18,11 +18,9 @@ test('real Beamer uses the LaTeX adapter and produces a slides manifest over SVG
   try {
     await initProjectStore(projects)
     initSyncRooms(projects)
-    const project = createProject({
-      name: 'beamer', mainFile: 'main.tex',
-      sourceFormat: 'tex', renderer: 'latex', documentFormat: 'slides',
-    })
-    assert.equal(buildAdapterFor(project).id, 'latex-slides')
+    // Created by its root alone: the deck is a deck by its own \documentclass.
+    const project = createProject({ name: 'beamer', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
+    assert.equal(buildAdapterFor(project).id, 'latex', 'without its source, a TeX root is a paper')
     writeFileSync(join(sourceDir('beamer'), 'main.tex'), String.raw`\documentclass{beamer}
 \begin{document}
 \begin{frame}{One}First slide\end{frame}
@@ -41,7 +39,14 @@ test('real Beamer uses the LaTeX adapter and produces a slides manifest over SVG
     assert.equal(result.manifest.pages.length, 2)
     assert.equal(existsSync(join(projects, 'beamer', 'output', 'main.dvi')), true)
     assert.equal(existsSync(join(projects, 'beamer', 'output', 'document-manifest.json')), true)
-    assert.equal((await readProject('beamer')).buildStatus, 'success')
+    const record = await readProject('beamer')
+    assert.equal(record.buildStatus, 'success')
+    // The deck's own manifest says slides; the project record does not.
+    const own = JSON.parse(readFileSync(join(projects, 'beamer', 'output', 'documents', 'main.tex.json'), 'utf8'))
+    assert.equal(own.document.format, 'slides')
+    assert.equal(own.view.capabilities.presentation, true)
+    assert.equal(record.documentFormat, undefined)
+    assert.equal(record.renderedFormat, undefined)
   } finally {
     if (fleetId) process.env.FLEET_ID = fleetId
     await closeProjectStore()

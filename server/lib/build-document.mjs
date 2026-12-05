@@ -1,5 +1,6 @@
 import { join } from 'node:path'
-import { outputDir } from './project-store.mjs'
+import { outputDir, sourceDir } from './project-store.mjs'
+import { beamerRoots } from './beamer-roots.mjs'
 import { completeBuildSuccess, finalizeBuildVersion } from './build-runner.mjs'
 import { finalizeDocumentBuild } from './document-build-finalizer.mjs'
 import { withBuildLog } from './format-builders.mjs'
@@ -12,10 +13,11 @@ import { buildFormatOf, rootsOutsideBuild } from '../../shared/document-roots.mj
 
 // One manifest per declared root, and their index, beside the project manifest
 // (root-manifests.mjs).
-function writeProjectRootManifests(name, project, result) {
+function writeProjectRootManifests(name, project, result, { slidesRoots } = {}) {
   const out = outputDir(name)
   writeRootManifests(out, project, result.manifest, {
     otherTexTargets: result.otherTexTargets ?? [],
+    slidesRoots,
     paperSize: texBase => dviPaperSize(join(out, `${texBase}.dvi`)),
   })
 }
@@ -35,7 +37,10 @@ function writeProjectRootManifests(name, project, result) {
  */
 export async function buildDocument(project, context, services = {}) {
   const startedAt = Date.now()
-  const adapter = services.adapter || buildAdapterFor(project)
+  // Which TeX roots are Beamer decks, from their own source: the adapter for
+  // the build, and each root's own label.
+  const slidesRoots = beamerRoots(project, () => context.projectDir || sourceDir(context.name))
+  const adapter = services.adapter || buildAdapterFor(project, { slides: slidesRoots.size > 0 })
   const versioner = services.versioner || finalizeBuildVersion
   const finalizer = services.finalizer || finalizeDocumentBuild
   const completer = services.completer || completeBuildSuccess
@@ -122,7 +127,7 @@ export async function buildDocument(project, context, services = {}) {
   // truthfully; adapters that predate them report success exactly as before.
   const afterVersionerAt = Date.now()
   const documentOk = result.ok !== false
-  rootWriter(context.name, project, result)
+  rootWriter(context.name, project, result, { slidesRoots })
   await finalizer(context.name, { ...result, ...(documentOk ? { recordLastBuildSuccess: true } : {}) }, context.reporter)
   const afterFinalizerAt = Date.now()
   // The three awaited steps of this function. The adapter reports its own phases;

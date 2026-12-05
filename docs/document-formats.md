@@ -10,14 +10,16 @@ A tlda document has three independent axes:
 
 A project has no format and no main file of its own: it is a set of document
 roots, `documentRoots: [{ path, format }]`, and each root carries its format.
-The source format and renderer are derived from the roots and never stored;
-`documentFormat` (and `renderedFormat`, a Quarto build's deck or page) are the
-last build's facts, kept on the record until the per-root manifests carry them
-(see [Not yet per root](#not-yet-per-root)).
+The source format and renderer are derived from the roots and never stored.
+What a root's pages are -- paged, html or slides -- is a fact of its last
+build: each per-root manifest's `document.format`, also listed in the document
+index as `document`. A project response carries them as `documents: [{ root,
+format, built, document }]` (the listing only with `?include=documents`, since
+it reads every project's output).
 
-The store drops `format`, `mainFile` and any stored `sourceFormat`/`renderer`
-from a record it reads, and deletes them on the record's next write; there is
-no migration. Project create and relink take only `documentRoots`, and refuse a
+The store drops `format`, `mainFile`, `documentFormat`, `renderedFormat` and
+any stored `sourceFormat`/`renderer` from a record it reads, and deletes them on
+the record's next write; there is no migration. Project create and relink take only `documentRoots`, and refuse a
 request that still names `mainFile` or `format`, saying what it sent.
 
 Every builder returns a document manifest and `buildDocument()` writes it to
@@ -34,6 +36,12 @@ build as peers (`server/lib/other-documents.mjs`); Markdown and Lean roots are
 served from source, and a PDF root beside another owner has its pages extracted
 on first view. A root of any other second format is named in the build log as
 not built.
+
+**A Beamer deck is a TeX root whose own source declares `\documentclass{beamer}`**
+(`server/lib/beamer-roots.mjs`), read before the build. A build with such a
+root runs the `latex-slides` adapter, and each TeX root's own manifest is
+labelled a deck or a paper by its own source. A class built on Beamer (a
+wrapper `.cls`) is not recognised, and builds as a paper.
 
 **One root format writes `page-info.json`.** The owner's adapter writes the
 project's single `output/page-info.json`, and the identity HTML and slides
@@ -204,13 +212,11 @@ A project is its roots, but some outputs and viewer features are still one per
 project. Each is a known limit, to be made per root; none is a missing
 document.
 
-**The project manifest, `page-info.json`, and the last build's
-`renderedFormat`/`documentFormat` become per root together.** The owner
+**The project manifest and `page-info.json` become per root together.** The owner
 format's adapter writes the project's single `output/page-info.json` (above),
 and `output/document-manifest.json` is the same kind of slot. Removing the
 manifest alone would only move the owner's manifest to another path, so the
-two go together, with the record's two build facts moving into the per-root
-manifests. The owner mark in `documents.json` then goes too. The readers that
+two go together. The owner mark in `documents.json` then goes too. The readers that
 still name the project manifest:
 
 - the document loader (`src/loaders/documentFormatLoader.ts`), the Classroom

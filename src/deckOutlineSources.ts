@@ -49,7 +49,7 @@ export interface DeckProjectSummary {
 
 /** The projects whose main document is a Quarto deck. */
 export async function listDeckProjects(signal?: AbortSignal): Promise<DeckProjectSummary[]> {
-  const res = await fetch(appendToken(`${STORE_HTTP.replace(/\/$/, '')}/api/projects`), { signal })
+  const res = await fetch(appendToken(`${STORE_HTTP.replace(/\/$/, '')}/api/projects?include=documents`), { signal })
   if (!res.ok) throw new Error(`Projects: HTTP ${res.status}`)
   const data = await res.json()
   const projects: Array<Record<string, unknown>> = Array.isArray(data?.projects) ? data.projects : []
@@ -57,7 +57,10 @@ export async function listDeckProjects(signal?: AbortSignal): Promise<DeckProjec
     .map(p => ({ p, deck: firstDeclaredRootPath(p, path => /\.qmd$/i.test(path)) }))
     .filter(({ p, deck }) => {
       if (!deck || p.archived === true) return false
-      return p.documentFormat === 'slides' || p.renderedFormat === 'slides' || /(^|\/)decks\//.test(deck)
+      // A deck root is one whose last build made slides; a root under `decks/` is
+      // one before it has built.
+      const documents = Array.isArray(p.documents) ? p.documents as Array<{ root?: unknown, document?: unknown }> : []
+      return documents.some(d => d.root === deck && d.document === 'slides') || /(^|\/)decks\//.test(deck)
     })
     .map(({ p, deck }) => ({ name: String(p.name), title: String(p.title || p.name), deckFile: deck as string }))
     .sort((a, b) => a.name.localeCompare(b.name))

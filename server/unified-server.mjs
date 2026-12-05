@@ -87,7 +87,8 @@ import { archiveServedSourceMaps, createSourceMapArchiveGate } from './lib/sourc
 import { profileIdentity } from '../shared/client-profile-metadata.mjs'
 import { createRotatingAppender } from '../shared/rotating-log.mjs'
 import { BARE_METADATA, resolveAssetAsync } from '../shared/doc-assets.mjs'
-import { hasSourceMapping, owningFormat, sourceFormat, viewFormat } from '../shared/document-formats.mjs'
+import { hasSourceMapping, owningFormat, sourceFormat } from '../shared/document-formats.mjs'
+import { servedViewFormat } from './lib/root-manifests.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
 import { sendArtifactFile } from './lib/artifact-response.mjs'
@@ -7563,7 +7564,7 @@ app.use('/docs', async (req, res, next) => {
           // difference between the reveal bridge and the html one.
           // The reader is an asset of a native deck, not a second primary
           // page. Only its exact retained path receives the HTML bridge.
-          let shownAs = await companionViewFormat(outputRoot, servedFilePath, viewFormat(project))
+          let shownAs = await companionViewFormat(outputRoot, servedFilePath, servedViewFormat(outputRoot, servedFilePath, owningFormat(project)))
           // A course is one HTML document to the viewer, but individual files
           // inside it can still be Reveal decks. `page-info.json` is the build's
           // per-file format statement; using only the project-wide `html` value

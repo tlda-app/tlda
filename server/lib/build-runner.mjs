@@ -3052,7 +3052,9 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
     // `-72 -72 612 792`. Only a PDF needs its size measured.
     //
     const manifest = createDocumentManifest(
-      { ...(await readProject(name)), mainFile: targetMeta[0]?.mainFile || null },
+      // What the pages are is the adapter's: a Beamer build's view is a
+      // presentation, and the project record carries no document format.
+      { ...(await readProject(name)), mainFile: targetMeta[0]?.mainFile || null, ...(view?.capabilities?.presentation ? { documentFormat: 'slides' } : {}) },
       targetMeta.flatMap(t => {
         const size = dviPaperSize(join(outDir, `${t.texBase}.dvi`))
         return Array.from({ length: t.expectedPages || 0 }, (_, i) => ({

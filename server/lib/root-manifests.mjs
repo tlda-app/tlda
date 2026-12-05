@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { normalizeDocumentManifest, readDocumentManifest } from './document-manifest.mjs'
+import { DOCUMENT_MANIFEST_FILE, normalizeDocumentManifest, readDocumentManifest } from './document-manifest.mjs'
 import { buildFormatOf, normalizeDocumentRoots, rootsOutsideBuild } from '../../shared/document-roots.mjs'
 
 /**
@@ -53,12 +54,18 @@ function documentFormatOfView(view) {
   return view.kind === 'html-pages' ? 'html' : 'paged'
 }
 
-function labelled(manifest, rootFormat) {
+// A TeX root is a deck or a paper by its own source (`slides`), whatever the
+// rest of its build is; every other root by the view its builder declared.
+function labelled(manifest, rootFormat, slides) {
   const source = ROOT_SOURCE[rootFormat]
+  const view = rootFormat === 'svg' && typeof slides === 'boolean'
+    ? { ...manifest.view, capabilities: { ...manifest.view.capabilities, presentation: slides } }
+    : manifest.view
   return {
     ...manifest,
     source: { ...manifest.source, ...(source || {}) },
-    document: { ...manifest.document, format: documentFormatOfView(manifest.view) },
+    document: { ...manifest.document, format: documentFormatOfView(view) },
+    view,
   }
 }
 
@@ -76,7 +83,8 @@ const UNBUILT_REASON = {
  * documents compiled beside it; `paperSize(texBase)` the page size of a TeX
  * document's output, `{ width, height }`.
  */
-export function rootManifests(project, manifest, { otherTexTargets = [], paperSize } = {}) {
+export function rootManifests(project, manifest, { otherTexTargets = [], paperSize, slidesRoots = null } = {}) {
+  const slidesOf = root => slidesRoots ? slidesRoots.has(root) : undefined
   const declared = normalizeDocumentRoots(project?.documentRoots)
   const roots = new Set(declared.map(root => root.path))
   // The roots of the format whose adapter ran -- from the roots, not from the
@@ -96,23 +104,24 @@ export function rootManifests(project, manifest, { otherTexTargets = [], paperSi
   const formatOf = new Map(declared.map(root => [root.path, root.format]))
   const manifests = new Map()
   for (const [root, pages] of pagesByRoot) {
-    manifests.set(root, normalizeDocumentManifest(labelled({ ...manifest, source: { ...manifest.source, root }, pages }, formatOf.get(root))))
+    manifests.set(root, normalizeDocumentManifest(labelled({ ...manifest, source: { ...manifest.source, root }, pages }, formatOf.get(root), slidesOf(root))))
   }
   for (const target of Array.isArray(otherTexTargets) ? otherTexTargets : []) {
     if (!target?.mainFile || !target.texBase || !(Number(target.pages) > 0) || manifests.has(target.mainFile)) continue
     const size = paperSize(target.texBase)
+    const slides = slidesOf(target.mainFile) === true
     manifests.set(target.mainFile, normalizeDocumentManifest({
       version: 1,
       kind: 'tlda-document',
       source: { format: 'tex', renderer: 'latex', root: target.mainFile },
-      document: { format: 'paged' },
+      document: { format: slides ? 'slides' : 'paged' },
       pages: Array.from({ length: Number(target.pages) }, (_, i) => ({
         file: `${target.texBase}-page-${i + 1}.svg`, width: size.width, height: size.height,
       })),
       assets: [],
       // A TeX document built beside another format has no source mapping yet.
       sourceMapping: 'none',
-      view: { kind: 'svg-pages', capabilities: { presentation: false, sourceMapping: false, searchableText: false } },
+      view: { kind: 'svg-pages', capabilities: { presentation: slides, sourceMapping: false, searchableText: false } },
     }))
   }
 
@@ -122,7 +131,9 @@ export function rootManifests(project, manifest, { otherTexTargets = [], paperSi
     if (path.startsWith('/') || path.split('/').includes('..')) return { root: path, format, built: false, manifest: null, reason: 'the root path leaves the project' }
     // `owner` marks the format whose document the viewer opens as the
     // project's own until every root is an equal column.
-    if (manifests.has(path)) return { root: path, format, built: true, manifest: rootManifestPath(path), ...(format === owner ? { owner: true } : {}) }
+    // `document` is what the root's pages are -- paged, html or slides -- the
+    // build's fact a reader needs without opening the manifest.
+    if (manifests.has(path)) return { root: path, format, built: true, manifest: rootManifestPath(path), document: manifests.get(path).document.format, ...(format === owner ? { owner: true } : {}) }
     const reason = UNBUILT_REASON[format]
       || (outside.has(path) ? `not built: a build writes one manifest per project, and this project's belongs to its ${ownFormat} roots` : 'not built by this build')
     return { root: path, format, built: false, manifest: null, reason }
@@ -176,6 +187,42 @@ export function readProjectDocuments(outDir) {
     owner: document.owner === true,
     manifest: normalizeDocumentManifest(JSON.parse(readFileSync(join(outDir, document.manifest), 'utf8'))),
   }))
+}
+
+/**
+ * What each declared root is, for a project listing: `{ root, format, built,
+ * document }`, where `document` is what its pages are (paged, html or slides)
+ * -- the last build's fact, read from the build's own output. An index written
+ * before it carried `document` is answered from the root's manifest; output
+ * from before the index, from the project manifest. No output: none.
+ */
+export async function readDocumentSummaries(outDir) {
+  const readJson = async path => JSON.parse(await readFile(join(outDir, path), 'utf8'))
+  if (!existsSync(join(outDir, DOCUMENT_INDEX_FILE))) {
+    if (!existsSync(join(outDir, DOCUMENT_MANIFEST_FILE))) return []
+    const manifest = await readJson(DOCUMENT_MANIFEST_FILE)
+    return [{ root: manifest.source?.root ?? null, built: true, document: manifest.document?.format ?? null }]
+  }
+  const index = await readJson(DOCUMENT_INDEX_FILE)
+  return Promise.all(index.documents.map(async ({ root, format, built, manifest, document }) => ({
+    root, format, built: built === true,
+    document: document ?? (built && manifest ? (await readJson(manifest)).document?.format ?? null : null),
+  })))
+}
+
+/**
+ * How a served HTML file is shown -- the reveal bridge or the html one -- for
+ * a project whose build is owned by `ownerFormat`. A Quarto root renders a
+ * deck or a page, and its built manifest says which: the document listing the
+ * file as a page, else the build's Quarto document (a deck's assets are no
+ * page of it). Every other format is shown as itself.
+ */
+export function servedViewFormat(outDir, file, ownerFormat) {
+  if (ownerFormat !== 'qmd') return ownerFormat ?? undefined
+  const documents = readProjectDocuments(outDir)
+  const document = documents.find(candidate => candidate.manifest.pages.some(page => page.file === file))
+    || documents.find(candidate => candidate.manifest.source?.format === 'qmd')
+  return document?.manifest.document?.format === 'slides' ? 'slides' : 'html'
 }
 
 /** The root a page belongs to: the root its own source names, else its document's. */

@@ -40,7 +40,8 @@ test('the common finalizer owns manifest publication, project metadata, and relo
     // The source format and renderer are derived from the roots, not stored.
     assert.equal(Object.hasOwn(updates[0].update, 'sourceFormat'), false)
     assert.equal(Object.hasOwn(updates[0].update, 'renderer'), false)
-    assert.deepEqual(updates[0].update.documentFormat, 'html')
+    // Nor what the pages are: that is each root's manifest's.
+    assert.equal(Object.hasOwn(updates[0].update, 'documentFormat'), false)
     assert.equal(updates[0].update.pages, 1)
     assert.deepEqual(signals[0].slice(0, 2), ['doc-notes', 'signal:reload'])
   } finally {

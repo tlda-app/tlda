@@ -16,7 +16,7 @@ const execFileAsync = promisify(execFile)
 const METADATA_KEYS = new Set([
   'name', 'title', 'documentRoots', 'pages',
   'createdAt', 'updatedAt', 'lastBuild', 'lastBuildSuccess', 'buildStatus',
-  'renderedFormat', 'targets', 'view',
+  'targets', 'view',
 ])
 // What a promoted project is: the format its roots' build is owned by. An
 // artifact from an environment that still sent a project format carries it

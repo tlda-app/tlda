@@ -3,7 +3,6 @@ import { buildMarkdownDocument } from './build-markdown.mjs'
 import { buildQuartoProject } from './build-quarto-project.mjs'
 import { buildPdfDocument } from './build-pdf.mjs'
 import { buildHtmlDocument, buildSlidesDocument } from './format-builders.mjs'
-import { documentAxes } from '../../shared/document-formats.mjs'
 import { buildFormatOf } from '../../shared/document-roots.mjs'
 
 const adapters = [
@@ -49,13 +48,11 @@ const ADAPTER_FOR_ROOT_FORMAT = {
   svg: 'latex', markdown: 'markdown', qmd: 'quarto', pdf: 'native-pdf', html: 'identity-html', slides: 'identity-slides',
 }
 
-export function buildAdapterFor(project) {
+// `slides`: a TeX root of this build declares Beamer (beamer-roots.mjs), the
+// one LaTeX root whose build differs.
+export function buildAdapterFor(project, { slides = false } = {}) {
   const format = buildFormatOf(project)
-  // Beamer is the one LaTeX root whose build differs, and it is still read off
-  // the record's axes; a per-root \documentclass{beamer} check replaces this.
-  const axes = documentAxes(project)
-  const id = format === 'svg' && axes.renderer === 'latex' && axes.documentFormat === 'slides'
-    ? 'latex-slides' : ADAPTER_FOR_ROOT_FORMAT[format]
+  const id = format === 'svg' && slides ? 'latex-slides' : ADAPTER_FOR_ROOT_FORMAT[format]
   const adapter = adapters.find(candidate => candidate.id === id)
   if (!adapter) {
     const roots = JSON.stringify(project?.documentRoots ?? null)

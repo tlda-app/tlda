@@ -300,7 +300,8 @@ test('a quarto deck builds a slides manifest even when the record says html', as
     assert.equal(result.manifest.document.format, 'slides')
     assert.equal(result.manifest.pages.length, 1)
     assert.equal(result.manifest.pages[0].slides.length, 3)
-    assert.equal(result.renderedFormat, 'slides')
+    // What the pages are is the manifest's; the build hands the record no format.
+    assert.equal(result.renderedFormat, undefined)
     // page-info.json is rewritten to the deck shape: the client reads it
     // directly, so the manifest alone would leave two descriptions of the
     // document. toc.json stays so the Outline panel lists section and slide headings.
@@ -355,7 +356,7 @@ test('failed roots still link a retained sibling deck and report each failure', 
   }
 })
 
-test('the finalizer persists renderedFormat only when the build produced one', async () => {
+test('the finalizer writes no document format onto the record, deck or not', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-quarto-deck-finalizer-'))
   try {
     await initProjectStore(root)
@@ -372,12 +373,14 @@ test('the finalizer persists renderedFormat only when the build produced one', a
         kind: 'slides', capabilities: { presentation: true, sourceMapping: false, searchableText: true },
       } },
     )
+    // An older adapter's renderedFormat is not carried onto the record either.
     await finalizeDocumentBuild('doc', { manifest, renderedFormat: 'slides' }, reporter)
-    assert.equal(updates[0].update.documentFormat, 'slides')
-    assert.equal(updates[0].update.renderedFormat, 'slides')
-
     await finalizeDocumentBuild('doc', { manifest }, reporter)
-    assert.equal('renderedFormat' in updates[1].update, false)
+    for (const { update } of updates) {
+      assert.equal('documentFormat' in update, false)
+      assert.equal('renderedFormat' in update, false)
+    }
+    assert.equal(updates[0].update.pages, 1)
   } finally {
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })

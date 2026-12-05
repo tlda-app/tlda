@@ -95,7 +95,7 @@ export async function readProjectMeta() {
 // A project has no format or main file of its own: its document roots say
 // what it is. A record written before that still carries the keys; they are
 // not read, and the next write drops them (project-files-store.worker.mjs).
-export const RETIRED_PROJECT_FIELDS = ['format', 'mainFile', 'sourceFormat', 'renderer']
+export const RETIRED_PROJECT_FIELDS = ['format', 'mainFile', 'sourceFormat', 'renderer', 'documentFormat', 'renderedFormat']
 const withoutRetiredFields = record => Object.fromEntries(Object.entries(record).filter(([key]) => !RETIRED_PROJECT_FIELDS.includes(key)))
 
 export async function readProject(name) {
@@ -104,26 +104,11 @@ export async function readProject(name) {
   if (!project) return project
   const { sourceDir: _sourceDir, ...stored } = project
   const sharedProject = withoutRetiredFields(stored)
-  // The three axes come out of the read path COMPUTED, not out of the record
-  // stored. Every reader gets them — including the project API response — and
-  // no project has to be migrated to acquire them.
-  //
-  // The alternative was to write them onto each project.json once. That is the
-  // shape the RC branch shipped, and it is why the RC has never been run
-  // against a store that already had anything in it: it paired stored axes with
-  // a startup assertion, so one project still carrying `format` stopped
-  // initProjectStore outright and the server did not start. A record carrying
-  // both shapes was rejected too, so the conversion could not even be staged
-  // across two passes.
-  //
-  // Deriving removes that whole class. There is no migration to run once,
-  // nothing to leave half-done, and re-running converges because nothing was
-  // written. It is Skip's rule one field over — document roots are a computed
-  // property of the branch, and so are these.
-  //
-  // `documentAxes` prefers axes already on the record, so an explicitly-declared
-  // project keeps its own answer and this only fills the gap.
-  return { ...sharedProject, ...documentAxes(sharedProject) }
+  // The source format and renderer are computed from the roots on every read,
+  // never stored. What the pages are (paged, html or slides) is a fact of each
+  // root's last build, read from its output, not a field of the project.
+  const { sourceFormat, renderer } = documentAxes(sharedProject)
+  return { ...sharedProject, sourceFormat, renderer }
 }
 
 // The project a name refers to now: `{ current, former }`, or null for a name

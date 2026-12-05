@@ -7,11 +7,6 @@ export async function finalizeDocumentBuild(name, result, reporter) {
   const manifest = writeDocumentManifest(outputDir(name), result.manifest)
   const builtAt = new Date().toISOString()
   await reporter.updateProject(name, {
-    documentFormat: manifest.document.format,
-    // Only the quarto adapter returns this, and only for decks: which of
-    // quarto's two outputs the build produced. Absent everywhere else, and a
-    // chapter build must not clear a stored value it did not produce.
-    ...(result.renderedFormat ? { renderedFormat: result.renderedFormat } : {}),
     // A failed adapter result still publishes what serves, but is never recorded
     // as a success, even before the worker fails the row.
     buildStatus: result.ok === false ? 'error' : (result.buildStatus || 'success'),

@@ -739,7 +739,6 @@ export async function buildQuartoProject(name, log = console.log, {
     log(`[qmd] ${name}: reader companion ${companion.href} (source ${companion.sourceRevision}, build ${companion.buildId})`)
   }
   let manifest
-  let renderedFormat = null
   if (deck) {
     // The linker wrote the html shape of page-info.json a moment ago; rewrite
     // it with the deck's slide address space and keep the toc.json it extracted.
@@ -753,7 +752,6 @@ export async function buildQuartoProject(name, log = console.log, {
         assets: readerRoots.length ? [companionFile] : [],
       },
     )
-    renderedFormat = 'slides'
     log(`[qmd] ${name}: linked output is a reveal deck of ${deck.pages[0].slides.length} slides`)
   } else {
     manifest = createDocumentManifest(project, toc.pages, {
@@ -786,10 +784,6 @@ export async function buildQuartoProject(name, log = console.log, {
       stageRetainMs: retainTotalMs,
       linkMs,
     },
-    // The finalizer persists this onto the record: the builder recording which
-    // of quarto's two outputs it produced. Only decks return it -- a chapter
-    // build leaves any stored value untouched, and every other adapter omits it.
-    ...(renderedFormat ? { renderedFormat } : {}),
   }
 }
 

@@ -15,8 +15,10 @@ test('the build adapter comes from the declared roots, never a project format', 
   assert.equal(buildAdapterFor(rooted(['deck.qmd', 'qmd'], ['paper.tex', 'svg'])).id, 'quarto')
   assert.equal(buildAdapterFor(rooted(['main.tex', 'svg'], ['scan.pdf', 'pdf'])).id, 'latex')
   assert.equal(buildAdapterFor(rooted(['notes.md', 'markdown'])).id, 'markdown')
-  // Beamer is still read from the record's axes until a per-root check replaces it.
-  assert.equal(buildAdapterFor({ ...rooted(['talk.tex', 'svg']), sourceFormat: 'tex', renderer: 'latex', documentFormat: 'slides' }).id, 'latex-slides')
+  // Beamer is a TeX root's own source, passed in; a record's stale axes route nothing.
+  assert.equal(buildAdapterFor(rooted(['talk.tex', 'svg']), { slides: true }).id, 'latex-slides')
+  assert.equal(buildAdapterFor({ ...rooted(['talk.tex', 'svg']), documentFormat: 'slides' }).id, 'latex')
+  assert.equal(buildAdapterFor(rooted(['deck.qmd', 'qmd']), { slides: true }).id, 'quarto')
   assert.throws(() => buildAdapterFor({ name: 'empty', documentRoots: [] }), /declares no document root/)
   assert.ok(registeredBuildAdapters().some(adapter => adapter.renderer === 'latex'))
 })

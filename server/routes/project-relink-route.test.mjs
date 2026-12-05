@@ -102,7 +102,8 @@ test('roots alone create and relink a project; a main file or project format is 
 
     const created = await post({ name: 'notes', documentRoots: [{ path: 'a.md', format: 'markdown' }, { path: 'b.md', format: 'markdown' }] })
     assert.equal(created.status, 201)
-    assert.equal((await read()).documentFormat, 'html', 'its axes follow its Markdown roots')
+    assert.equal((await read()).sourceFormat, 'md', 'its axes follow its Markdown roots')
+    assert.equal((await read()).documentFormat, undefined, 'a project has no document format')
     assert.equal((await read()).format, undefined, 'a project has no format of its own')
     assert.equal((await read()).mainFile, undefined, 'no main file is invented')
 

@@ -99,7 +99,7 @@ import { createProjectPartRecord, isSourcePart } from '../../shared/project-part
 import { sourcePartOutputFile, sourcePartsIndex } from '../lib/source-parts-index.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
-import { readProjectDocuments } from '../lib/root-manifests.mjs'
+import { readDocumentSummaries, readProjectDocuments } from '../lib/root-manifests.mjs'
 
 const router = Router()
 const execFileAsync = promisify(execFile)
@@ -281,6 +281,16 @@ function projectReadFilter(req) {
   }
 }
 
+// `{ documents }` for a project's response, or `{ documentsError }` naming the
+// output that could not be read, so one bad output does not fail a listing.
+async function documentSummaryFields(name) {
+  try {
+    return { documents: await readDocumentSummaries(getOutputDir(name)) }
+  } catch (error) {
+    return { documentsError: `${name}: its build output's document index or a manifest it names could not be read (${error.message})` }
+  }
+}
+
 router.get('/', requireRead, async (req, res) => {
   let projects = readableProjects(req, await listProjectsWithLifecycleStatus())
   if (req.query.purpose === 'mint') {
@@ -293,13 +303,17 @@ router.get('/', requireRead, async (req, res) => {
   }
   const names = new Set(projects.map(project => project.name))
   const parents = req.app.locals.projectPickerParents?.() || {}
-  res.json({ projects: projects.map(project => {
+  // What each root is, from each project's build output -- asked for, since it
+  // reads every listed project's output.
+  const withDocuments = String(req.query.include || '').split(',').includes('documents')
+  res.json({ projects: await Promise.all(projects.map(async project => {
     const parent = parents[project.name]
     return {
       ...project,
       ...(parent !== undefined ? { pickerParent: names.has(parent) ? parent : null } : {}),
+      ...(withDocuments ? await documentSummaryFields(project.name) : {}),
     }
-  }) })
+  })) })
 })
 
 // Also declared before `router.use('/:name', …)`, so it carries the gate too.
@@ -590,9 +604,6 @@ router.post('/', requireOperatorWrite, async (req, res) => {
         }
         const project = await updateProject(name, {
           documentRoots: nextRoots,
-          // The last build's facts about what its pages are belong to the
-          // format that built them; roots now owned by another start without them.
-          ...(buildFormatOf({ documentRoots: nextRoots }) === owningFormat(current) ? {} : { documentFormat: null, renderedFormat: null }),
         }, { expected: { documentRoots: current.documentRoots } })
         // Explicit relinking still replaces the selection, including removals.
         return { project, removedRoots }
@@ -763,6 +774,7 @@ router.get('/:name', async (req, res) => {
     access(join(getOutputDir(req.params.name), 'toc.json')).then(() => true, () => false))
   const sourcePaths = await measureProjectInfoWait(res, 'referencedSourcePathsWaitMs', () =>
     referencedSourcePaths(req.params.name).catch(() => []))
+  const documentFields = await measureProjectInfoWait(res, 'documentSummariesWaitMs', () => documentSummaryFields(req.params.name))
   // The chat-reference seed of project membership. This is the payload the
   // watcher already reads its source context from, so the roots arrive by the
   // channel that already carries mainFile rather than a second call.
@@ -787,6 +799,9 @@ router.get('/:name', async (req, res) => {
     sourceRevision: durableStatus.sourceRevision,
     acceptSeq: durableStatus.acceptSeq,
     referencedSourcePaths: sourcePaths,
+    // What each root is: built or not, and whether its pages are paged, html
+    // or slides. The project itself has no format.
+    ...documentFields,
     ...(pageInfo && { pageInfo }),
   })
 })

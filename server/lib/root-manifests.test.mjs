@@ -3,7 +3,7 @@ import test from 'node:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readProjectDocuments, rootManifests, writeRootManifests } from './root-manifests.mjs'
+import { readDocumentSummaries, readProjectDocuments, rootManifests, servedViewFormat, writeRootManifests } from './root-manifests.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
 
 const view = kind => ({ kind, capabilities: { presentation: kind === 'slides', sourceMapping: kind === 'svg-pages', searchableText: false } })
@@ -127,6 +127,66 @@ test('reading: the per-root documents with the owner marked, and older output as
       { otherTexTargets: [{ mainFile: 'paper.tex', texBase: 'paper', pages: 1 }], paperSize: letter })
     assert.deepEqual(readProjectDocuments(out).map(d => [d.root, d.owner, d.manifest.view.kind]),
       [['deck.qmd', true, 'slides'], ['paper.tex', false, 'svg-pages']])
+  } finally {
+    rmSync(out, { recursive: true, force: true })
+  }
+})
+
+test('in a mixed TeX build each root is a deck or a paper by its own source, and the index says which', () => {
+  // The build ran with the Beamer adapter (a presentation view) because one
+  // root is a deck; the paper beside it stays a paper.
+  const built = manifest('tex', ['talk-page-1.svg', 'paper-page-1.svg'], 'svg-pages', 'talk.tex')
+  built.view.capabilities.presentation = true
+  const { index, manifests } = rootManifests(rooted(['talk.tex', 'svg'], ['paper.tex', 'svg']), built,
+    { paperSize: letter, slidesRoots: new Set(['talk.tex']) })
+  assert.deepEqual([manifests.get('talk.tex').document.format, manifests.get('talk.tex').view.capabilities.presentation], ['slides', true])
+  assert.deepEqual([manifests.get('paper.tex').document.format, manifests.get('paper.tex').view.capabilities.presentation], ['paged', false])
+  assert.deepEqual(index.documents.map(d => [d.root, d.document]), [['talk.tex', 'slides'], ['paper.tex', 'paged']])
+  // A TeX peer beside another owner is labelled by its own source too.
+  const peer = rootManifests(rooted(['deck.qmd', 'qmd'], ['talk.tex', 'svg']),
+    manifest('qmd', [{ file: 'deck.html', source: { file: 'deck.qmd' } }], 'slides', 'deck.qmd'),
+    { otherTexTargets: [{ mainFile: 'talk.tex', texBase: 'talk', pages: 1 }], paperSize: letter, slidesRoots: new Set(['talk.tex']) })
+  assert.equal(peer.manifests.get('talk.tex').document.format, 'slides')
+  assert.equal(peer.manifests.get('talk.tex').view.capabilities.presentation, true)
+})
+
+test('document summaries read every generation of output: index, index without document, project manifest, none', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'root-manifests-summaries-'))
+  try {
+    assert.deepEqual(await readDocumentSummaries(out), [])
+    writeDocumentManifest(out, manifest('qmd', [{ file: 'deck.html' }], 'slides', 'deck.qmd'))
+    assert.deepEqual(await readDocumentSummaries(out), [{ root: 'deck.qmd', built: true, document: 'slides' }])
+    writeRootManifests(out, rooted(['deck.qmd', 'qmd'], ['notes.md', 'markdown']),
+      manifest('qmd', [{ file: 'deck.html', source: { file: 'deck.qmd' } }], 'slides', 'deck.qmd'), { paperSize: letter })
+    const current = [
+      { root: 'deck.qmd', format: 'qmd', built: true, document: 'slides' },
+      { root: 'notes.md', format: 'markdown', built: false, document: null },
+    ]
+    assert.deepEqual(await readDocumentSummaries(out), current)
+    // An index written before entries carried `document` is answered from the root's manifest.
+    const indexPath = join(out, 'documents.json')
+    const index = JSON.parse(readFileSync(indexPath, 'utf8'))
+    for (const entry of index.documents) delete entry.document
+    writeFileSync(indexPath, JSON.stringify(index))
+    assert.deepEqual(await readDocumentSummaries(out), current)
+  } finally {
+    rmSync(out, { recursive: true, force: true })
+  }
+})
+
+test('a served Quarto page is shown as its own document is: a deck, its assets, or a page', () => {
+  const out = mkdtempSync(join(tmpdir(), 'root-manifests-view-'))
+  try {
+    writeRootManifests(out, rooted(['deck.qmd', 'qmd']),
+      manifest('qmd', [{ file: 'deck.html', source: { file: 'deck.qmd' } }], 'slides', 'deck.qmd'), { paperSize: letter })
+    assert.equal(servedViewFormat(out, 'deck.html', 'qmd'), 'slides')
+    // A deck's asset is no page of it, and is shown as the deck is.
+    assert.equal(servedViewFormat(out, '_assets/reader.html', 'qmd'), 'slides')
+    writeRootManifests(out, rooted(['ch.qmd', 'qmd']),
+      manifest('qmd', [{ file: 'ch.html', source: { file: 'ch.qmd' } }], 'html-pages', 'ch.qmd'), { paperSize: letter })
+    assert.equal(servedViewFormat(out, 'ch.html', 'qmd'), 'html')
+    // Every other owner format is shown as itself; no output reads no file.
+    assert.equal(servedViewFormat(join(out, 'nowhere'), 'index.html', 'markdown'), 'markdown')
   } finally {
     rmSync(out, { recursive: true, force: true })
   }

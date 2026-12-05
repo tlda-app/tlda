@@ -684,7 +684,7 @@ function updateProject(projectName, updates, condition = null) {
   delete project.parentProject
   // A project has no format or main file of its own (project-store.mjs
   // RETIRED_PROJECT_FIELDS); a record written before that drops them here.
-  for (const field of ['format', 'mainFile', 'sourceFormat', 'renderer']) delete project[field]
+  for (const field of ['format', 'mainFile', 'sourceFormat', 'renderer', 'documentFormat', 'renderedFormat']) delete project[field]
   writeFileSync(join(projectsDir, projectName, 'project.json'), JSON.stringify(project, null, 2))
   return project
 }

@@ -25,8 +25,6 @@ export interface DocConfig {
   pages: number
   basePath: string
   format?: 'svg' | 'png' | 'html' | 'slides' | 'markdown' | 'qmd' | 'pdf'
-  // Set by the qmd builder only — see viewFormat() in shared/document-formats.mjs.
-  renderedFormat?: 'html' | 'slides'
   sourceFormat?: string
   renderer?: string
   documentFormat?: string
