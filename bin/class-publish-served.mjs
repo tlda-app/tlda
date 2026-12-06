@@ -23,13 +23,18 @@ import { assertCleanHandoutArchive } from '../server/lib/student-companions.mjs'
 import { assertNoTeachingNotes, stripTeachingNotes } from '../shared/teaching-notes-strip.mjs'
 import { classroomDeliveryCache, isHomeworkMaster, readClassroomDelivery, startClassroomDelivery } from '../server/lib/classroom-delivery.mjs'
 
+function qmdRootPaths(documentRoots) {
+  return new Set((Array.isArray(documentRoots) ? documentRoots : [])
+    .map(root => typeof root === 'string' ? root : root?.path)
+    .filter(root => typeof root === 'string' && /\.qmd$/i.test(root)))
+}
+
 export function resolveQmdProjectRoots(bindings, project) {
   const matched = bindings.filter(row => row.name === project)
   if (!matched.length) throw new Error(`No existing book binding for ${project}`)
-  const rawRoots = new Set(matched.flatMap(row => row.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path))
-  const qmdRoots = [...rawRoots].filter(root => typeof root === 'string' && /\.qmd$/i.test(root))
-  if (!qmdRoots.length) throw new Error(`${project} has no declared QMD roots`)
-  return { matched, roots: new Set(qmdRoots) }
+  const roots = qmdRootPaths(matched.flatMap(row => row.documentRoots || []))
+  if (!roots.size) throw new Error(`${project} has no declared QMD roots`)
+  return { matched, roots }
 }
 
 /**
@@ -176,8 +181,14 @@ export async function runServedPublish(argv) {
     if (!response.ok) throw new Error(`${base}${path} answered HTTP ${response.status}: ${await response.text()}`)
     return response.json()
   }
-  const record = await read(`/api/projects/${encodeURIComponent(project)}?include=page-info`)
-  if (!roots.has(record.mainFile)) throw new Error(`${project}: served main file differs from its existing binding`)
+  const projectInfoPath = `/api/projects/${encodeURIComponent(project)}?include=page-info`
+  const record = await read(projectInfoPath)
+  const servedRoots = qmdRootPaths(record.documentRoots)
+  if (servedRoots.size !== roots.size || [...roots].some(root => !servedRoots.has(root))) {
+    throw new Error(`${project}: served QMD roots differ from the existing binding. `
+      + `The project API reported ${JSON.stringify(record.documentRoots ?? null)} at ${new Date().toISOString()}; `
+      + `the local binding lists ${JSON.stringify([...roots])} as QMD roots.`)
+  }
   const inventoryPath = `/api/projects/${encodeURIComponent(project)}/published-tree?tree=rendered&deriveHomework=1`
   const inventory = await read(inventoryPath)
   const inventoryObservedAt = stageOnly ? new Date().toISOString() : null
@@ -339,10 +350,10 @@ export async function runServedPublish(argv) {
       }
       if (guarded) {
         const bindingIdentity = rows => rows.map(({ sourceDir, documentRoots }) => ({ sourceDir, documentRoots }))
-        return await reviewCourseItem({ target, destination, remote, ref, url, project, environment, mainFile: record.mainFile,
+        return await reviewCourseItem({ target, destination, remote, ref, url, project, environment, documentRoots: [...servedRoots].sort(),
           inventory, before, pages, sourceBinding: bindingIdentity(bindings), remoteHead: initialDestination.remoteHead, acquireLock: acquireDestinationCheckoutLock,
           readInventory: () => read(inventoryPath),
-          readMainFile: async () => (await read('/api/projects/' + encodeURIComponent(project) + '?include=page-info')).mainFile,
+          readDocumentRoots: async () => [...qmdRootPaths((await read(projectInfoPath)).documentRoots)].sort(),
           readBinding: () => bindingIdentity(resolveQmdProjectRoots(bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment)), project).matched),
         })
       }

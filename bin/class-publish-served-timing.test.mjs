@@ -36,7 +36,9 @@ test(`one-deck dry-run refresh of ${DECK_FILES} served files at ${ROUND_TRIP_MS}
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     setTimeout(() => {
-      if (url.pathname === `/api/projects/${project}`) return res.end(JSON.stringify({ name: project, mainFile: `decks/${project}.qmd` }))
+      if (url.pathname === `/api/projects/${project}`) {
+        return res.end(JSON.stringify({ name: project, documentRoots: [{ path: `decks/${project}.qmd`, format: 'qmd' }] }))
+      }
       if (url.pathname === `/api/projects/${project}/published-tree`) return res.end(JSON.stringify(inventory))
       const bytes = files.get(decodeURIComponent(url.pathname.slice(`/docs/${project}/`.length)))
       if (bytes) { fileRequests++; return res.end(bytes) }

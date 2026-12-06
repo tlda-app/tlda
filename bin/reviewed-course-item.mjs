@@ -34,14 +34,14 @@ export async function reviewCourseItem({
   url,
   project,
   environment,
-  mainFile,
+  documentRoots,
   inventory,
   before,
   remoteHead,
   pages,
   sourceBinding,
   readInventory,
-  readMainFile,
+  readDocumentRoots,
   acquireLock,
   readBinding,
 }) {
@@ -73,7 +73,7 @@ export async function reviewCourseItem({
   // creates any publication commit after claim, with its normal hooks and
   // signing configuration. That new commit ID isn't known until it exists.
   if (needsCommit) git(target, 'update-ref', 'refs/tlda-review/course-tree', tree)
-  const inputs = (info, main, binding) => {
+  const inputs = (info, roots, binding) => {
     if (
       !(info.files || []).every((file) => /^[a-f0-9]{64}$/.test(file.sha256)) ||
       !(info.homeworkInputs || []).every((item) => item.root && item.sourceRevision && item.buildId)
@@ -84,7 +84,7 @@ export async function reviewCourseItem({
       project,
       environment,
       revision: info.sourceRevision ?? null,
-      mainFile: main,
+      documentRoots: roots,
       binding,
       files: info.files.map(({ path, sha256 }) => ({ path, sha256 })).sort((a, b) => a.path.localeCompare(b.path)),
       homeworkInputs: info.homeworkInputs || [],
@@ -93,7 +93,7 @@ export async function reviewCourseItem({
   const manifest = {
     version: 1,
     kind: 'course',
-    source: inputs(inventory, mainFile, sourceBinding),
+    source: inputs(inventory, documentRoots, sourceBinding),
     destination: address,
     prior: { head: before.head, remoteHead, branch: before.branch, clean: true },
     pendingCommits,
@@ -122,7 +122,7 @@ export async function reviewCourseItem({
       if (observedRef !== ref) throw new Error('Different destination ref')
       const current = {
         ...manifest,
-        source: inputs(await readInventory(), await readMainFile(), readBinding()),
+        source: inputs(await readInventory(), await readDocumentRoots(), readBinding()),
         destination: { checkout, remote: freshRemote, ref: freshRef, url: freshUrl, pages },
         prior: {
           head: git(destination, 'rev-parse', 'HEAD'),

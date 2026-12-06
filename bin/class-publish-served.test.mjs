@@ -92,12 +92,13 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
     + '</div></div></body></html>'
 
   let sourceRevision = null
+  let documentRoots = [{ path: 'decks/ordinary-sampling-ii-nov17.qmd', format: 'qmd' }]
   let onInventory = () => {}
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     if (url.pathname === '/api/projects/ordinary-sampling-ii-nov17') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ name: 'ordinary-sampling-ii-nov17', mainFile: 'decks/ordinary-sampling-ii-nov17.qmd' }))
+      res.end(JSON.stringify({ name: 'ordinary-sampling-ii-nov17', documentRoots }))
       return
     }
     if (url.pathname === '/api/projects/ordinary-sampling-ii-nov17/published-tree') {
@@ -192,6 +193,17 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
       return { status: error.code ?? 1, stdout: error.stdout || '', stderr: error.stderr || '' }
     }
   }
+
+  const matchingRoots = documentRoots
+  documentRoots = [...matchingRoots, { path: 'decks/other.qmd', format: 'qmd' }]
+  let fetchedMismatchedInventory = false
+  onInventory = () => { fetchedMismatchedInventory = true }
+  const mismatched = await runServed('--stage-only')
+  assert.notEqual(mismatched.status, 0, mismatched.stdout + mismatched.stderr)
+  assert.match(mismatched.stderr, /served QMD roots differ.*decks\/other\.qmd/)
+  assert.equal(fetchedMismatchedInventory, false)
+  documentRoots = matchingRoots
+  onInventory = () => {}
 
   // 1. --stage-only succeeds even when destination checkout has local changes
   writeFileSync(join(site, 'dirty-local.txt'), 'in-progress local file')
@@ -432,7 +444,7 @@ test('class-publish-served refuses a homework handout zip missing submission met
     const url = new URL(req.url, 'http://127.0.0.1')
     if (url.pathname === '/api/projects/homework-08') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ name: 'homework-08', mainFile: 'homework/homework-08.qmd' }))
+      res.end(JSON.stringify({ name: 'homework-08', documentRoots: [{ path: 'homework/homework-08.qmd', format: 'qmd' }] }))
       return
     }
     if (url.pathname === '/api/projects/homework-08/published-tree') {
