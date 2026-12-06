@@ -80,12 +80,23 @@ export function installAppLinkAccess(anchor, mode, readToken) {
         config = await (await read(`${store}/api/projects/${route[1]}?include=page-info`)).json()
       }
       if (!wanted || !config || !(config.pages > 0)) return
-      const manifest = await (await read(new URL('document-manifest.json', base))).json()
-      if (manifest?.version !== 1 || manifest.kind !== 'tlda-document' || !Array.isArray(manifest.pages)
-        || !manifest.source?.format || !manifest.document?.format
-        || !['html-pages', 'slides', 'svg-pages', 'image-pages'].includes(manifest.view?.kind)) return
-      const pages = manifest.view.kind === 'slides' && manifest.pages.some(page => page.variant === 'slides')
-        ? manifest.pages.filter(page => page.variant === 'slides') : manifest.pages
+      // A published site is one document, described by its own manifest. A
+      // project's pages are its page listing, and whether its document is a
+      // deck is its built roots' own statement -- a project has no manifest.
+      let listed, deck
+      if (mode === 'files') {
+        const manifest = await (await read(new URL('document-manifest.json', base))).json()
+        if (manifest?.version !== 1 || manifest.kind !== 'tlda-document' || !Array.isArray(manifest.pages)
+          || !manifest.source?.format || !manifest.document?.format
+          || !['html-pages', 'slides', 'svg-pages', 'image-pages'].includes(manifest.view?.kind)) return
+        listed = manifest.pages
+        deck = manifest.view.kind === 'slides'
+      } else {
+        listed = config.pageInfo
+        deck = Array.isArray(config.documents) && config.documents.some(document => document?.built && document.document === 'slides')
+      }
+      if (!Array.isArray(listed)) return
+      const pages = deck && listed.some(page => page?.variant === 'slides') ? listed.filter(page => page.variant === 'slides') : listed
       // Match the same source/output alternatives used by presentationLocationMatchesPage.
       const encoded = wanted.split('/').map(encodeURIComponent).join('/')
       const legacy = wanted.replace(/^book\//, '')

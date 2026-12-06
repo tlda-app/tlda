@@ -43,21 +43,34 @@ root runs the `latex-slides` adapter, and each TeX root's own manifest is
 labelled a deck or a paper by its own source. A class built on Beamer (a
 wrapper `.cls`) is not recognised, and builds as a paper.
 
-**One root format writes `page-info.json`.** The owner's adapter writes the
-project's single `output/page-info.json`, and the identity HTML and slides
-adapters copy the whole source into output. So an HTML, slides or Quarto root
-beside a different owner format is not built: two such adapters in one build
-would overwrite each other's page listing. Building it needs a page listing per
-root first. The document index lists such a root as not built, with the
-reason.
+**`page-info.json` is the project's page listing**: the pages of its
+documents, in the build's order. The build boundary writes it once, from the
+build's manifest, before the version (which reads it) -- builders do not, so
+two HTML-style builds in one project could not overwrite each other's. A LaTeX
+build lists its pages only in its manifests. (The Quarto linker still uses the
+file as its own working copy while it extracts the table of contents; the
+boundary's write replaces it.)
+
+**One root format owns the build.** The identity HTML and slides adapters copy
+the whole source into output, so an HTML, slides or Quarto root beside a
+different owner format is still not built; the document index lists it as not
+built, with the reason.
 
 Beside the project's `document-manifest.json`, every build also writes one
 manifest per declared root, `output/documents/<root>.json`, in the same
 `tlda-document` shape, and an index, `output/documents.json`, listing every
 declared root with whether it was built and, if not, why
-(`server/lib/root-manifests.mjs`). Server readers that go through
-`readProjectDocuments` use the index; the other readers still use the project
-manifest (see [Not yet per root](#not-yet-per-root)).
+(`server/lib/root-manifests.mjs`).
+
+**The document at the canvas origin** is the owner format's built roots, in
+their declared order, as one manifest (`readOriginManifest`,
+`shared/origin-document.mjs`); every other root is a column. Readers compose it
+from the index and the per-root manifests -- the document loader, the main
+server's Classroom solution gate, `tlda project copy` and the paper-snapshot
+publisher -- and read output from before the index as its project manifest.
+App-link access matches a live project's pages against its page listing. The
+Classroom app's gate answers a reader with a manifest of the one entitled
+document, built from the per-root manifests.
 Each returns one `BuildResult`, and `buildDocument()` is the completion
 boundary for every adapter, LaTeX included: it records the version disposition,
 publishes the manifest and project state, signals reload, and reports success,
@@ -212,22 +225,8 @@ A project is its roots, but some outputs and viewer features are still one per
 project. Each is a known limit, to be made per root; none is a missing
 document.
 
-**The project manifest and `page-info.json` become per root together.** The owner
-format's adapter writes the project's single `output/page-info.json` (above),
-and `output/document-manifest.json` is the same kind of slot. Removing the
-manifest alone would only move the owner's manifest to another path, so the
-two go together. The owner mark in `documents.json` then goes too. The readers that
-still name the project manifest:
-
-- the document loader (`src/loaders/documentFormatLoader.ts`), the Classroom
-  paper source and solution entry (`src/classroom/`);
-- app-link access (`server/lib/app-link-access.mjs`);
-- the Classroom gates: the private-docs gate
-  (`server/lib/private-classroom-docs.mjs`, which builds its manifest from
-  `page-info.json`), the doc-asset gate (`server/lib/classroom-doc-assets.mjs`)
-  and the served-metadata check in `server/unified-server.mjs`;
-- `tlda project copy` (`cli/tlda.mjs`) and the paper-snapshot publisher
-  (`cli/lib/publish-paper-snapshot.mjs`).
+**The project manifest is still written**, beside the per-root manifests,
+until no reader needs it; the owner mark in `documents.json` goes with it.
 
 A published static site (course publish, preview integration, the app-shell
 and course-manifest scripts) writes its own `document-manifest.json`: that is

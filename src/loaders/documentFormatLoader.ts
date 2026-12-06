@@ -5,6 +5,7 @@ import { loadImageDocument } from './imageLoader'
 import type { SvgDocument, TargetInfo } from './types'
 import { documentFormatForView, documentViewKind, pagesForView, type DocumentManifest, type DocumentViewKind } from './documentFormatRouting'
 import { appendToken } from '../authToken'
+import { DOCUMENT_INDEX_FILE, readOriginManifest } from '../../shared/origin-document.mjs'
 
 export { documentFormatForView, documentViewKind, pagesForView, projectInfoUrl } from './documentFormatRouting'
 export type { DocumentManifest, DocumentViewKind } from './documentFormatRouting'
@@ -30,16 +31,25 @@ export async function fetchDocumentManifest(basePath: string, signal?: AbortSign
   // `requireClassroomDocumentAccess` already admits an instructor of a bearing
   // assignment, so this is the credential never reaching the gate rather than
   // the gate refusing them.
-  const response = await fetch(appendToken(`${basePath}document-manifest.json`), {
-    signal,
-    // The merge reconcile re-reads this file after a rebuild; `/docs` serves it
-    // `public, max-age=3600`, and a cached response would replay the pre-merge
-    // page set. The ordinary open path keeps the default and reuses the
-    // response the cache is allowed to hold.
-    ...(options.fresh ? { cache: 'no-store' as RequestCache } : {}),
-  })
-  if (!response.ok) throw new Error(`${response.status} could not load document-manifest.json`)
-  return response.json()
+  const read = async (path: string) => {
+    const response = await fetch(appendToken(`${basePath}${path}`), {
+      signal,
+      // The merge reconcile re-reads these after a rebuild; `/docs` serves them
+      // `public, max-age=3600`, and a cached response would replay the
+      // pre-merge page set. The ordinary open path reuses what the cache holds.
+      ...(options.fresh ? { cache: 'no-store' as RequestCache } : {}),
+    })
+    // No index is output from before it, a published site, or a Classroom
+    // reader, whose gate answers the one entitled document and nothing else.
+    if (path === DOCUMENT_INDEX_FILE && [403, 404].includes(response.status)) return null
+    if (!response.ok) throw new Error(`${response.status} could not load ${path} from ${basePath}`)
+    return response.json()
+  }
+  // The document at the origin: the build's own roots from their manifests
+  // (shared/origin-document.mjs).
+  const manifest = await readOriginManifest(read)
+  if (!manifest) throw new Error(`${basePath} has no built document: its document index lists no built root of the format that owns its build`)
+  return manifest
 }
 
 export async function loadDocumentByFormat({ name, basePath, manifest, targets, viewKind, pages: requestedPages }: DocumentLoadRequest): Promise<SvgDocument> {

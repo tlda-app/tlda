@@ -128,14 +128,21 @@ test('an admitted shell cannot reveal a files reader with denied or missing requ
   ]) assert.equal((await check(options)).hidden, true, JSON.stringify(options))
 })
 
-test('store mode requires its project configuration, document manifest and requested page admission', async () => {
-  assert.equal((await check({ mode: 'store' })).hidden, false)
+// A live project has no document manifest: its pages are its page listing,
+// which the project configuration carries, and the manifest is never asked for.
+test('store mode requires its project configuration, page listing and requested page admission', async () => {
+  const listed = { name: 'book', pages: 1, pageInfo: [page] }
+  const admitted = await check({ mode: 'store', config: listed, manifestStatus: 404 })
+  assert.equal(admitted.hidden, false)
+  assert.ok(admitted.calls.some(call => String(call.url).includes('/api/projects/')), 'the project configuration is read')
+  assert.equal(admitted.calls.some(call => String(call.url).endsWith('/document-manifest.json')), false)
   for (const options of [
-    { shellStatus: 401 }, { configStatus: 403 }, { configStatus: 404 }, { config: { pages: 0 } },
-    { manifestStatus: 403 }, { manifestStatus: 404 }, { manifest: {} },
-    { manifest: { ...documentManifest, pages: [{ ...page, file: 'other.html' }] } },
+    { shellStatus: 401 }, { configStatus: 403 }, { configStatus: 404 }, { config: { ...listed, pages: 0 } },
+    { config: { name: 'book', pages: 1 } }, { config: { ...listed, pageInfo: {} } },
+    { config: { ...listed, pageInfo: [{ ...page, file: 'other.html' }] } },
+    { config: { ...listed, pageInfo: [{ file: page.file }] } },
     { resourceStatus: 403 }, { resourceStatus: 404 },
-  ]) assert.equal((await check({ mode: 'store', ...options })).hidden, true, JSON.stringify(options))
+  ]) assert.equal((await check({ mode: 'store', config: listed, ...options })).hidden, true, JSON.stringify(options))
 })
 
 test('an embedded copy remains hidden and performs no request', async () => {

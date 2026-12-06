@@ -1067,16 +1067,26 @@ async function cmdPublish() {
       writeFileSync(join(staging, 'page-info.json'), `${JSON.stringify(canvasPages, null, 2)}\n`)
 
       // AND THE DOCUMENT MANIFEST, which is what the loader asks for first and
-      // which neither half contains: the build writes it to the output ROOT,
-      // beside `static/` and `app/` rather than inside either, so no `tree=`
-      // lists it. Without it the copy gets as far as resolving the document and
+      // which neither half contains: the build describes its documents at the
+      // output ROOT, beside `static/` and `app/` rather than inside either, so
+      // no `tree=` lists it. Without it the copy gets as far as resolving the document and
       // then stops on `404 could not load document-manifest.json` -- measured
       // here before this line existed. Its pages are named `app/…`, which is
       // where they are in the copy, so it needs no rewriting.
-      const documentManifest = await apiAt(sourceUrl, 'GET', `/docs/${encodeURIComponent(name)}/document-manifest.json`, null, { token: getReadToken() })
+      // The copy is one published document: the source project's document at
+      // the origin, composed from its build output's per-root manifests.
+      const { readOriginManifest } = await import('../shared/origin-document.mjs')
+      const documentManifest = await readOriginManifest(async path => {
+        try {
+          return await apiAt(sourceUrl, 'GET', `/docs/${encodeURIComponent(name)}/${path.split('/').map(encodeURIComponent).join('/')}`, null, { token: getReadToken() })
+        } catch (error) {
+          if (error.status === 404) return null
+          throw error
+        }
+      })
       if (!Array.isArray(documentManifest?.pages) || !documentManifest.pages.length) {
         throw new Error(
-          `${sourceUrl} served no document manifest for "${name}" at /docs/${name}/document-manifest.json, and the copy's ` +
+          `${sourceUrl} served no built document for "${name}" (no document index or manifest under /docs/${name}/), and the copy's ` +
           'loader asks for that before anything else. Nothing was staged.',
         )
       }

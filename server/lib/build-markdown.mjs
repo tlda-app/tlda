@@ -1006,7 +1006,6 @@ export async function buildMarkdownDocument(name, addLog = console.log, { view =
   )
 
   const pageInfo = pageInfoFromDocumentColumns(name, columns)
-  writeFileSync(join(outDir, 'page-info.json'), JSON.stringify(pageInfo, null, 2))
   writeFileSync(join(outDir, 'toc.json'), JSON.stringify(toc, null, 2))
 
   const buildReadyAt = Date.now()
@@ -1021,10 +1020,8 @@ export async function buildMarkdownDocument(name, addLog = console.log, { view =
   // worker cannot stop dispatching formats itself.
   //
   // The pages come straight from `pageInfo`, which already carries file, width
-  // and height per column — the same entries written to `page-info.json` just
-  // above. No second source of truth and no new measurement: if the two ever
-  // disagreed, the viewer and the manifest would be describing different
-  // documents.
+  // and height per column; the build boundary writes them to `page-info.json`
+  // from this manifest, so the listing and the manifest are one statement.
   //
   // ADDITIVE. This builder still completes its own build above. The cutover
   // removes that tail; doing both in one commit is how the lifecycle behaviours

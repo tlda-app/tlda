@@ -112,8 +112,8 @@ export async function withBuildLog(name, run) {
  * which one it just handled. Declaring `false` would tell every reader that a
  * tlda render cannot map back to its source, which is the one case where it can.
  *
- * Pages are `pageInfo` unchanged — the same entries written to `page-info.json`,
- * so the manifest and the viewer cannot describe different documents.
+ * Pages are `pageInfo` unchanged; the build boundary writes them to
+ * `page-info.json` from this manifest, so the two cannot disagree.
  */
 function htmlManifest(project, pageInfo, mapsToSource) {
   return createDocumentManifest(project, pageInfo, {
@@ -152,7 +152,6 @@ export async function buildHtmlDocument(name, addLog = console.log) {
   let pageInfo
   if (renderedProject) {
     pageInfo = renderedProject.pageInfo
-    writeFileSync(pageInfoPath, JSON.stringify(pageInfo, null, 2))
   } else if (existsSync(pageInfoPath)) {
     pageInfo = JSON.parse(readFileSync(pageInfoPath, 'utf8'))
   } else {
@@ -163,7 +162,6 @@ export async function buildHtmlDocument(name, addLog = console.log) {
       const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/\s*[-–|].*$/, '')).replace(/\s+/g, ' ').trim() : basename(f, '.html')
       return { file: f, width: 1041, height: 1000, title }
     })
-    writeFileSync(pageInfoPath, JSON.stringify(pageInfo, null, 2))
   }
 
   await writeSourceScope(name, srcDir)
@@ -222,7 +220,6 @@ export async function buildSlidesDocument(name, addLog = console.log) {
   // name defined on one slide is visible on the rest. Placement is the window
   // manager's job and reads `slides` for the address space.
   const pageInfo = [deck]
-  writeFileSync(join(outDir, 'page-info.json'), JSON.stringify(pageInfo, null, 2))
 
   await writeSourceScope(name, srcDir)
   await reporter.updateProject(name, { buildStatus: 'success', pages: pageInfo.length, lastBuild: new Date().toISOString() })

@@ -1,4 +1,6 @@
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { FORMATS_WITH_OWN_PAGE_INFO } from '../../shared/document-formats.mjs'
 import { outputDir, sourceDir } from './project-store.mjs'
 import { beamerRoots } from './beamer-roots.mjs'
 import { completeBuildSuccess, finalizeBuildVersion } from './build-runner.mjs'
@@ -92,6 +94,16 @@ export async function buildDocument(project, context, services = {}) {
 
   if (result?.disposition === 'superseded') return { adapter: adapter.id, disposition: 'superseded' }
   if (!result?.manifest) throw new Error(`Build adapter ${adapter.id} returned no manifest`)
+
+  // The project's page listing, `page-info.json`: every page its documents'
+  // build made, written once here from the manifest rather than by each
+  // builder, so builds of two such formats could not overwrite each other's.
+  // Written before the version, which reads it, and before publication, which
+  // takes it as the sign that the build reached its end. A LaTeX build lists
+  // its pages only in its manifests, as before.
+  if (FORMATS_WITH_OWN_PAGE_INFO.has(buildFormatOf(project))) {
+    writeFileSync(join(outputDir(context.name), 'page-info.json'), `${JSON.stringify(result.manifest.pages, null, 2)}\n`)
+  }
 
   const mergedTimings = (context.timings || result?.timings)
     ? normalizeBuildTimings({

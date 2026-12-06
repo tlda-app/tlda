@@ -740,9 +740,9 @@ export async function buildQuartoProject(name, log = console.log, {
   }
   let manifest
   if (deck) {
-    // The linker wrote the html shape of page-info.json a moment ago; rewrite
-    // it with the deck's slide address space and keep the toc.json it extracted.
-    writeFileSync(join(outputDir, 'page-info.json'), `${JSON.stringify(deck.pages, null, 2)}\n`)
+    // The linker wrote the html shape of page-info.json a moment ago; the
+    // build boundary replaces it with this manifest's deck pages. The toc.json
+    // it extracted stays.
     manifest = createDocumentManifest(
       { ...project, documentFormat: 'slides', renderedFormat: 'slides' },
       deck.pages,

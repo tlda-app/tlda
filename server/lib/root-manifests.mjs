@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { DOCUMENT_MANIFEST_FILE, normalizeDocumentManifest, readDocumentManifest } from './document-manifest.mjs'
 import { buildFormatOf, normalizeDocumentRoots, rootsOutsideBuild } from '../../shared/document-roots.mjs'
+import { readOriginManifest } from '../../shared/origin-document.mjs'
 
 /**
  * One document manifest per declared root, and the project's index of them.
@@ -223,6 +224,14 @@ export function servedViewFormat(outDir, file, ownerFormat) {
   const document = documents.find(candidate => candidate.manifest.pages.some(page => page.file === file))
     || documents.find(candidate => candidate.manifest.source?.format === 'qmd')
   return document?.manifest.document?.format === 'slides' ? 'slides' : 'html'
+}
+
+/** The document at the canvas origin, read from `outDir` (shared/origin-document.mjs). */
+export function readOriginManifestFrom(outDir) {
+  return readOriginManifest(async path => {
+    const file = join(outDir, path)
+    return existsSync(file) ? JSON.parse(await readFile(file, 'utf8')) : null
+  })
 }
 
 /** The root a page belongs to: the root its own source names, else its document's. */

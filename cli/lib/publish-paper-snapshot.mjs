@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { renderPublishedShell } from '../../server/lib/publish-copy.mjs'
 import { crefDisplay } from '../../shared/cref-display.mjs'
+import { readOriginManifest } from '../../shared/origin-document.mjs'
 
 const COMMIT = /^[0-9a-f]{40}$/
 const DIGEST = /^[0-9a-f]{64}$/
@@ -133,7 +134,17 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     files.set(path, bytes)
   }
 
-  const documentManifest = publishedDocumentManifest(JSON.parse((await get(docs('document-manifest.json'), 'the document manifest')).toString('utf8')), project, chosen)
+  // The paper is the document at the origin of the project's build output,
+  // composed from its per-root manifests (shared/origin-document.mjs).
+  const origin = await readOriginManifest(async path => {
+    const url = at(docs(path))
+    const response = await fetchImpl(url, { headers, redirect: 'error', cache: 'no-store' })
+    if (response.status === 404) return null
+    if (!response.ok) throw new Error(`Paper snapshot: ${path} returned HTTP ${response.status} at ${url}; nothing staged`)
+    return response.json()
+  })
+  if (!origin) throw new Error(`Paper snapshot: ${project} serves no built document (no document index or manifest under ${at(docs(''))}); nothing staged`)
+  const documentManifest = publishedDocumentManifest(origin, project, chosen)
   if (documentManifest.pages.length !== chosen.pages) {
     throw new Error(`Paper snapshot: ${project}'s document manifest lists ${documentManifest.pages.length} pages named ${target}-page-N.svg, but target ${target} has ${chosen.pages}; nothing staged`)
   }

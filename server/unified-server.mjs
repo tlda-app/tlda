@@ -89,6 +89,7 @@ import { createRotatingAppender } from '../shared/rotating-log.mjs'
 import { BARE_METADATA, resolveAssetAsync } from '../shared/doc-assets.mjs'
 import { hasSourceMapping, owningFormat, sourceFormat } from '../shared/document-formats.mjs'
 import { servedViewFormat } from './lib/root-manifests.mjs'
+import { classroomSolutionMetadata } from './lib/classroom-solution-metadata.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
 import { sendArtifactFile } from './lib/artifact-response.mjs'
@@ -6873,20 +6874,15 @@ async function classroomSolutionOutputPages(req, name, filePath) {
   if (!isPage && !isMetadata && !isAsset) return []
   try {
     const outputRoot = join(PROJECTS_DIR, name, 'output')
+    if (isMetadata) {
+      const admitted = await classroomSolutionMetadata({ outputRoot, filePath, isAllowedPage,
+        instructorIndex: Boolean(assignments.length && classroomStore.isInstructorOf(principal, principal.courseId)) })
+      if (!admitted) return []
+      req.classroomSolutionMetadata = { filePath, bytes: admitted.bytes }
+      return admitted.files
+    }
     const assetPath = await resolvePublishedAssetPath(outputRoot, filePath)
     if (!assetPath) return []
-    if (isMetadata) {
-      const bytes = await fs.promises.readFile(assetPath)
-      const metadata = JSON.parse(bytes.toString('utf8'))
-      const pages = Array.isArray(metadata) ? metadata : metadata.pages
-      if (!Array.isArray(pages) || !pages.length) return []
-      const files = pages.map(page => page?.file)
-      if (!files.every(file => typeof file === 'string' && file.endsWith('.html'))) return []
-      const instructorIndex = assignments.length && classroomStore.isInstructorOf(principal, principal.courseId)
-      if (!instructorIndex && !files.every(isAllowedPage)) return []
-      req.classroomSolutionMetadata = { filePath, bytes }
-      return files
-    }
     if (isPage) {
       const project = await readProject(name)
       const { listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } = await import('./lib/document-columns.mjs')
