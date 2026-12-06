@@ -12,7 +12,7 @@ const record = {
       blocks: [{ kind: 'theorem', name: 'thmA', path: 'checks/A.lean', startLine: 7, part: null, source: '', declaration: null,
         check: { status: 'checked', statement: 'True', assumes: [] } }] } }),
     row('S', { via: 'statement', depth: 1, parent: 'A', kind: 'assumption', envName: 'Assumption', line: 5 }),
-    row('P', { via: 'proof', depth: 1, parent: 'A', envName: 'Lemma', page: 9, clip: { page: 9, yTop: 0, yBottom: 5 }, line: 50 }),
+    row('P', { target: 'companion', via: 'proof', depth: 1, parent: 'A', envName: 'Lemma', page: 9, clip: { page: 9, yTop: 0, yBottom: 5 }, line: 50 }),
     row('Q', { via: 'statement', depth: 2, parent: 'P', envName: 'Lemma', page: 9, clip: { page: 9, yTop: 6, yBottom: 9 }, line: 60 }),
     { key: 'S', via: 'lean', depth: 2, parent: 'P', repeat: true },
     row('U', { via: 'unreached', depth: 0, parent: null }),
@@ -23,11 +23,11 @@ test('what only a proof uses is folded under the result whose proof uses it', ()
   const text = paperLeanMarkdown(record)
   const details = text.slice(text.indexOf('<details>'), text.indexOf('</details>'))
   assert.match(details, /<summary>Used in the proof of Theorem A · 2 items<\/summary>/)
-  assert.match(details, /### <span id="lean-label-P" data-lean-label="P"><\/span>Lemma P · p\. 9 · used in proof/)
-  assert.match(details, /### <span id="lean-label-Q" data-lean-label="Q"><\/span>Lemma Q · p\. 9 · used in proof/)
+  assert.match(details, /### <span id="lean-label-P" data-lean-label="P" data-lean-target="companion"><\/span>Lemma P · p\. 9 · used in proof/)
+  assert.match(details, /### <span id="lean-label-Q" data-lean-label="Q" data-lean-target="main"><\/span>Lemma Q · p\. 9 · used in proof/)
   // A statement dependency stays on its own page, outside the fold.
   assert.ok(!details.includes('Assumption S'))
-  assert.match(text, /### <span id="lean-label-S" data-lean-label="S"><\/span>Assumption S/)
+  assert.match(text, /### <span id="lean-label-S" data-lean-label="S" data-lean-target="main"><\/span>Assumption S/)
   // Nothing a body result does not reach is listed.
   assert.ok(!text.includes('Theorem U'))
   assert.match(text, /2 items used only in proofs are folded/)
@@ -121,7 +121,7 @@ test('bundled structures fold inline, long Lean wraps, prefixes shorten, boilerp
   const [section] = paperLeanSections(richRecord)
   const md = section.markdown
   // Unbacked equations are compacted into one quiet line with anchors preserved.
-  assert.match(md, /No separate Lean block: <span id="lean-label-eq-one" data-lean-label="eq:one">Eq\. \(3\.14\)<\/span>, <span id="lean-label-eq-two" data-lean-label="eq:two">Eq\. \(3\.15\)<\/span>/)
+  assert.match(md, /No separate Lean block: <span id="lean-label-eq-one" data-lean-label="eq:one" data-lean-target="main">Eq\. \(3\.14\)<\/span>, <span id="lean-label-eq-two" data-lean-label="eq:two" data-lean-target="main">Eq\. \(3\.15\)<\/span>/)
   assert.ok(!md.includes('### <span id="lean-label-eq-one"'))
   // External hypothesis surfaced with clickable file:line and hover docstring.
   assert.match(md, /assumed in Lean, not proved:.*data-lean-file="checks\/Hypotheses\.lean" data-lean-line="1146" title="Kuratowski-Ryll-Nardzewski \(checks\/Hypotheses\.lean:1146\)".*>MeasurableSelection<\/span>/)

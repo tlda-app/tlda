@@ -59,6 +59,7 @@ export interface SvgPage {
   tldaRole?: string
   /** A section of the paper's Lean: the paper page it is read beside. */
   paperPage?: { target: string; page: number | null }
+  paperLeanEntries?: Array<{ target: string; label: string }>
   source?: {
     type?: string
     format?: string

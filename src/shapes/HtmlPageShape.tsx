@@ -2335,13 +2335,12 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           ? attachHtmlSourceClick(doc, project.projectName, pageSource, window.document)
           : () => {}
         const leanSource = project?.projectName && PAPER_LEAN_URL_RE.test(shape.props.url || '')
-          ? attachPaperLeanSourceClick(doc, project.projectName, openSource, (target, page, label, fromLabel) => {
+          ? attachPaperLeanSourceClick(doc, project.projectName, openSource, async (target, _page, label, fromLabel) => {
               const prevCam = editor.getCamera()
-              const moved = jumpToPaperLeanEntry(editor, {
+              const moved = await jumpToPaperLeanEntry(editor, {
                 target,
-                page,
                 label,
-                getHeadingY: getHtmlHeadingY,
+                onError: message => showNavigateToast(editor, shape.id, message),
               })
               if (moved && project?.projectName) {
                 setPaperLeanReturn(project.projectName, {
@@ -2357,7 +2356,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     iframe.addEventListener('load', attach)
     attach()
     return () => { iframe.removeEventListener('load', attach); detach?.() }
-  }, [editor, isNearViewport, routedElsewhere, urlWithParams, loadFailed, frameEpoch, project?.projectName, shape.props.source])
+  }, [editor, isNearViewport, routedElsewhere, urlWithParams, loadFailed, frameEpoch, project?.projectName, shape.props.source, shape.id])
 
   // Re-request a placeholder's document. A failure can be transient — a reload
   // that landed mid-publish — so the placeholder offers the retry rather than

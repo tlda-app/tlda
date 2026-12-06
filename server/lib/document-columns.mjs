@@ -12,6 +12,7 @@ import { firstDeclaredRoot, buildFormatOf, defaultTexTarget, normalizeDocumentRo
 import { isSourcePart } from '../../shared/project-parts.mjs'
 import { sourcePartOutputFile } from './source-parts-index.mjs'
 import { documentAxes, owningFormat } from '../../shared/document-formats.mjs'
+import { decodeHtmlEntities } from './html-toc-extractor.mjs'
 
 export { titleFromMarkdown }
 
@@ -319,7 +320,7 @@ async function addPaperLeanColumn(columns, name) {
   for (const { file, target, page, height } of Array.isArray(sections) ? sections : []) {
     if (typeof file !== 'string' || file.split('/').includes('..')) continue
     const before = columns.length
-    await addMarkdownColumn(columns, { sourceFile: file, outputFile: file.replace(/\.md$/, '.html'), srcDir: outDir, title: 'Paper ⇄ Lean' })
+    await addMarkdownColumn(columns, { sourceFile: file, outputFile: file.replace(/\.md$/, '.html'), srcDir: outDir, title: 'Paper ⇄ Lean', paperLeanTarget: target })
     if (columns.length > before) Object.assign(columns.at(-1), { tldaRole: 'paper-lean', paperPage: { target, page },
       ...(Number.isFinite(height) && height > 0 ? { height } : {}) })
   }
@@ -374,7 +375,7 @@ async function listMarkdownDocumentColumns(name, { project, srcDir }) {
   return columns
 }
 
-async function addMarkdownColumn(columns, { sourceFile, outputFile, srcDir, title = null, partId = null, kind = null }) {
+async function addMarkdownColumn(columns, { sourceFile, outputFile, srcDir, title = null, partId = null, kind = null, paperLeanTarget = null }) {
   const absPath = join(srcDir, sourceFile)
   let source
   try {
@@ -397,6 +398,10 @@ async function addMarkdownColumn(columns, { sourceFile, outputFile, srcDir, titl
     width: kind === 'task-doc' ? TASK_DOC_COLUMN_WIDTH : DEFAULT_COLUMN_WIDTH,
     height: DEFAULT_COLUMN_HEIGHT,
     title: title || titleFromMarkdown(source) || posix.basename(String(sourceFile || '').replace(/\\/g, '/')).replace(/\.(md|markdown)$/i, ''),
+    ...(paperLeanTarget === null ? {} : {
+      paperLeanEntries: [...source.matchAll(/<span id="lean-label-[^"]+" data-lean-label="([^"]+)"(?: data-lean-target="([^"]+)")?>/g)]
+        .map(([, label, target]) => ({ label: decodeHtmlEntities(label), target: target ? decodeHtmlEntities(target) : paperLeanTarget })),
+    }),
     metadata: {
       ...(partId ? { partId } : {}),
       ...(kind ? { kind } : {}),
@@ -419,6 +424,7 @@ function columnPageInfo(column) {
     ...(Object.keys(column.metadata || {}).length ? { metadata: column.metadata } : {}),
     ...(column.tldaRole ? { tldaRole: column.tldaRole } : {}),
     ...(column.paperPage ? { paperPage: column.paperPage } : {}),
+    ...(column.paperLeanEntries ? { paperLeanEntries: column.paperLeanEntries } : {}),
   }
 }
 

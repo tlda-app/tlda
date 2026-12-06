@@ -53,7 +53,7 @@ export function sourcePosition({ segments }, offset, read) {
 }
 
 const CLAIM = /^(theorem|lemma|proposition|corollary|claim|conjecture|thm|lem|prop|cor)s?\*?$/i
-const ASSUMPTION = /^(assumption|condition|hypothesis|assum|as|cond)s?\*?$/i
+const ASSUMPTION = /^(assumption|condition|hypothesis|setting|assum|as|cond)s?\*?$/i
 const DEFINITION = /^(definition|defn|def)s?\*?$/i
 const EQUATION = /^(equation|align|gather|multline|eqnarray|flalign|alignat|subequations)\*?$/i
 const HEADING = ['part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph']
@@ -63,7 +63,7 @@ const HEADING = ['part', 'chapter', 'section', 'subsection', 'subsubsection', 'p
 export function paperKind(envName, environment, isHeading) {
   const name = String(envName || '').trim()
   if (/^(theorem|lemma|proposition|corollary|claim|conjecture)$/i.test(name)) return 'claim'
-  if (/^(assumption|condition|hypothesis)$/i.test(name)) return 'assumption'
+  if (/^(assumption|condition|hypothesis|setting)$/i.test(name)) return 'assumption'
   if (/^definition$/i.test(name)) return 'definition'
   if (isHeading) return 'section'
   if (!environment) return null

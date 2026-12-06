@@ -25,6 +25,7 @@ export interface HtmlPageEntry {
   tldaRole?: string
   /** A section of the paper's Lean: the paper page it is read beside. */
   paperPage?: { target: string; page: number | null }
+  paperLeanEntries?: SvgPage['paperLeanEntries']
   source?: {
     type?: string
     format?: string
@@ -225,6 +226,7 @@ export function createHtmlDocumentFromPageInfo(
         : undefined,
       ...(info.tldaRole ? { tldaRole: info.tldaRole } : {}),
       ...(info.paperPage ? { paperPage: info.paperPage } : {}),
+      ...(info.paperLeanEntries ? { paperLeanEntries: info.paperLeanEntries } : {}),
       source: info.source,
     })
   }

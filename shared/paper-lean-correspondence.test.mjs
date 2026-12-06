@@ -272,19 +272,25 @@ test('an environment the paper declares itself is the range of the theorem the m
   const filler = 'Prose that keeps the next label well away from any heading. '.repeat(6)
   const tex = String.raw`\documentclass{article}
 \newtheorem{theoremprime}{Theorem}
+\newtheorem{setting}{Setting}
 \begin{document}
 \section{Results}
 ${filler}
 \begin{theoremprime}[Typicality]
 \label{theorem:prime}
-A statement.
+A statement under \ref{setting:panel}.
 \end{theoremprime}
+\begin{setting}[Panel model]
+\label{setting:panel}
+The panel has a fixed design.
+\end{setting}
 ${filler}
 \label{orphan}
 \end{document}
 `
   const theoremMap = {
     'theorem:prime': { label: 'theorem:prime', envName: 'Theorem', number: "1'" },
+    'setting:panel': { label: 'setting:panel', envName: 'Setting', number: '1' },
     orphan: { label: 'orphan', envName: 'Theorem', number: '2' },
   }
   const read = path => path === 'paper.tex' ? tex : null
@@ -297,6 +303,13 @@ ${filler}
   // A label with no environment or heading to draw a range from is left out
   // and named; the correspondence for everything else still completes.
   assert.deepEqual(scanned.skipped, ['orphan'])
-  const { skipped } = paperLeanCorrespondence({ targets: [target], companions: [] })
+  const { rows, skipped } = paperLeanCorrespondence({ targets: [target], companions: [{
+    file: 'checks/Panel.lean',
+    content: '-- ---- \\ref{setting:panel} ----\nstructure Panel where\n  design : Nat',
+  }] })
   assert.deepEqual(skipped, ['paper:orphan'])
+  const setting = rows.find(row => row.label === 'setting:panel')
+  assert.equal(setting?.kind, 'assumption')
+  assert.equal(setting?.via, 'statement')
+  assert.equal(setting?.lean.blocks[0]?.name, 'Panel')
 })

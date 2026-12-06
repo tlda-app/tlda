@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { attachPaperLeanSourceClick, collapsePaperLeanLinks, jumpToPaperLeanEntry } from '../src/paperLeanJump.ts'
 import { getPaperLeanReturn, hasActivePaperLean, isPaperLeanVisible, registerPaperLeanEditor, returnPaperLeanBack, setPaperLeanReturn, setPaperLeanVisible, togglePaperLeanVisible } from '../src/paperLeanVisibility.ts'
-import { htmlIframeElements } from '../src/htmlIframeRegistry.ts'
+import { htmlIframeElements, noteHtmlIframeLoaded } from '../src/htmlIframeRegistry.ts'
 import type { ReadingEntry } from '../src/leanReading.ts'
+import type { SvgPage } from '../src/loaders/types.ts'
 
 const entry = (overrides: Partial<ReadingEntry> = {}): ReadingEntry => ({
   path: 'checks/Hypotheses.lean',
@@ -42,7 +43,7 @@ test('collapsePaperLeanLinks collapses repeated per-block entries for the same l
   assert.deepEqual(collapsed[1].point, { x: 720, y: 385 })
 })
 
-test('jumpToPaperLeanEntry locates the exact anchor, unfolds proof details, and pans side by side', () => {
+test('jumpToPaperLeanEntry pans to an unloaded proof section, then locates and unfolds the exact entry', async () => {
   const centered: Array<{ x: number; y: number }> = []
   const shapes = new Map<string, any>([
     ['shape:paper-p23', { id: 'shape:paper-p23', type: 'svg-page', x: 0, y: 23480, props: { w: 800, h: 1035 } }],
@@ -51,44 +52,56 @@ test('jumpToPaperLeanEntry locates the exact anchor, unfolds proof details, and 
   const details = { tagName: 'DETAILS', open: false, parentElement: null }
   const heading = { style: { backgroundColor: '', transition: '', borderRadius: '' } }
   const anchorEl = {
+    id: 'lean-label-cor-two-way',
+    dataset: { leanLabel: 'cor:two-way', leanTarget: 'companion' },
     offsetTop: 420,
     offsetParent: null,
     parentElement: details,
     closest: () => heading,
   }
-  htmlIframeElements.set('shape:lean-p23', {
-    contentDocument: {
-      getElementById: (id: string) => id === 'lean-label-cor-two-way' ? anchorEl : null,
-      querySelectorAll: () => [],
-    },
-  } as any)
-
   const editor: any = {
     getCurrentPageShapes: () => [...shapes.values()],
     getShapePageBounds: (id: string) => {
       const s = shapes.get(id)
       return s ? { x: s.x, y: s.y, w: s.props.w, h: s.props.h } : null
     },
-    getViewportPageBounds: () => ({ minX: -50, maxX: 900, minY: 23200, maxY: 24500 }),
+    getViewportPageBounds: () => ({ minX: -50, maxX: 900, w: 950, minY: 23200, maxY: 24500 }),
     centerOnPoint: (pt: { x: number; y: number }) => centered.push(pt),
   }
   const origWindow = globalThis.window
   ;(globalThis as any).window = { setTimeout: () => 0 }
+  const unregister = registerPaperLeanEditor(editor, 'idio', [{
+    shapeId: 'shape:lean-p23',
+    paperPage: { target: 'manuscript', page: 23 },
+    paperLeanEntries: [{ target: 'companion', label: 'cor:two-way' }],
+  }] as SvgPage[])
   try {
-    const ok = jumpToPaperLeanEntry(editor, {
-      target: 'manuscript',
-      page: 23,
+    setPaperLeanVisible('idio', false)
+    const missing = await jumpToPaperLeanEntry(editor, { target: 'manuscript', label: 'cor:two-way' })
+    assert.equal(missing, false, 'equal labels in different targets do not share a destination')
+    assert.equal(centered.length, 0)
+    const moved = jumpToPaperLeanEntry(editor, {
+      target: 'companion',
       label: 'cor:two-way',
       paperShapeId: 'shape:paper-p23' as any,
       paperOffsetY: 385,
     })
-    assert.equal(ok, true)
+    assert.equal(centered.length, 1, 'the unloaded section is brought into view')
+    assert.equal(isPaperLeanVisible('idio'), true, 'jumping reveals the same column')
+    assert.equal(details.open, false)
+    noteHtmlIframeLoaded('shape:lean-p23', {
+      src: '/docs/idio/manuscript-paper-lean/manuscript-p23.html',
+      contentDocument: { querySelectorAll: () => [anchorEl] },
+    } as unknown as HTMLIFrameElement)
+    assert.equal(await moved, true)
     assert.equal(details.open, true, 'closed proof <details> unfolded when targeted')
-    assert.equal(centered.length, 1, 'camera panned to bring Lean column into side-by-side view')
-    assert.ok(centered[0].x > 400 && centered[0].x < 1200, `expected side-by-side x, got ${centered[0].x}`)
+    assert.equal(centered.length, 2, 'camera then frames the measured anchor')
+    assert.equal(centered[1].y, 23962.5)
     assert.equal(heading.style.backgroundColor, 'rgba(255, 201, 64, 0.45)')
   } finally {
     htmlIframeElements.delete('shape:lean-p23')
+    setPaperLeanVisible('idio', true)
+    unregister()
     ;(globalThis as any).window = origWindow
   }
 })
@@ -130,7 +143,7 @@ test('attachPaperLeanSourceClick opens clicked file:line links and jumps on Uses
   assert.equal(listeners.size, 0)
 })
 
-test('Paper ⇄ Lean local visibility toggles per project, auto-reveals on jump, and returns back after Uses jump', () => {
+test('Paper ⇄ Lean local visibility toggles per project and returns back after Uses jump', () => {
   const project = 'idio-vis-test'
   const restoredCameras: Array<{ x: number; y: number; z: number }> = []
   const shapes = new Map<string, any>([
@@ -151,15 +164,7 @@ test('Paper ⇄ Lean local visibility toggles per project, auto-reveals on jump,
   assert.equal(togglePaperLeanVisible(project), false)
   assert.equal(isPaperLeanVisible(project), false)
 
-  // Jumping to an in-text Lean link automatically reveals a hidden column.
-  const ok = jumpToPaperLeanEntry(editor, {
-    target: 'manuscript',
-    page: 23,
-    label: 'cor:two-way',
-    paperShapeId: 'shape:paper-p23' as any,
-    paperOffsetY: 385,
-  })
-  assert.equal(ok, true)
+  togglePaperLeanVisible(project)
   assert.equal(isPaperLeanVisible(project), true)
 
   // Recording a Uses jump return target restores the saved camera and clears the pill.

@@ -1,7 +1,9 @@
-import type { Editor, TLShape, TLShapeId } from 'tldraw'
+import type { Editor, TLShapeId } from 'tldraw'
 import { paperLeanAnchor } from '../shared/paper-lean-anchor.mjs'
-import { htmlIframeElements } from './htmlIframeRegistry'
-import { revealPaperLeanForEditor } from './paperLeanVisibility'
+import { describeHtmlIframeLayout, htmlIframeElements, whenHtmlIframeLoaded } from './htmlIframeRegistry'
+import { ANCHOR_RESOLVE_TIMEOUT_MS } from './html-page-navigation-helpers'
+import { getPaperLeanSections, revealPaperLeanForEditor } from './paperLeanVisibility'
+import type { SvgPage } from './loaders/types'
 import type { LeanCheck, ReadingEntry } from './leanReading'
 
 export const PAPER_LEAN_URL_RE = /-paper-lean\//
@@ -85,15 +87,8 @@ export function collapsePaperLeanLinks(
   return collapsed.sort((a, b) => a.point.y - b.point.y)
 }
 
-function paperLeanShapes(editor: Editor): TLShape[] {
-  return editor.getCurrentPageShapes().filter(shape =>
-    (shape.type as string) === 'html-page' &&
-    PAPER_LEAN_URL_RE.test(String((shape.props as { url?: string } | undefined)?.url || '')),
-  )
-}
-
-export function hasPaperLeanColumn(editor: Editor): boolean {
-  return paperLeanShapes(editor).length > 0
+export function paperLeanSection(sections: readonly SvgPage[], target: string, label: string): SvgPage | undefined {
+  return sections.find(section => section.paperLeanEntries?.some(entry => entry.target === target && entry.label === label))
 }
 
 function pulseHeadingElement(el: HTMLElement) {
@@ -124,91 +119,94 @@ function offsetTopInDoc(el: HTMLElement): number {
   return y
 }
 
-function findAnchorInMountedSections(
-  sections: TLShape[],
-  anchor: string,
-  label: string,
-): { shape: TLShape; offsetY: number; element: HTMLElement } | null {
-  for (const shape of sections) {
-    const doc = htmlIframeElements.get(shape.id)?.contentDocument
-    if (!doc) continue
-    const el = doc.getElementById(anchor)
-      || (Array.from(doc.querySelectorAll<HTMLElement>('[data-lean-label]')).find(node => node.dataset.leanLabel === label) ?? null)
-    if (!el) continue
-    // If this item is folded inside a proof <details>, unfold it so the user sees it.
-    let parent: HTMLElement | null = el.parentElement
-    while (parent) {
-      if (parent.tagName === 'DETAILS' && !(parent as HTMLDetailsElement).open) {
-        (parent as HTMLDetailsElement).open = true
-      }
-      parent = parent.parentElement
-    }
-    return { shape, offsetY: offsetTopInDoc(el), element: el }
-  }
-  return null
+function findEntry(section: SvgPage, target: string, label: string): HTMLElement | undefined {
+  const doc = htmlIframeElements.get(section.shapeId)?.contentDocument
+  if (!doc) return undefined
+  const anchor = paperLeanAnchor(label)
+  return Array.from(doc.querySelectorAll<HTMLElement>('[data-lean-label]')).find(el =>
+    el.id === anchor && el.dataset.leanLabel === label && (el.dataset.leanTarget ?? section.paperPage?.target) === target,
+  )
 }
+
+const pendingJumps = new WeakMap<Editor, () => void>()
 
 /**
  * Link from a position in the paper into the corresponding item in the
  * readable Paper ⇄ Lean column, bringing paper and Lean cleanly into
  * side-by-side view without spawning a separate floating card.
  */
-export function jumpToPaperLeanEntry(
+export async function jumpToPaperLeanEntry(
   editor: Editor,
   {
     target,
-    page,
     label,
     paperShapeId,
     paperOffsetY,
-    getHeadingY,
+    onError,
   }: {
     target: string
-    page: number
     label: string
     paperShapeId?: TLShapeId
     paperOffsetY?: number
-    getHeadingY?: (shapeId: string, anchor: string) => number | undefined
+    onError?: (message: string) => void
   },
-): boolean {
-  const sections = paperLeanShapes(editor)
-  if (!sections.length) return false
-  // If the viewer locally hid the Paper ⇄ Lean column, reveal it so the link lands visibly.
+): Promise<boolean> {
+  const previousJump = pendingJumps.get(editor)
+  pendingJumps.delete(editor)
+  previousJump?.()
+  const section = paperLeanSection(getPaperLeanSections(editor), target, label)
+  const initialBounds = section && editor.getShapePageBounds(section.shapeId)
+  if (!section || !initialBounds) {
+    onError?.(`Paper ⇄ Lean could not locate ${label} for ${target} on the canvas at ${new Date().toISOString()}.`)
+    return false
+  }
   revealPaperLeanForEditor(editor)
 
-  const anchor = paperLeanAnchor(label)
-  let match: { shape: TLShape; offsetY: number; element?: HTMLElement } | null =
-    findAnchorInMountedSections(sections, anchor, label)
-
-  if (!match && getHeadingY) {
-    for (const shape of sections) {
-      const y = getHeadingY(shape.id, anchor)
-      if (typeof y === 'number' && Number.isFinite(y)) {
-        match = { shape, offsetY: y }
-        break
+  let element = findEntry(section, target, label)
+  if (!element) {
+    const waiting = whenHtmlIframeLoaded(section.shapeId, '')
+    const timeout = setTimeout(waiting.dispose, ANCHOR_RESOLVE_TIMEOUT_MS)
+    pendingJumps.set(editor, waiting.dispose)
+    try {
+      // Bring the section into the viewport so its iframe mounts. Only the
+      // loaded frame can locate a declaration inside a folded proof.
+      const viewport = editor.getViewportPageBounds()
+      const x = initialBounds.x + Math.min(260, initialBounds.w) / 2
+      const y = initialBounds.y + Math.min(120, initialBounds.h) / 2
+      if (x < viewport.minX || x > viewport.maxX || y < viewport.minY || y > viewport.maxY) {
+        editor.centerOnPoint({ x, y }, { animation: { duration: 220 } })
       }
+      const loaded = await waiting.loaded
+      if (pendingJumps.get(editor) !== waiting.dispose || editor.isDisposed || !getPaperLeanSections(editor).includes(section)) return false
+      if (!loaded) {
+        onError?.(`Paper ⇄ Lean could not open ${label} in ${section.file}. Observed at ${new Date().toISOString()}: ${describeHtmlIframeLayout(htmlIframeElements.get(section.shapeId))}.`)
+        return false
+      }
+      element = findEntry(section, target, label)
+    } finally {
+      clearTimeout(timeout)
+      waiting.dispose()
+      if (pendingJumps.get(editor) === waiting.dispose) pendingJumps.delete(editor)
     }
   }
-
-  if (!match) {
-    const suffix = `/${target}-p${page}.html`
-    const section = sections.find(shape => {
-      const url = String((shape.props as { url?: string } | undefined)?.url || '').split('?', 1)[0]
-      return url.endsWith(suffix)
-    })
-    if (section) match = { shape: section, offsetY: 0 }
+  if (!element) {
+    onError?.(`Paper ⇄ Lean loaded ${section.file} at ${new Date().toISOString()} without the published entry for ${label}.`)
+    return false
   }
-
-  if (!match) return false
-
-  const leanX = match.shape.x
-  const leanW = (match.shape.props as { w?: number } | undefined)?.w ?? 800
-  const leanY = match.shape.y + match.offsetY
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    if (parent.tagName === 'DETAILS') (parent as HTMLDetailsElement).open = true
+  }
+  const bounds = editor.getShapePageBounds(section.shapeId)
+  if (!bounds) return false
+  const leanX = bounds.x
+  const leanW = bounds.w
+  const leanY = bounds.y + offsetTopInDoc(element)
 
   const paperBounds = paperShapeId ? editor.getShapePageBounds(paperShapeId) : null
   const vp = editor.getViewportPageBounds()
+  const leanReadWidth = Math.min(260, leanW, vp.w)
   const leanVisible = vp
-    && leanX + Math.min(260, leanW) <= vp.maxX
+    && leanX + leanReadWidth <= vp.maxX
     && leanX >= vp.minX
     && leanY >= vp.minY
     && leanY <= vp.maxY - 60
@@ -218,10 +216,13 @@ export function jumpToPaperLeanEntry(
     // half so both remain readable side by side. When jumping from one Paper ⇄ Lean
     // section to another (no paperShapeId), preserve the current horizontal framing
     // if the column is already horizontally in view.
-    const horizontalOk = vp && leanX + Math.min(260, leanW) <= vp.maxX && leanX >= vp.minX
-    const focusX = paperBounds
+    const horizontalOk = leanX + leanReadWidth <= vp.maxX && leanX >= vp.minX
+    const besidePaper = paperBounds
       ? (paperBounds.x + paperBounds.w * 0.55 + (leanX + Math.min(leanW, 600) * 0.45)) / 2
-      : horizontalOk && vp
+      : null
+    const focusX = besidePaper !== null
+      ? Math.max(leanX + leanReadWidth - vp.w / 2, Math.min(besidePaper, leanX + vp.w / 2))
+      : horizontalOk
         ? (vp.minX + vp.maxX) / 2
         : leanX + Math.min(leanW, 600) * 0.25
     const offset = paperOffsetY ?? 0
@@ -231,7 +232,7 @@ export function jumpToPaperLeanEntry(
     editor.centerOnPoint({ x: focusX, y: focusY }, { animation: { duration: 220 } })
   }
 
-  if (match.element) pulseHeadingElement(match.element)
+  pulseHeadingElement(element)
   return true
 }
 

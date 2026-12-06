@@ -1,4 +1,5 @@
 import { nearestMarkedLine } from './htmlSourceAnchors'
+import { appendToken } from './authToken'
 import {
   getIndicesBetween,
   react,
@@ -19,7 +20,8 @@ import { isDeckWritingShape } from './loaders/deckWriting'
 import { anchorShape } from './anchorCluster'
 import { snapHighlighterToText, restoreHighlightsFromShapes, showSourceContextCardForShape } from './highlighterSnap'
 import { snapHtmlHighlightToText } from './htmlSelection'
-import { placeBesidePaper } from './loaders/besidePaper'
+import { BESIDE_PAPER_ROLE, placeBesidePaper } from './loaders/besidePaper'
+import type { HtmlPageEntry } from './loaders/htmlLoader'
 import { compareColumnRightEdge, watchBesidePaper } from './besidePaperRestack'
 import { checkLeanLinks, installLeanLinks } from './leanLinks'
 
@@ -655,8 +657,18 @@ async function refreshSvgProjectParts(editor: Editor, document: SvgDocument) {
   try {
     const res = await fetch(`${basePath}page-info.json?t=${Date.now()}`)
     if (!res.ok) return
-    const pageInfos = await res.json()
-    if (!Array.isArray(pageInfos) || pageInfos.length === 0) return
+    const pageInfos: HtmlPageEntry[] = await res.json()
+    if (!Array.isArray(pageInfos)) return
+    const unindexed = pageInfos.filter(part => part.tldaRole === BESIDE_PAPER_ROLE && !part.paperLeanEntries)
+    if (unindexed.length) {
+      // A published column can predate entry metadata. The live parts route
+      // reads those same generated sections and reports the anchors they hold.
+      const parts = await fetch(appendToken(`/api/projects/${encodeURIComponent(document.name)}/parts`))
+      if (parts.ok) {
+        const entries: HtmlPageEntry[] = await parts.json()
+        for (const part of unindexed) part.paperLeanEntries = entries.find(entry => entry.file === part.file)?.paperLeanEntries
+      }
+    }
     const partsDoc = createHtmlDocumentFromPageInfo(partsName, basePath, pageInfos, { reuseDefaultPage: false })
     // The paper's Lean is read beside the paper, on the paper's own page.
     const paperShape = document.pages[0] ? editor.getShape(document.pages[0].shapeId) : undefined

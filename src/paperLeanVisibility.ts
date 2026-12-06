@@ -6,6 +6,7 @@
  * shared tldraw shapes in a collaborative room.
  */
 import type { Editor } from 'tldraw'
+import type { SvgPage } from './loaders/types'
 
 export interface PaperLeanReturnTarget {
   label: string
@@ -15,7 +16,8 @@ export interface PaperLeanReturnTarget {
 const STORAGE_PREFIX = 'tlda-paper-lean-visible:'
 const memoryVisible = new Map<string, boolean>()
 const listeners = new Set<() => void>()
-const editorProject = new WeakMap<Editor, string>()
+const editorColumn = new WeakMap<Editor, { project: string; sections: readonly SvgPage[] }>()
+const emptySections: readonly SvgPage[] = []
 const projectEditor = new Map<string, Editor>()
 const activeCounts = new Map<string, number>()
 const returnTargets = new Map<string, PaperLeanReturnTarget>()
@@ -60,8 +62,9 @@ export function subscribePaperLeanVisibility(fn: () => void): () => void {
 }
 
 /** Record that `editor` currently displays a Paper ⇄ Lean column for `project`. */
-export function registerPaperLeanEditor(editor: Editor, project: string): () => void {
-  editorProject.set(editor, project)
+export function registerPaperLeanEditor(editor: Editor, project: string, sections: readonly SvgPage[] = emptySections): () => void {
+  const column = { project, sections }
+  editorColumn.set(editor, column)
   projectEditor.set(project, editor)
   activeCounts.set(project, (activeCounts.get(project) ?? 0) + 1)
   emit()
@@ -69,7 +72,7 @@ export function registerPaperLeanEditor(editor: Editor, project: string): () => 
   return () => {
     if (!active) return
     active = false
-    if (editorProject.get(editor) === project) editorProject.delete(editor)
+    if (editorColumn.get(editor) === column) editorColumn.delete(editor)
     if (projectEditor.get(project) === editor) projectEditor.delete(project)
     const next = (activeCounts.get(project) ?? 1) - 1
     if (next <= 0) {
@@ -82,13 +85,17 @@ export function registerPaperLeanEditor(editor: Editor, project: string): () => 
   }
 }
 
+export function getPaperLeanSections(editor: Editor): readonly SvgPage[] {
+  return editorColumn.get(editor)?.sections ?? emptySections
+}
+
 export function hasActivePaperLean(project: string): boolean {
   return (activeCounts.get(project) ?? 0) > 0
 }
 
 /** If the Paper ⇄ Lean column on `editor` is locally hidden, reveal it. */
 export function revealPaperLeanForEditor(editor: Editor): void {
-  const project = editorProject.get(editor)
+  const project = editorColumn.get(editor)?.project
   if (project && !isPaperLeanVisible(project)) {
     setPaperLeanVisible(project, true)
   }

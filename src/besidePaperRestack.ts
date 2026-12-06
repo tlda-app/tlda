@@ -60,7 +60,7 @@ export function watchBesidePaper(editor: Editor, parts: SvgPage[], paper: SvgPag
   let handle: ColumnHandle | null = null
   let disposed = false
   const handleId = createShapeId(`paper-lean-handle-${project}`)
-  const unregisterEditor = registerPaperLeanEditor(editor, project)
+  const unregisterEditor = registerPaperLeanEditor(editor, project, sections)
 
   // Local-only visibility & drag-rail hover styling: never mutates shared Yjs shapes.
   const styleEl = typeof window !== 'undefined' && window.document?.head

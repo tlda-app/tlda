@@ -382,7 +382,7 @@ function itemMarkdown(row, { note = '', rootNamespace = null, uses = [] } = {}) 
     plainMarks.push(`<span style="color: #9a5b00; font-weight: 600;">⚠ assumed in Lean, not proved:</span> ${links}`)
   }
   const where = row.page ? ` · p. ${row.page}` : ''
-  const anchor = row.label ? `<span id="${paperLeanAnchor(row.label)}" data-lean-label="${escapeHtml(row.label)}"></span>` : ''
+  const anchor = row.label ? `<span id="${paperLeanAnchor(row.label)}" data-lean-label="${escapeHtml(row.label)}" data-lean-target="${escapeHtml(row.target)}"></span>` : ''
   out.push(`### ${anchor}${itemName(row)}${row.title && row.kind !== 'equation' ? ` · ${row.title}` : ''}${note ? `${where} · ${note}` : ''}`, '')
   if (plainMarks.length) out.push(plainMarks.join(' · '), '')
   if (uses.length) {
@@ -556,7 +556,7 @@ export function paperLeanSections(record) {
     const flushEqStubs = () => {
       if (!eqStubs.length) return
       const labels = eqStubs.map(row =>
-        `<span id="${paperLeanAnchor(row.label)}" data-lean-label="${escapeHtml(row.label)}">${escapeHtml(itemName(row))}</span>`
+        `<span id="${paperLeanAnchor(row.label)}" data-lean-label="${escapeHtml(row.label)}" data-lean-target="${escapeHtml(row.target)}">${escapeHtml(itemName(row))}</span>`
       ).join(', ')
       out.push(`<p style="color: #6a737d; font-size: 0.85em; margin: 4px 0 10px;">No separate Lean block: ${labels}</p>`, '')
       eqStubs = []

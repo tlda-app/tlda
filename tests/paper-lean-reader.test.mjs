@@ -32,7 +32,7 @@ const svg = (revision, paper = tex) => {
   return '<svg viewBox="-72 -72 612 792"><metadata id="tlda-lean-reading">' + JSON.stringify(page) + '</metadata><text>paper</text></svg>'
 }
 
-test('open and return through the ordinary card, with independent versions and stale or missing passage', async t => {
+test('paper citations use the column and existing pinned cards still read and return', async t => {
   const dom = new JSDOM('<!doctype html><div id="paper"></div><div id="overlay"></div><div id="card"></div><div id="viewer"></div>', { url: 'http://localhost/' })
   t.after(() => dom.window.close())
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, Element: dom.window.Element,
@@ -41,7 +41,6 @@ test('open and return through the ordinary card, with independent versions and s
   Object.defineProperty(document, 'fonts', { value: { ready: Promise.resolve() } })
   const reading = load('../src/leanReading.ts', { '../shared/symbolic-reading.mjs': parser })
   const store = load('../src/stores/svgTextStore.ts', {})
-  const eyes = load('../src/previewEye.ts', { './readabilityProfile': { getReadabilityProfile: () => ({ linkPreview: 'click' }) } })
   const result = { cards: [], centres: [], previews: [], reads: [] }
   const original = { type: 'svg-page', id: 'shape:paper', props: { compareRef: a } }
   const selection = require('@tldraw/state').atom('original page', original)
@@ -75,9 +74,6 @@ test('open and return through the ordinary card, with independent versions and s
   const tldraw = { BaseBoxShapeUtil: class {}, T: { optional: v => v }, HTMLContainer: 'div', createShapeId: id => 'shape:' + (id ?? 'card' + ++count),
     useEditor: () => editor, useValue, stopEventPropagation: e => e.stopPropagation() }
   const changed = tex.replace('x+3', 'x+4')
-  let digestWork
-  const originalDigest = crypto.subtle.digest.bind(crypto.subtle)
-  t.mock.method(crypto.subtle, 'digest', (...args) => digestWork = originalDigest(...args))
   let sources = new Map()
   let corrupt = false
   const requestReading = async url => {
@@ -101,29 +97,20 @@ test('open and return through the ordinary card, with independent versions and s
   const doc = load('../src/shapes/InlineDocShape.tsx', { ...common, './SharedFileBody': shared,
     '../../shared/doc-place.mjs': { parseDocPlace: () => null }, '../authToken': { appendToken: url => url },
     './DocumentDownloadButton': { DocumentDownloadButton: () => null } }, true)
-  const wm = load('../src/wm/managed-surfaces.ts', { '../../packages/tldraw-wm/src/managed-surfaces.ts': load('../packages/tldraw-wm/src/managed-surfaces.ts', {}) })
-  const surface = load('../src/wm/annotation-viewer-surface.ts', { './managed-surfaces.ts': wm }, true)
-  const frames = load('../src/overlays/SlideIframePreview.tsx', common, true)
-  const { AnnotationViewer } = load('../src/overlays/AnnotationViewer.tsx', { ...common, './SlideIframePreview': frames,
-    '../wm/managed-surfaces': wm, '../wm/annotation-viewer-surface': surface, '../shapes/InlineDocShape': doc,
-    '../shapes/fleet-chat-markdown-open': load('../src/shapes/fleet-chat-markdown-open.ts', { './InlineDocShape': doc }, true),
-    '../readabilityProfile': { getReadabilityProfile: () => ({}) }, '../preferences': { subscribePref: () => () => {} },
-    '../shapes/document-pages': { sendCanvasPageShapesToBack() {} }, '../wm/fleet-hud-state': { suppressFleetHudCameraTracking() {} },
-    '../spatialDocumentWorld': { spatialWorldDocuments: () => [], currentSpatialDocument: () => null },
-    '../placeStack': { recordPlaceDeparture() {} }, './annotation-viewer-event-ownership': { annotationViewerCanvasOwnsEvent: () => false } }, true)
+  const visibility = load('../src/paperLeanVisibility.ts', {})
   const paperLeanJump = load('../src/paperLeanJump.ts', {
     '../shared/paper-lean-anchor.mjs': await import('../shared/paper-lean-anchor.mjs'),
     './htmlIframeRegistry': { htmlIframeElements: new Map() },
-    './paperLeanVisibility': load('../src/paperLeanVisibility.ts', {}),
+    './html-page-navigation-helpers': { ANCHOR_RESOLVE_TIMEOUT_MS: 60_000 },
+    './paperLeanVisibility': visibility,
   })
-  const { LeanReadingLinks } = load('../src/shapes/LeanReadingLinks.tsx', { ...common, './InlineDocShape': doc, './HtmlPageShape': { getHtmlHeadingY: () => undefined },
-    '../paperLeanJump': paperLeanJump, '../previewEye': eyes,
-    '../wm/annotation-viewer-surface': surface,
-    '../fleet/fleet-data.mjs': { isDeviceReady: () => true, getHumanId: () => 'fixture-reader', getDeviceId: () => 'fixture-device' } })
+  const jumps = []
+  const { LeanReadingLinks } = load('../src/shapes/LeanReadingLinks.tsx', {
+    ...common, '../paperLeanVisibility': visibility, './HtmlPageShape': { showNavigateToast: assert.fail },
+    '../paperLeanJump': { ...paperLeanJump, jumpToPaperLeanEntry: (_editor, place) => jumps.push(place.label) },
+  })
   const paperEl = document.querySelector('#paper'), content = { current: paperEl }
   const overlay = createRoot(document.querySelector('#overlay')), card = createRoot(document.querySelector('#card'))
-  const viewer = createRoot(document.querySelector('#viewer'))
-  await act(async () => viewer.render(React.createElement(AnnotationViewer, { mainEditor: editor })))
   const renderCard = async shape => {
     await act(async () => card.render(new doc.InlineDocShapeUtil().component(shape)))
     await act(settle)
@@ -146,108 +133,39 @@ test('open and return through the ordinary card, with independent versions and s
   async function click(selector) {
     await act(async () => { document.querySelector(selector).click(); await settle() })
   }
-  async function openCard(selector = '#overlay .paper-lean-citation') {
-    await click(selector)
-    const shape = result.cards.at(-1)
+  async function openCard(bytes = svg(a), offsetY = 38, entryIndex = 0) {
+    const page = reading.readingPage('example', bytes)
+    const shapeId = doc.createReadingCard(editor, reading.paperLink(page, page.entries[entryIndex], original.id), offsetY)
+    const shape = editor.getShape(shapeId)
     assert.equal(shape.type, 'inline-doc')
-    assert.ok(shape.meta.leanReading, 'the ordinary text card retains its producing input and paper anchor')
-    assert.ok(shape.x > editor.getShapePageBounds().maxX)
+    assert.ok(shape.meta.leanReading)
     await renderCard(shape)
     return shape
   }
-  t.after(async () => { await act(async () => { overlay.unmount(); card.unmount(); viewer.unmount() }) })
-  // The current build's page names its citation as \Cref prints it; a
-  // comparison column, whose build that map does not describe, does not.
+  t.after(async () => { await act(async () => { overlay.unmount(); card.unmount() }) })
+  await show(svg(a))
+  assert.equal(document.querySelector('#overlay .paper-lean-citation'), null, 'a missing column supplies no source-card fallback')
+  let unregister
+  await act(async () => {
+    unregister = visibility.registerPaperLeanEditor(editor, 'example', [{
+      paperLeanEntries: [{ target: 'main', label: 'eq:step' }],
+    }])
+  })
+  t.after(unregister)
   await show(svg(a))
   assert.equal(document.querySelector('#overlay .paper-lean-citation').textContent, 'Lean · Equation (1)')
+  assert.equal(document.querySelector('#overlay .tlda-preview-eye'), null)
+  await click('#overlay .paper-lean-citation')
+  assert.deepEqual(jumps, ['eq:step'])
+  assert.deepEqual(result.cards, [])
   await show(svg(a), a)
-  assert.equal(document.querySelector('#overlay .paper-lean-citation').textContent, 'Lean')
-  const press = (element, type) => element.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, clientX: 10, clientY: 10 }))
-  const paperIds = () => editor.getCurrentPageShapes().filter(s => s.type === 'svg-page').map(s => [s.id, s.props.compareRef, editor.getShapePageBounds(s.id)])
-  for (const [width, height, initialZoom] of [
-    [1024,768,'fit'], [1024,768,1], [1600,900,0.7], [1120,760,0.5], [1600,900,1], [1120,760,1],
-    [1120,760,'fit'], [1600,900,'fit'], [3440,1440,'fit'], [3440,1440,1], [3440,1440,1.5],
-  ]) {
-    window.innerWidth = width; window.innerHeight = height
-    for (const action of ['link','eye']) {
-      camera = { x: 47, y: -15, z: initialZoom === 'fit' ? 1 : initialZoom }
-      if (initialZoom === 'fit') editor.zoomToBounds({ x: 50, y: 90, w: 1282, h: 827 }, { immediate: true })
-      const { x: fromX, y: fromY, z: fromZ } = camera
-      const departure = { x: fromX, y: fromY, z: fromZ }
-      const papers = paperIds()
-      let shape
-      if (action === 'link') shape = await openCard()
-      else {
-        // Immediate resolved source. Observe the actual managed viewer pre
-        // without a delay, iframe load event, or injected document content.
-        await act(async () => { document.querySelector('#overlay .tlda-preview-eye').click() })
-        const preview = document.querySelector('.annotation-viewer-canvas pre')
-        assert.ok(preview.textContent, 'loading and verified states both paint text')
-        await act(async () => { await digestWork })
-        assert.match(preview.textContent, /lemma keep/)
-        await act(async () => { press(preview, 'pointerdown'); press(preview, 'pointerup') })
-        await click('button[aria-label="Open document"]')
-        assert.equal(document.querySelector('.annotation-viewer-open-status'), null)
-        shape = result.cards.at(-1)
-        await renderCard(shape)
-      }
-      assert.deepEqual(selected, [shape.id])
-      assert.equal(shape.x, editor.getShapePageBounds(sibling.id).maxX + 16)
-      assert.deepEqual([camera.x,camera.y,camera.z], [departure.x,departure.y,departure.z], 'opening preserves the reading view')
-      const visible = () => {
-        const x = (shape.x + camera.x)*camera.z, y = (shape.y + camera.y)*camera.z
-        return [Math.max(0,Math.min(width,x+shape.props.w*camera.z)-Math.max(0,x)),
-          Math.max(0,Math.min(height,y+shape.props.h*camera.z)-Math.max(0,y))]
-      }
-      const initial = visible()
-      // Exercise the ordinary canvas camera controls as a reader would when
-      // the side card is outside the view. This move belongs to the reader.
-      editor.zoomToBounds(editor.getShapePageBounds(shape.id), { targetZoom: 1, immediate: true })
-      assert.deepEqual(visible(), [576,420])
-      const readingCamera = { x: camera.x, y: camera.y, z: camera.z }
-      assert.deepEqual(cardFile(), author.split('\n').slice(0, -1))
-      assert.deepEqual(paperIds(), papers)
-      const dismiss = initialZoom === 1 ? 'Escape' : 'Close'
-      await act(async () => {
-        if (dismiss === 'Close') press(document.querySelector('#card [title="Close"]'), 'pointerdown')
-        else window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-      })
-      assert.deepEqual([camera.x,camera.y,camera.z], Object.values(readingCamera), 'closing preserves the reader’s own pan/zoom')
-      assert.equal(document.querySelector('.annotation-viewer-return-hud'), null)
-      assert.equal(editor.getShape(shape.id), null)
-      assert.deepEqual(paperIds(), papers)
-      t.diagnostic(width+'×'+height+' '+initialZoom+' ('+fromZ.toFixed(3)+'×) '+action+': immediately visible '+initial.map(n=>n.toFixed(1)).join('×')
-        +'; reader fit '+visible().join('×')+'; '+dismiss+' at reader camera '+JSON.stringify(readingCamera))
-    }
-    if (initialZoom === 'fit' || width === 3440 && initialZoom === 1) {
-      // Dismiss directly from the comparison without a reader camera move.
-      // The Close control is on the right edge. Escape also works when that
-      // edge lies beyond the viewport.
-      if (initialZoom === 'fit') editor.zoomToBounds({ x: 50, y: 90, w: 1282, h: 827 }, { immediate: true })
-      else editor.setCamera({ x: 47, y: -15, z: initialZoom })
-      const before = { ...camera }, papers = paperIds()
-      const card = await openCard()
-      const rightEdgeVisible = (card.x + card.props.w + camera.x) * camera.z <= width
-      await act(async () => {
-        if (rightEdgeVisible) press(document.querySelector('#card [title="Close"]'), 'pointerdown')
-        else window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-      })
-      assert.equal(editor.getShape(card.id), null)
-      assert.deepEqual({ ...camera }, before)
-      assert.deepEqual(paperIds(), papers)
-      t.diagnostic(width+'×'+height+' '+initialZoom+' immediate '+(rightEdgeVisible ? 'Close' : 'Escape')+' kept both paper versions and comparison camera')
-    }
-  }
+  assert.equal(document.querySelector('#overlay .paper-lean-citation'), null, 'history does not redirect to the live Lean column')
   const pinned = await openCard()
   assert.equal(pinned.meta.leanReading.entry.paperLine, 3)
   assert.match(document.querySelector('#card').textContent, /Quoted text matches/)
   assert.deepEqual(cardFile(), author.split('\n').slice(0, -1))
   assert.deepEqual(citedLines(), [2, 3, 4, 5])
-  // One citation, one card: opening it again returns the card already open.
-  const cards = result.cards.length
-  await click('#overlay .paper-lean-citation')
-  assert.equal(result.cards.length, cards)
-  assert.deepEqual(selected, [pinned.id])
+  assert.equal((await openCard()).id, pinned.id)
   await click('#card button')
   assert.deepEqual(result.centres, [{ x: 356, y: 200 }], 'exact quote baseline in the original column')
   const reads = result.reads.length
@@ -330,8 +248,7 @@ test('open and return through the ordinary card, with independent versions and s
   assert.deepEqual(cardFile(), author.split('\n').slice(0, -1))
   assert.equal(result.reads.length, reads)
   await show(svg(b, changed), b)
-  assert.equal(document.querySelector('#overlay .paper-lean-warning').getAttribute('aria-label'), 'The quotation differs from the paper.')
-  const next = await openCard()
+  const next = await openCard(svg(b, changed))
   assert.equal(next.meta.leanReading.revision, b)
   assert.equal(next.meta.leanReading.entry.paperLine, 3)
   await click('#card button')
@@ -382,20 +299,10 @@ test('open and return through the ordinary card, with independent versions and s
     (_file, line) => line === 5 ? [] : [{ page: 1, y: line * 10 }], null, { dvi: sha('fixture render') })
   const page = { ...identity, page: 1, dvi: index.dvi, entries: index.pages[1] }
   const markup = page => '<svg viewBox="0 0 612 792"><metadata id="tlda-lean-reading">' + JSON.stringify(page) + '</metadata></svg>'
-  await show(markup(page), a)
-  assert.equal(document.querySelectorAll('#overlay .paper-lean-citation').length, 3)
   const expected = [['third', 40], ['first', 20], ['fourth', 10]]
-  for (const [i, [name, y]] of expected.entries()) {
-    const selector = '#overlay .paper-lean-citation[data-block="' + i + '"]'
-    const chip = document.querySelector(selector)
-    // Centred on the passage's line, as the reader's 20px lozenge is.
-    assert.equal(chip.parentElement.style.top, (y - 10) + 'px')
-    assert.equal(chip.textContent, 'Lean')
-    assert.ok(chip.previousElementSibling.classList.contains('tlda-preview-eye'))
-    await act(async () => { chip.previousElementSibling.click(); await settle() })
-    await act(async () => { await digestWork })
-    assert.match(document.querySelector('.annotation-viewer-canvas pre').textContent, new RegExp('lemma ' + name))
-    const shape = await openCard(selector)
+  await show(markup(page), a)
+  for (const [i, [, y]] of expected.entries()) {
+    const shape = await openCard(markup(page), y, i)
     assert.equal(shape.meta.leanReading.entry.startLine, [1,4,8][i])
     assert.deepEqual(cardFile(), grouped.split('\n'))
     const cited = citedLines().map(line => grouped.split('\n')[line - 1]).join('\n')
@@ -407,7 +314,7 @@ test('open and return through the ordinary card, with independent versions and s
   }
   const legacy = { ...page, entries: [{ ...page.entries[0], endLine: grouped.split('\n').length }] }
   await show(markup(legacy), a)
-  await openCard()
+  await openCard(markup(legacy))
   assert.deepEqual(citedLines(), grouped.split('\n').map((_, index) => index + 1), 'published header-wide ranges remain readable')
 
 })
