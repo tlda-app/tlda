@@ -285,7 +285,7 @@ export function courseItemTemplate(kind, {
  * session's primary or links it from a row), unless `scheduling` says it is
  * deliberately `unscheduled` or a `backup`.
  */
-export function scaffoldCourseItem({ courseDir, kind, name, title = null, scheduling = null, assignmentId = null }) {
+export function scaffoldCourseItem({ courseDir, kind, name, title = null, scheduling = null, assignmentId = null, existing = false }) {
   if (!CLASSROOM_NEW_KINDS.includes(kind)) {
     throw new Error(`tlda classroom new takes ${CLASSROOM_NEW_KINDS.join(', ')}; got ${JSON.stringify(kind)}`)
   }
@@ -301,8 +301,15 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
   if (!quartoConfig) {
     throw new Error(`${mainDir} main (${mainRevision.slice(0, 12)}) has no _quarto.yml; tlda classroom new scaffolds items of a Quarto course`)
   }
-  if (gitOk(mainDir, ['cat-file', '-e', `main:${path}`])) {
-    throw new Error(`${path} already exists on course main (${mainRevision.slice(0, 12)}); its project is ${name}, on branch tlda/${name}`)
+  // --existing gives a source already on course main its own branch, checkout
+  // and project, as a new item gets them, without writing a template over it.
+  // The caller has already refused a project of this name.
+  const onMain = gitOk(mainDir, ['cat-file', '-e', `main:${path}`])
+  if (existing && !onMain) {
+    throw new Error(`${path} is not on course main (${mainRevision.slice(0, 12)}); --existing gives a project to a source already there. Drop --existing to create it`)
+  }
+  if (!existing && onMain) {
+    throw new Error(`${path} is already on course main (${mainRevision.slice(0, 12)}) and has no project yet; give it one with: tlda classroom new ${kind} ${name} --existing`)
   }
   const branch = `tlda/${name}`
   if (gitOk(mainDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) {
@@ -311,15 +318,22 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
   const worktree = join(coursePrimaryWorktree(top), '_projects', name)
   if (existsSync(worktree)) throw new Error(`${worktree} already exists; nothing was created`)
   // A copy written in some other item's checkout is the case this command
-  // exists to prevent. The path is not on main, so any item branch or checkout
-  // holding it holds a copy: say where instead of creating a second one.
+  // exists to prevent. For a new item the path is not on main, so any item
+  // branch or checkout holding it holds a copy. For an existing one every
+  // checkout from main holds main's copy, so only a diverged copy counts. Say
+  // where instead of creating a second one.
+  const mainBlob = onMain ? git(mainDir, ['rev-parse', `main:${path}`]).trim() : null
   const elsewhere = []
   for (const block of git(mainDir, ['worktree', 'list', '--porcelain']).split('\n\n')) {
     const dir = block.match(/^worktree (.+)$/m)?.[1]
-    if (dir && existsSync(join(dir, path))) elsewhere.push(`checkout ${dir}`)
+    if (!dir || !existsSync(join(dir, path))) continue
+    if (mainBlob && git(mainDir, ['hash-object', '--', join(dir, path)]).trim() === mainBlob) continue
+    elsewhere.push(`checkout ${dir}`)
   }
   for (const ref of git(mainDir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/tlda/']).split('\n').filter(Boolean)) {
-    if (gitOk(mainDir, ['cat-file', '-e', `${ref}:${path}`])) elsewhere.push(`branch ${ref}`)
+    if (!gitOk(mainDir, ['cat-file', '-e', `${ref}:${path}`])) continue
+    if (mainBlob && git(mainDir, ['rev-parse', `${ref}:${path}`]).trim() === mainBlob) continue
+    elsewhere.push(`branch ${ref}`)
   }
   if (elsewhere.length) {
     throw new Error(`${path} already exists outside its own project: ${elsewhere.join('; ')}. Move that copy to ${worktree} on ${branch}; do not create a second one`)
@@ -347,12 +361,18 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
       inBookChapters = bookRootsFrom(parsedConfig).includes(path)
     }
   }
-  const itemTitle = title || bookItemTitle(path)
-  const classroomServer = kind === 'homework' ? courseClassroomServer(mainDir, quartoConfig, mainRevision) : null
-  const classroomAssignment = kind === 'homework'
+  // An existing source keeps its own front matter, title included: no
+  // template, no assignment derivation, no template server.
+  const frontMatterTitle = () => {
+    const front = git(mainDir, ['show', `main:${path}`]).match(/^---\r?\n([\s\S]*?)\r?\n---/)
+    try { return front ? (parseYaml(front[1])?.title ?? null) : null } catch { return null }
+  }
+  const itemTitle = title || (existing && frontMatterTitle()) || bookItemTitle(path)
+  const classroomServer = kind === 'homework' && !existing ? courseClassroomServer(mainDir, quartoConfig, mainRevision) : null
+  const classroomAssignment = kind === 'homework' && !existing
     ? courseHomeworkAssignmentId(mainDir, { name, title: itemTitle, assignmentId })
     : null
-  const template = courseItemTemplate(kind, {
+  const template = existing ? null : courseItemTemplate(kind, {
     title: itemTitle,
     deckFormat: kind === 'deck' ? courseDeckFormat(mainDir) : undefined,
     classLibrary: gitOk(mainDir, ['cat-file', '-e', 'main:shared/qtm285base/R']),
@@ -361,9 +381,12 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
     classroomAssignment,
   })
   git(mainDir, ['worktree', 'add', '-b', branch, worktree, 'main'])
-  mkdirSync(dirname(join(worktree, path)), { recursive: true })
-  writeFileSync(join(worktree, path), template)
-  const committed = [path]
+  const committed = []
+  if (!existing) {
+    mkdirSync(dirname(join(worktree, path)), { recursive: true })
+    writeFileSync(join(worktree, path), template)
+    committed.push(path)
+  }
   if (inBookChapters === false) {
     writeFileSync(join(worktree, quartoConfig), withBookChapter(readFileSync(join(worktree, quartoConfig), 'utf8'), path))
     committed.push(quartoConfig)
@@ -378,10 +401,12 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
       committed.push('_quarto-slides.yml')
     }
   }
-  git(worktree, ['add', '--', ...committed])
-  git(worktree, ['commit', '-q', '-m', `classroom new: ${kind} ${path}`, '--', ...committed])
+  if (committed.length) {
+    git(worktree, ['add', '--', ...committed])
+    git(worktree, ['commit', '-q', '-m', `classroom new: ${kind} ${path}${existing ? ' (existing on main)' : ''}`, '--', ...committed])
+  }
   return {
-    kind, name, path, title: itemTitle, branch, worktree, mainDir, mainRevision,
+    kind, name, path, title: itemTitle, branch, worktree, mainDir, mainRevision, existing,
     commit: git(worktree, ['rev-parse', 'HEAD']).trim(),
     scheduling: dates.length ? { dates } : { mode: scheduling },
     quartoConfig,

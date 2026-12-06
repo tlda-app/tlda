@@ -5020,7 +5020,7 @@ async function cmdClassroomLogin() {
   console.log(dim('The previous instructor token no longer resolves; browsers already signed in stay signed in.'))
 }
 
-const CLASSROOM_NEW_USAGE = `Usage: tlda classroom new <${CLASSROOM_NEW_KINDS.join('|')}> <name> [--course-dir <dir>] [--title "Title"] [--assignment <id>] [--unscheduled | --backup]
+const CLASSROOM_NEW_USAGE = `Usage: tlda classroom new <${CLASSROOM_NEW_KINDS.join('|')}> <name> [--course-dir <dir>] [--title "Title"] [--assignment <id>] [--unscheduled | --backup] [--existing]
 
   Starts one course item the canonical way: <decks|chapters|homework>/<name>.qmd
   on a new branch tlda/<name> from course main, checked out at
@@ -5029,6 +5029,10 @@ const CLASSROOM_NEW_USAGE = `Usage: tlda classroom new <${CLASSROOM_NEW_KINDS.jo
   homework starts with tlda-classroom-server, tlda-classroom-assignment and
   withhold-solutions: true) committed on that branch.
   Then creates project <name> and links it to that checkout, as tlda book link does.
+
+  --existing: the source is already on course main with no project. Cuts the
+  same branch and checkout from main without writing a template (it keeps its
+  own front matter and title), then creates and links its project.
 
   The item must be on the schedule: bin/schedule.json at main names it as a
   session's primary or links it from a row. Pass --unscheduled or --backup when
@@ -5073,6 +5077,7 @@ async function cmdClassroomNew() {
       title: getFlag('title') || null,
       scheduling,
       assignmentId: hasFlag('assignment') ? (getFlag('assignment') ?? '') : null,
+      existing: hasFlag('existing'),
     })
   } catch (error) {
     console.error(red(error.message))

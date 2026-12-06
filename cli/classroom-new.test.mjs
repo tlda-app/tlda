@@ -258,7 +258,7 @@ test('classroom new refuses a second copy of an item that exists on main or in a
 
   const onMain = await run(course, link, 'chapter', 'chapter-sampling')
   assert.equal(onMain.code, 1)
-  assert.match(onMain.stderr, /chapters\/chapter-sampling\.qmd already exists on course main/)
+  assert.match(onMain.stderr, /chapters\/chapter-sampling\.qmd is already on course main \([0-9a-f]{12}\) and has no project yet; give it one with: tlda classroom new chapter chapter-sampling --existing/)
 
   // The incident: the homework is written inside a deck's project.
   assert.equal((await run(course, link, 'deck', 'chapter-bootstrap-slides')).code, 0)
@@ -355,4 +355,74 @@ test('homework creation derives numbered weekN-homework or _quarto.yml server an
     classroomSubmissionMetadata(readFileSync(join(course, '_projects', 'homework-intro', 'homework', 'homework-intro.qmd'), 'utf8')),
     { server: 'https://classroom.example.edu', assignmentId: 'homework-intro' },
   )
+})
+
+// A deck already on course main with no project: the supported route gives it
+// its own branch, checkout and project without writing a template over it.
+function deckOnMain(course, name, text = `---\ntitle: "Telephone"\nformat: revealjs\n---\n\n# Telephone\n`) {
+  mkdirSync(join(course, 'decks'), { recursive: true })
+  writeFileSync(join(course, 'decks', `${name}.qmd`), text)
+  git(course, 'add', `decks/${name}.qmd`)
+  git(course, 'commit', '-q', '-m', `deck ${name} on main`)
+  return text
+}
+
+test('a source already on main is refused without --existing, and the message names the flag rather than a project', async t => {
+  const { root, course } = courseClone(t)
+  deckOnMain(course, 'telephone-jan14')
+  const link = await transport(t, root)
+  const refused = await run(course, link, 'deck', 'telephone-jan14', '--unscheduled')
+  assert.notEqual(refused.code, 0)
+  assert.match(refused.stderr, /decks\/telephone-jan14\.qmd is already on course main \([0-9a-f]{12}\) and has no project yet; give it one with: tlda classroom new deck telephone-jan14 --existing/)
+  assert.doesNotMatch(refused.stderr, /its project is/)
+  assert.equal(existsSync(join(course, '_projects', 'telephone-jan14')), false)
+  assert.equal(link.projects.size, 0)
+})
+
+test('--existing gives a source on main its branch, checkout and project, with no template and its own title', async t => {
+  const { root, course } = courseClone(t)
+  const text = deckOnMain(course, 'telephone-jan14')
+  const link = await transport(t, root)
+  const created = await run(course, link, 'deck', 'telephone-jan14', '--unscheduled', '--existing')
+  assert.equal(created.code, 0, created.stderr)
+  const worktree = join(course, '_projects', 'telephone-jan14')
+  assert.equal(readFileSync(join(worktree, 'decks', 'telephone-jan14.qmd'), 'utf8'), text, 'the source is main\'s, untouched')
+  assert.equal(git(worktree, 'branch', '--show-current'), 'tlda/telephone-jan14\n')
+  assert.equal(git(course, 'rev-parse', 'tlda/telephone-jan14'), git(course, 'rev-parse', 'main'), 'nothing to add: the branch is main')
+  assert.equal(git(worktree, 'status', '--porcelain'), '')
+  assert.equal(link.projects.get('telephone-jan14').title, 'Telephone', 'the title is the file\'s own, not one derived from its path')
+  const linkCall = link.calls.find(call => call.daemon === 'project-source-link' && call.params.project === 'telephone-jan14')
+  assert.equal(linkCall.params.sourceDir, worktree)
+  assert.deepEqual(linkCall.params.documentRoots, ['decks/telephone-jan14.qmd'])
+})
+
+test('--existing keeps every refusal: not on main, branch or checkout present, or a diverged copy elsewhere', async t => {
+  const { root, course } = courseClone(t)
+  const link = await transport(t, root)
+  const absent = await run(course, link, 'deck', 'not-on-main', '--unscheduled', '--existing')
+  assert.notEqual(absent.code, 0)
+  assert.match(absent.stderr, /decks\/not-on-main\.qmd is not on course main \([0-9a-f]{12}\); --existing gives a project to a source already there\. Drop --existing to create it/)
+
+  deckOnMain(course, 'branched-jan14')
+  git(course, 'branch', 'tlda/branched-jan14', 'main')
+  const branched = await run(course, link, 'deck', 'branched-jan14', '--unscheduled', '--existing')
+  assert.notEqual(branched.code, 0)
+  assert.match(branched.stderr, /Branch tlda\/branched-jan14 already exists/)
+
+  deckOnMain(course, 'diverged-jan14')
+  git(course, 'branch', 'tlda/other-item', 'main')
+  const other = join(course, '_projects', 'other-item')
+  git(course, 'worktree', 'add', '-q', other, 'tlda/other-item')
+  writeFileSync(join(other, 'decks', 'diverged-jan14.qmd'), '---\ntitle: "Edited elsewhere"\n---\n')
+  const diverged = await run(course, link, 'deck', 'diverged-jan14', '--unscheduled', '--existing')
+  assert.notEqual(diverged.code, 0)
+  assert.match(diverged.stderr, /decks\/diverged-jan14\.qmd already exists outside its own project: checkout .*other-item/)
+  assert.doesNotMatch(diverged.stderr, /checkout [^;]*\/course(;|\.|$)/, 'main\'s own copy in an unchanged checkout is not counted')
+
+  // An unchanged copy in another checkout is main's, and does not block.
+  deckOnMain(course, 'shared-jan14')
+  const fine = await run(course, link, 'deck', 'shared-jan14', '--unscheduled', '--existing')
+  assert.equal(fine.code, 0, fine.stderr)
+  assert.equal(existsSync(join(course, '_projects', 'shared-jan14')), true)
+  assert.equal([...link.projects.keys()].join(','), 'shared-jan14')
 })
