@@ -37,8 +37,3 @@ export function claudeAccountTokens(config = {}, home = os.homedir(), { includeW
     return { accounts: [], error: error.message }
   }
 }
-
-/** agy's token directory: its own app-data default unless the environment moves it. */
-export function agyAppDataDirFor(env = process.env, home = os.homedir()) {
-  return env.ANTIGRAVITY_APP_DATA_DIR || path.join(home, '.gemini', 'antigravity-cli')
-}

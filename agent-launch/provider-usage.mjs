@@ -15,7 +15,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { agyAppDataDirFor, claudeAccountTokens, codexHomeFor } from './launch-credentials.mjs'
+import { claudeAccountTokens, codexHomeFor } from './launch-credentials.mjs'
 
 const DEFAULT_TIMEOUT_MS = 5_000
 // `muse usage --json` is a local process, not an HTTP call: measured on the
@@ -29,7 +29,6 @@ const CLAUDE_QUOTA_PROBE_MODEL = 'claude-haiku-4-5-20251001'
 const CLAUDE_PROBE_SOURCE = 'api.anthropic.com v1/messages headers'
 const DEFAULT_CLAUDE_PROBE_INTERVAL_MS = 5 * 60_000
 const CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
-const AGY_USAGE_URL = 'https://aicode.googleapis.com/v1alpha:fetchQuotaStatus'
 const AGY_USAGE_TIMEOUT_MS = 15_000
 const AGY_KEYRING_REASON = 'logged in via Keychain; usage unknown'
 // The Keychain service agy's keyring login lives under (measured on the
@@ -294,15 +293,9 @@ function agySeatsFromPayload(payload, source, now) {
   return [geminiSeat, thirdPartySeat]
 }
 
-// agy 1.5.20+ keeps its login in the macOS Keychain (its log: "ChainedAuth:
-// authenticated via keyring"), so the old antigravity-oauth-token file can be
-// absent from the launch's app-data dir while a launch signs in fine. Presence
-// is asked of the Keychain by service name and exit code only — no `-w`, so
-// no secret is read and the metadata output is discarded. (Availability
-// proves agy auth by running `agy models`; that takes 13s+ under load on the
-// Mini, fine for an availability probe but needless here, where the only
-// question is whether a login exists at all.) Off macOS there is no such
-// item to ask about, so the old reason stands.
+// When `agy usage` gives no reading, say whether a login exists at all. The
+// Keychain is asked by service name and exit code only — no `-w`, so no secret
+// is read and the metadata output is discarded.
 async function agyKeyringLoginPresent(ctx) {
   if (process.platform !== 'darwin' || typeof ctx.run !== 'function') return false
   try {
@@ -324,27 +317,14 @@ async function agyCliUsage(ctx) {
 }
 
 async function agySeat(ctx) {
-  // Primary path: `agy usage --json` reads Keychain-backed logins natively
-  // (works on both Mini and Air without touching any credential file) and
-  // returns accurate Gemini 4 + 3p (Claude/GPT) buckets.
+  // Usage comes only from agy itself. agy's OAuth token is never read here or
+  // sent to Google by this process: when `agy usage --json` gives no reading,
+  // the seat is unknown.
   const cliResult = await agyCliUsage(ctx)
   if (cliResult) return cliResult
-
-  const base = { harness: 'agy', label: 'agy (Gemini)', source: 'aicode.googleapis.com fetchQuotaStatus' }
-  const noFileLogin = async () => unknown(base,
+  const base = { harness: 'agy', label: 'agy (Gemini)', source: 'agy usage --json' }
+  return unknown(base,
     await agyKeyringLoginPresent(ctx) ? AGY_KEYRING_REASON : 'no agy login found where a launch reads it', ctx.now)
-  const tokenFile = path.join(agyAppDataDirFor(ctx.env, ctx.home), 'antigravity-oauth-token')
-  let token
-  try { token = JSON.parse(ctx.readFile(tokenFile))?.token || {} } catch {
-    return noFileLogin()
-  }
-  const accessToken = nonEmpty(token.access_token)
-  if (!accessToken) return noFileLogin()
-  const expiry = typeof token.expiry === 'string' ? Date.parse(token.expiry) : NaN
-  if (Number.isFinite(expiry) && ctx.now >= expiry) return unknown(base, 'login expired', ctx.now)
-  const res = await fetchJson(ctx, AGY_USAGE_URL, { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' })
-  if (!res.ok) return unknown(base, httpReason(res), ctx.now)
-  return agySeatsFromPayload(res.json || {}, base.source, ctx.now)
 }
 
 async function museSeat(ctx) {

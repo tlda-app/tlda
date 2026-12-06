@@ -126,43 +126,18 @@ test('setup-token Haiku probe degrades to unknown without headers and is throttl
   assert.deepEqual([teamUnknown.status, teamUnknown.reason], ['unknown', 'this login cannot read usage (HTTP 403)'])
 })
 
-test('agy splits Gemini and 3p (Claude/GPT) quota groups into separate seats from one fetch', async t => {
+test('agy usage never reads agy\'s token file or calls Google with it', async t => {
   const root = mkdtempSync(join(tmpdir(), 'seat-usage-agy-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   writeFileSync(join(root, 'antigravity-oauth-token'), JSON.stringify({ token: { access_token: 'agy-secret', expiry: '2099-01-01T00:00:00Z' } }))
   let fetches = 0
-  const fetchFn = async () => {
-    fetches++
-    return response(200, {
-      quotaSummary: {
-        groups: [
-          {
-            displayName: 'Gemini Models',
-            buckets: [
-              { bucketId: 'gemini-5h', refreshWindowLabel: '5h', remainingFraction: 1, resetTime: '2026-11-29T17:00:00Z' },
-              { bucketId: 'gemini-weekly', refreshWindowLabel: 'weekly', remainingFraction: 0.95, resetTime: '2026-12-06T00:00:00Z' },
-            ],
-          },
-          {
-            displayName: 'Claude and GPT models',
-            buckets: [
-              { bucketId: '3p-5h', refreshWindowLabel: '5h', remainingFraction: 0.72, resetTime: '2026-11-29T17:00:00Z' },
-              { bucketId: '3p-weekly', refreshWindowLabel: 'weekly', remainingFraction: 0.8865, resetTime: '2026-12-06T00:00:00Z' },
-            ],
-          },
-        ],
-      },
-    })
-  }
   const seats = await collectSeatUsage({
     home: root, env: { ANTIGRAVITY_APP_DATA_DIR: root }, installed: { agy: true },
-    deps: { fetchFn, now: () => NOW },
+    deps: { fetchFn: async () => { fetches++; return response(200, {}) }, run: async () => ({ ok: false }), now: () => NOW },
   })
-  assert.equal(fetches, 1)
+  assert.equal(fetches, 0)
   const gem = seats.find(s => s.harness === 'agy' && !s.account)
-  const thirdParty = seats.find(s => s.harness === 'agy' && s.account === '3p')
-  assert.deepEqual(gem.windows.map(w => [w.name, w.usedPercent]), [['5h', 0], ['weekly', 5]])
-  assert.deepEqual(thirdParty.windows.map(w => [w.name, w.usedPercent]), [['5h', 28], ['weekly', 11]])
+  assert.deepEqual([gem.status, gem.source], ['unknown', 'agy usage --json'])
   assert.equal(JSON.stringify(seats).includes('agy-secret'), false)
 })
 
